@@ -13,6 +13,9 @@ import sys
 import time
 import uuid
 
+import urllib.parse
+from typing import Optional, Tuple
+
 # Add executor-py directory to path
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -20,18 +23,68 @@ import psycopg
 from db import PostgresStore
 
 
-def ensure_schema(conn):
-    """Ensure database schema is up-to-date from configs/init.sql before testing."""
+def get_isolated_test_target(base_dsn: Optional[str] = None) -> Tuple[str, Optional[str]]:
+    """
+    Resolves an isolated database DSN or isolated schema name for testing.
+    Priority:
+    1. Explicit TEST_DATABASE_URL environment variable if set.
+    2. Attempt to create and use a dedicated test database (e.g. nafaz_test_concurrency).
+    3. If database creation is restricted by user permissions, fall back to an isolated schema.
+    """
+    test_dsn_env = os.getenv("TEST_DATABASE_URL")
+    if test_dsn_env:
+        return test_dsn_env, None
+
+    dsn = base_dsn or os.getenv(
+        "DATABASE_URL",
+        "postgresql://postgres:postgres@localhost:5432/nafaz"
+    )
+
+    parsed = urllib.parse.urlparse(dsn)
+    if parsed.path and parsed.path != "/":
+        db_name = parsed.path.lstrip("/")
+        if "test" in db_name.lower():
+            return dsn, None
+
+        test_db_name = "nafaz_test_concurrency"
+        try:
+            with psycopg.connect(dsn, autocommit=True) as admin_conn:
+                with admin_conn.cursor() as cur:
+                    cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (test_db_name,))
+                    if not cur.fetchone():
+                        cur.execute(f'CREATE DATABASE "{test_db_name}"')
+            test_dsn = urllib.parse.urlunparse(parsed._replace(path=f"/{test_db_name}"))
+            print(f"Using isolated test database: {test_db_name}")
+            return test_dsn, None
+        except Exception as exc:
+            schema_name = "nafaz_test_concurrency_schema"
+            print(f"Notice: Dedicated test DB creation skipped ({exc}); using isolated test schema '{schema_name}'.")
+            return dsn, schema_name
+
+    return dsn, None
+
+
+def ensure_schema(conn, schema: Optional[str] = None):
+    """Ensure database schema is initialized inside the isolated test environment."""
+    with conn.cursor() as cur:
+        if schema:
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {schema};")
+            cur.execute(f"SET search_path TO {schema};")
+
     sql_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "configs", "init.sql")
     if os.path.exists(sql_path):
         with open(sql_path, "r", encoding="utf-8") as f:
             sql_content = f.read()
         with conn.cursor() as cur:
+            if schema:
+                cur.execute(f"SET search_path TO {schema};")
             cur.execute(sql_content)
-        print("Schema verified and initialized from configs/init.sql.")
+        print(f"Schema verified and initialized from configs/init.sql (schema={schema or 'public'}).")
     else:
         # Fallback inline DDL if configs/init.sql is not found in expected relative path
         with conn.cursor() as cur:
+            if schema:
+                cur.execute(f"SET search_path TO {schema};")
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS closed_trades (
                     id BIGSERIAL PRIMARY KEY,
@@ -64,25 +117,26 @@ def ensure_schema(conn):
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_closed_trades_asset_opened
                 ON closed_trades (base_asset, opened_at_ms) WHERE opened_at_ms IS NOT NULL;
             """)
-        print("Schema verified and initialized with inline DDL fallback.")
+        print(f"Schema verified and initialized with inline DDL fallback (schema={schema or 'public'}).")
 
 
 def run_concurrency_test(num_workers: int = 10, dsn: str = None) -> bool:
-    dsn = dsn or os.getenv(
-        "DATABASE_URL",
-        "postgresql://postgres:postgres@localhost:5432/nafaz"
-    )
+    target_dsn, test_schema = get_isolated_test_target(dsn)
 
-    print(f"Connecting to real PostgreSQL at: {dsn.split('@')[-1] if '@' in dsn else dsn}")
+    print(f"Targeting PostgreSQL at: {target_dsn.split('@')[-1] if '@' in target_dsn else target_dsn} (isolated schema: {test_schema or 'none'})")
 
-    # Verify connection & ensure schema
+    conn_kwargs = {"autocommit": True}
+    if test_schema:
+        conn_kwargs["options"] = f"-c search_path={test_schema}"
+
+    # Verify connection & ensure schema in isolated context
     try:
-        with psycopg.connect(dsn, autocommit=True) as conn:
+        with psycopg.connect(target_dsn, **conn_kwargs) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT version();")
                 pg_version = cur.fetchone()[0]
                 print(f"Connected successfully to: {pg_version}")
-            ensure_schema(conn)
+            ensure_schema(conn, schema=test_schema)
     except Exception as exc:
         print(f"ERROR: Cannot connect to PostgreSQL: {exc}")
         return False
@@ -103,10 +157,10 @@ def run_concurrency_test(num_workers: int = 10, dsn: str = None) -> bool:
     errors = []
 
     def worker_task(worker_id: int):
-        """Each worker opens its own separate, independent PostgreSQL connection."""
+        """Each worker opens its own separate, independent PostgreSQL connection into isolated context."""
         try:
-            with psycopg.connect(dsn, autocommit=True) as worker_conn:
-                worker_store = PostgresStore(dsn=dsn, conn=worker_conn)
+            with psycopg.connect(target_dsn, **conn_kwargs) as worker_conn:
+                worker_store = PostgresStore(dsn=target_dsn, conn=worker_conn)
                 pnl = {
                     "realized_pnl_usdt": 1.0 + worker_id * 0.1,
                     "fees_usdt": 0.05,
@@ -142,7 +196,7 @@ def run_concurrency_test(num_workers: int = 10, dsn: str = None) -> bool:
         return False
 
     # Verify rows in PostgreSQL
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    with psycopg.connect(target_dsn, **conn_kwargs) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT COUNT(*), MIN(net_pnl_usdt), MAX(net_pnl_usdt), pnl_status "
@@ -169,6 +223,9 @@ def run_concurrency_test(num_workers: int = 10, dsn: str = None) -> bool:
             # Cleanup test record
             cur.execute("DELETE FROM closed_trades WHERE base_asset = %s", (test_asset,))
             print(f"Cleaned up test asset {test_asset}.")
+            if test_schema:
+                cur.execute(f"DROP SCHEMA IF EXISTS {test_schema} CASCADE")
+                print(f"Cleaned up isolated test schema {test_schema}.")
 
     return True
 

@@ -214,6 +214,79 @@ def test_get_real_leg_funding_complementary_sub_records_summed():
     assert res == pytest.approx(0.095)
 
 
+def test_get_real_leg_funding_preserves_distinct_components_with_identical_amounts():
+    """
+    If multiple records on the same boundary have the same amount but represent distinct,
+    recognized settlement components (e.g. funding payment +0.10 and rebate +0.10),
+    they must BOTH be preserved and summed to +0.20, NOT erroneously deduplicated down to +0.10.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_a", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
+        {"id": "tx_b", "timestamp": 28_800_010, "amount": 0.10, "type": "rebate"},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.20)
+
+
+def test_get_real_leg_funding_rejects_same_id_with_conflicting_amounts():
+    """
+    If an exchange returns the same transaction ID with different amounts or types,
+    this represents a data conflict/inconsistency. The system must fail-closed (return None)
+    and not silently ignore the conflict.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_same", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
+        {"id": "tx_same", "timestamp": 28_800_000, "amount": 0.25, "type": "funding"},  # Conflicting amount!
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res is None
+
+
+def test_get_real_leg_funding_excludes_disallowed_ledger_types():
+    """
+    Non-settlement ledger entries (such as trades or transfers) occurring in the settlement window
+    must be ignored from the funding total.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_trade", "timestamp": 28_800_000, "amount": 5.0, "type": "trade"},
+        {"id": "tx_funding", "timestamp": 28_800_000, "amount": 0.12, "type": "funding"},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.12)
+
+
+def test_get_real_leg_funding_handles_numeric_string_timestamp():
+    """
+    If an exchange adapter returns item['timestamp'] as a numeric string (e.g. "28800000"),
+    _normalize_timestamp_ms must parse it properly.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_str_ts", "timestamp": "28800000", "amount": 0.12, "type": "funding"},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.12)
+
+
 def test_get_real_leg_funding_ambiguous_conflicting_records_rejected():
     """
     If an exchange returns multiple conflicting payments with different amounts and the same sign

@@ -6,23 +6,14 @@ import time
 from typing import Any, Dict, Optional
 
 
-def _normalize_timestamp_ms(val: Any) -> Optional[int]:
-    """Parse, validate, and convert timestamp to integer milliseconds; rejects non-finite/negative/NaN."""
-    if val is None:
-        return None
-    try:
-        f = float(val)
-        if math.isfinite(f) and f > 0.0 and not math.isnan(f):
-            return int(f)
-        return None
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
-def _is_valid_timestamp_ms(val: Any) -> bool:
-    return _normalize_timestamp_ms(val) is not None
-
-from pnl import _convert_fee_to_usdt, compute_realized_pnl, resolve_direction, resolve_fill_price
+from pnl import (
+    _convert_fee_to_usdt,
+    compute_realized_pnl,
+    resolve_direction,
+    resolve_fill_price,
+    _normalize_timestamp_ms,
+    _is_valid_timestamp_ms,
+)
 
 logger = logging.getLogger(__name__)
 

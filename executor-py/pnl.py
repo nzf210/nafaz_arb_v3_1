@@ -28,6 +28,22 @@ def _non_negative(value: Any) -> Optional[float]:
     return parsed if math.isfinite(parsed) and parsed >= 0 else None
 
 
+def _normalize_timestamp_ms(val: Any) -> Optional[int]:
+    """Parse, validate, and convert timestamp to integer milliseconds; rejects non-finite/negative/NaN."""
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        if math.isfinite(f) and f > 0.0 and not math.isnan(f):
+            return int(f)
+        return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _is_valid_timestamp_ms(val: Any) -> bool:
+    return _normalize_timestamp_ms(val) is not None
+
 
 def resolve_direction(leg: Dict[str, Any]) -> Optional[float]:
     """Return +1 for long legs and -1 for short legs."""
@@ -460,12 +476,23 @@ def _clear_funding_cache() -> None:
     _FUNDING_HISTORY_CACHE.clear()
 
 
-EXCHANGE_SETTLEMENT_TOLERANCE_MS: Dict[str, int] = {
-    "mexc": 900_000,    # 15 minutes (calibrated for occasional MEXC ledger settlement delay)
-    "okx": 900_000,     # 15 minutes
-    "bybit": 900_000,   # 15 minutes
+VALID_SETTLEMENT_TYPES_BY_EXCHANGE: Dict[str, set[str]] = {
+    "okx": {"8", "funding", "settlement", "fee", "rebate", "sub_1", "sub_2", "system_settlement"},
+    "mexc": {"funding", "settlement", "fee", "rebate", "interest"},
+    "bybit": {"settlement", "funding", "fee", "rebate"},
 }
-DEFAULT_SETTLEMENT_TOLERANCE_MS = 900_000  # 15 minutes max
+DEFAULT_VALID_SETTLEMENT_TYPES = {"funding", "settlement", "fee", "rebate", "interest"}
+
+DISALLOWED_LEDGER_TYPES = {
+    "trade", "transfer", "deposit", "withdraw", "withdrawal", "liquidation", "delivery", "convert"
+}
+
+EXCHANGE_SETTLEMENT_TOLERANCE_MS: Dict[str, int] = {
+    "okx": 600_000,     # 10 minutes (OKX settlements occur at :00:00 UTC, ledger bills appear within seconds)
+    "bybit": 600_000,   # 10 minutes (Bybit settlements occur at :00:00 UTC, transaction logs appear within seconds)
+    "mexc": 900_000,    # 15 minutes (MEXC occasionally exhibits ledger indexing delay up to 10-12m)
+}
+DEFAULT_SETTLEMENT_TOLERANCE_MS = 600_000  # 10 minutes default
 
 
 def get_expected_settlement_boundaries(
@@ -549,28 +576,29 @@ def get_real_leg_funding(
             boundary_records: Dict[int, List[Dict[str, Any]]] = {b: [] for b in expected_boundaries}
             unmapped_records: List[float] = []
 
+            valid_types = VALID_SETTLEMENT_TYPES_BY_EXCHANGE.get(ex_name.lower(), DEFAULT_VALID_SETTLEMENT_TYPES)
+
             for item in history:
                 if not isinstance(item, dict):
                     continue
-                ts = item.get("timestamp")
+
+                # 1. Unified timestamp normalization for primary item['timestamp']
+                ts = _normalize_timestamp_ms(item.get("timestamp"))
+
+                # Fallback to exchange-specific raw fields if primary missing
                 info = item.get("info") if isinstance(item.get("info"), dict) else {}
+                if ts is None:
+                    for k in ("ts", "settleTime", "fundingTime", "time", "transactionTime"):
+                        ts = _normalize_timestamp_ms(info.get(k))
+                        if ts is not None:
+                            break
 
-                # Check info fallback if CCXT didn't parse timestamp directly
-                if ts is None or not isinstance(ts, (int, float)) or not math.isfinite(ts):
-                    raw_ts = info.get("ts") or info.get("settleTime") or info.get("time") or info.get("transactionTime")
-                    if raw_ts is not None:
-                        try:
-                            f_ts = float(raw_ts)
-                            if math.isfinite(f_ts) and f_ts > 0:
-                                ts = f_ts
-                        except (TypeError, ValueError):
-                            pass
-
-                if ts is None or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+                if ts is None:
                     continue
-                int_ts = int(ts)
+                int_ts = ts
                 if int_ts <= opened_at_ms or (end_ms and int_ts > end_ms):
                     continue
+
                 amt = item.get("amount")
                 if amt is None:
                     continue
@@ -581,18 +609,21 @@ def get_real_leg_funding(
                 except (TypeError, ValueError):
                     continue
 
-                # Check if exchange provides explicit cycle settlement timestamp in info
+                # Extract and normalize ledger type/subtype
+                raw_type = item.get("type") or info.get("type") or info.get("subType")
+                norm_type = str(raw_type).lower().strip() if raw_type is not None else None
+
+                # Exclude explicitly disallowed non-funding ledger categories (e.g. trades, transfers)
+                if norm_type and any(dis in norm_type for dis in DISALLOWED_LEDGER_TYPES):
+                    logger.debug("Skipping non-settlement ledger record %s (%s) on %s", item.get("id"), norm_type, ex_name)
+                    continue
+
+                # Extract explicit settlement cycle timestamp if provided
                 settle_ts = None
                 for key in ("settleTime", "fundingTime", "settlementTime", "cycleTime"):
-                    val = info.get(key)
-                    if val is not None:
-                        try:
-                            f_val = float(val)
-                            if math.isfinite(f_val) and f_val > 0:
-                                settle_ts = int(f_val)
-                                break
-                        except (TypeError, ValueError):
-                            pass
+                    settle_ts = _normalize_timestamp_ms(info.get(key))
+                    if settle_ts is not None:
+                        break
 
                 # Find closest expected boundary within exchange tolerance
                 closest_boundary = None
@@ -605,13 +636,13 @@ def get_real_leg_funding(
                         closest_boundary = b_ts
 
                 if closest_boundary is not None:
-                    rec_id = item.get("id") or info.get("billId") or info.get("tradeId")
-                    rec_type = item.get("type") or info.get("type") or info.get("subType")
+                    rec_id = item.get("id") or info.get("billId") or info.get("tradeId") or info.get("transId")
                     boundary_records[closest_boundary].append({
                         "id": str(rec_id) if rec_id is not None else None,
                         "timestamp": int_ts,
                         "amount": parsed_amt,
-                        "type": str(rec_type) if rec_type is not None else None,
+                        "type": norm_type or "funding",
+                        "raw_type": raw_type,
                     })
                 else:
                     unmapped_records.append(parsed_amt)
@@ -629,53 +660,96 @@ def get_real_leg_funding(
                         is_incomplete = True
                         break
                     elif len(recs) == 1:
+                        # Validate the single record's type
+                        single_type = recs[0]["type"]
+                        if single_type and not (single_type in valid_types or any(vt in single_type for vt in valid_types)):
+                            logger.warning(
+                                "Unrecognized settlement type '%s' at boundary %s on %s (%s)",
+                                single_type, b_ts, ex_name, symbol
+                            )
+                            is_incomplete = True
+                            break
                         boundary_totals[b_ts] = recs[0]["amount"]
                     else:
                         # Multiple records mapped to the same boundary!
-                        # 1. Deduplicate by transaction ID and identical payment amount
-                        unique_recs = []
-                        seen_ids = set()
-                        seen_amounts = []
+                        # Step 1: Detect transaction ID duplicates and conflicts
+                        seen_id_records: Dict[str, Dict[str, Any]] = {}
+                        deduped_recs = []
+                        conflict_detected = False
 
                         for r in recs:
                             rid = r["id"]
-                            ramt = r["amount"]
                             if rid is not None:
-                                if rid in seen_ids:
+                                if rid in seen_id_records:
+                                    prev_r = seen_id_records[rid]
+                                    # If same ID but different amount or type -> CONFLICT (fail-closed!)
+                                    if abs(prev_r["amount"] - r["amount"]) >= 1e-8 or prev_r["type"] != r["type"]:
+                                        logger.warning(
+                                            "Transaction ID conflict for ID %s at boundary %s on %s (%s): %s vs %s",
+                                            rid, b_ts, ex_name, symbol, prev_r, r
+                                        )
+                                        conflict_detected = True
+                                        break
+                                    # Exact duplicate ID with same amount and type -> safe to skip pagination redelivery
                                     continue
-                                seen_ids.add(rid)
+                                seen_id_records[rid] = r
+                            deduped_recs.append(r)
 
-                            # Deduplicate duplicate payment amount on the same boundary
-                            # (e.g. {"id": "tx_1", "amount": 0.10} and {"id": "tx_2", "amount": 0.10})
-                            is_dup_amount = any(abs(ramt - prev_amt) < 1e-8 for prev_amt in seen_amounts)
-                            if is_dup_amount:
-                                continue
-
-                            seen_amounts.append(ramt)
-                            unique_recs.append(r)
-
-                        if len(unique_recs) == 1:
-                            boundary_totals[b_ts] = unique_recs[0]["amount"]
-                        elif len(unique_recs) == 0:
+                        if conflict_detected:
                             is_incomplete = True
                             break
-                        else:
-                            # Multiple records remaining with DIFFERENT amounts at the same boundary
-                            # Check if they are complementary components (e.g. fee vs rebate with opposite signs or distinct sub-types)
-                            signs = set(1 if r["amount"] > 0 else -1 for r in unique_recs if r["amount"] != 0)
-                            types = set(r["type"] for r in unique_recs if r["type"] is not None)
 
-                            if len(signs) > 1 or len(types) == len(unique_recs):
-                                boundary_totals[b_ts] = sum(r["amount"] for r in unique_recs)
+                        if len(deduped_recs) == 1:
+                            boundary_totals[b_ts] = deduped_recs[0]["amount"]
+                            continue
+
+                        # Step 2: Semantic evaluation of multiple distinct records
+                        # Group by ledger type (e.g. 'funding', 'rebate', 'fee')
+                        type_groups: Dict[str, List[Dict[str, Any]]] = {}
+                        for r in deduped_recs:
+                            t = r["type"]
+                            type_groups.setdefault(t, []).append(r)
+
+                        resolved_components: List[float] = []
+                        type_group_conflict = False
+
+                        for t, group in type_groups.items():
+                            if len(group) == 1:
+                                resolved_components.append(group[0]["amount"])
                             else:
-                                # Anomaly: multiple distinct same-sign payments for 1 boundary without distinct sub-types.
-                                # Unverified/ambiguous: fail-safe to None so PnL falls back to estimated!
-                                logger.warning(
-                                    "Ambiguous multiple funding records for boundary %s on %s (%s): %s",
-                                    b_ts, ex_name, symbol, [r["amount"] for r in unique_recs]
-                                )
-                                is_incomplete = True
-                                break
+                                # Multiple records for the exact same ledger type at this boundary:
+                                first_amt = group[0]["amount"]
+                                all_same_amt = all(abs(r["amount"] - first_amt) < 1e-8 for r in group)
+                                if all_same_amt:
+                                    # Duplicate emission of the same component (e.g. duplicate bills from pagination)
+                                    resolved_components.append(first_amt)
+                                else:
+                                    # Conflicting amounts for the same ledger type -> conflict!
+                                    logger.warning(
+                                        "Conflicting records for type '%s' at boundary %s on %s (%s): %s",
+                                        t, b_ts, ex_name, symbol, [r["amount"] for r in group]
+                                    )
+                                    type_group_conflict = True
+                                    break
+
+                        if type_group_conflict:
+                            is_incomplete = True
+                            break
+
+                        # Step 3: Validate that all resolved component types are recognized settlement types
+                        all_types_valid = all(
+                            (t in valid_types or any(vt in t for vt in valid_types))
+                            for t in type_groups.keys()
+                        )
+                        if not all_types_valid:
+                            logger.warning(
+                                "Unrecognized settlement types at boundary %s on %s (%s): %s",
+                                b_ts, ex_name, symbol, list(type_groups.keys())
+                            )
+                            is_incomplete = True
+                            break
+
+                        boundary_totals[b_ts] = sum(resolved_components)
 
                 if is_incomplete:
                     res = None
