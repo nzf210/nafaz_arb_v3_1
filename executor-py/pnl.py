@@ -134,12 +134,38 @@ def order_fee_usdt(
     return total if found else None
 
 
-DEFAULT_TAKER_FEE_RATES = {
-    "okx": 0.0005,
-    "mexc": 0.0008,
-    "bybit": 0.00055,
-    "default": 0.0006,
+DEFAULT_TAKER_FEE_RATES: Dict[str, Any] = {
+    "okx": {"spot": 0.0008, "perp": 0.0005},
+    "bybit": {"spot": 0.0010, "perp": 0.00055},
+    "mexc": {"spot": 0.0005, "perp": 0.0008},
+    "default": {"spot": 0.0010, "perp": 0.0006},
 }
+
+
+def is_spot_leg(leg: Dict[str, Any]) -> bool:
+    """Return True if leg is Spot market, False if Perpetual/Futures."""
+    mt = str(leg.get("market_type") or "").lower()
+    if mt in ("spot",):
+        return True
+    if mt in ("linear_perpetual", "linear_perp", "perp", "swap", "futures"):
+        return False
+    sym = str(leg.get("symbol") or leg.get("canon_symbol") or leg.get("raw_symbol") or "")
+    if ":" in sym:
+        return False
+    return True
+
+
+def get_taker_fee_rate(leg: Dict[str, Any], fee_rates: Optional[Dict[str, Any]] = None) -> float:
+    """Resolve taker fee rate for a leg, respecting exchange and Spot vs Perpetual market type."""
+    rates = dict(DEFAULT_TAKER_FEE_RATES)
+    if fee_rates:
+        rates.update(fee_rates)
+    ex_name = str(leg.get("exchange", "")).lower()
+    ex_rate = rates.get(ex_name, rates.get("default", {"spot": 0.0010, "perp": 0.0006}))
+    if isinstance(ex_rate, (int, float)):
+        return float(ex_rate)
+    market = "spot" if is_spot_leg(leg) else "perp"
+    return float(ex_rate.get(market, ex_rate.get("perp", 0.0006)))
 
 
 def leg_closed_qty(position: Dict[str, Any], unwind: Dict[str, Any], suffix: str) -> float:
@@ -156,11 +182,7 @@ def _leg_pnl(
     fee_rates: Optional[Dict[str, float]] = None,
     fallback_estimated_fees: bool = False,
 ) -> tuple[Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], str, str, str]:
-    rates = dict(DEFAULT_TAKER_FEE_RATES)
-    if fee_rates:
-        rates.update(fee_rates)
-    ex_name = str(leg.get("exchange", "")).lower()
-    taker_fee_rate = rates.get(ex_name, rates["default"])
+    taker_fee_rate = get_taker_fee_rate(leg, fee_rates=fee_rates)
 
     direction = resolve_direction(leg)
     entry = leg_entry_price(leg)
@@ -423,6 +445,7 @@ def get_real_leg_funding(
     opened_at_ms: int,
     curr_ms: int,
     closed_at_ms: Optional[int] = None,
+    interval_hours: int = 8,
 ) -> Optional[float]:
     """
     Fetch real funding settlement total from exchange history, with bounded in-memory caching
@@ -435,6 +458,10 @@ def get_real_leg_funding(
     cached = _get_funding_cache(cache_key, curr_ms)
     if cached is not None:
         return cached
+
+    elapsed_ms = max(0, end_ms - opened_at_ms)
+    settlement_ms = max(1, interval_hours) * 3600_000
+    settlements = int(elapsed_ms // settlement_ms)
 
     try:
         history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms)
@@ -457,8 +484,18 @@ def get_real_leg_funding(
                             found_any = True
                     except (TypeError, ValueError):
                         continue
-            res = total if found_any else 0.0
-            _set_funding_cache(cache_key, res, curr_ms)
+            if found_any:
+                res = total
+            elif settlements == 0:
+                # Legitimate zero: position was not open across any funding settlement timestamp
+                res = 0.0
+            else:
+                # Settlements were expected (settlements >= 1), but exchange history returned empty/missing!
+                # Do not assume 0.0; return None so caller treats as unconfirmed/estimated.
+                res = None
+
+            if res is not None:
+                _set_funding_cache(cache_key, res, curr_ms)
             return res
     except Exception as exc:
         logger.debug("fetch_funding_history failed for %s on %s: %s", symbol, ex_name, exc)
@@ -494,6 +531,18 @@ def calculate_position_funding(
     elapsed_ms = max(0, end_ms - opened_ms) if opened_ms > 0 else 0
     qty = _positive(position.get("qty")) or 0.0
 
+    # P0 Bug Fix: If opened_at_ms is missing or <= 0, funding cannot be verified.
+    has_perp = False
+    for leg_key in ("leg_a", "leg_b"):
+        leg = position.get(leg_key) or {}
+        sym = str(leg.get("symbol") or leg.get("canon_symbol") or leg.get("raw_symbol") or "")
+        if ":USDT" in sym or not is_spot_leg(leg):
+            has_perp = True
+            break
+
+    if has_perp and opened_ms <= 0:
+        return PositionFundingResult(None, False, "missing")
+
     funding_total = 0.0
     all_available = True
     any_estimated = False
@@ -501,27 +550,27 @@ def calculate_position_funding(
     for leg_key in ("leg_a", "leg_b"):
         leg = position.get(leg_key) or {}
         symbol = str(leg.get("symbol") or leg.get("canon_symbol") or leg.get("raw_symbol") or "")
-        if ":USDT" not in symbol:
+        if ":USDT" not in symbol and is_spot_leg(leg):
             continue
         ex_name = str(leg.get("exchange", "")).lower()
         direction = resolve_direction(leg)
-        leg_qty = _positive(leg.get("qty")) or qty
+        leg_qty = _positive(leg.get("qty")) or _positive(leg.get("entry_qty")) or qty
+
+        try:
+            interval_hours = max(parse_interval_hours(leg.get("interval_hours"), 8), 1)
+        except (TypeError, ValueError, OverflowError):
+            interval_hours = 8
 
         real_funding = None
         if exchanges and ex_name in exchanges and opened_ms > 0:
             client = exchanges[ex_name]
             real_funding = get_real_leg_funding(
-                client, ex_name, symbol, opened_ms, now_ms, closed_at_ms=closed_at_ms
+                client, ex_name, symbol, opened_ms, now_ms, closed_at_ms=closed_at_ms, interval_hours=interval_hours
             )
 
         if real_funding is not None:
             funding_total += real_funding
         else:
-            try:
-                interval_hours = max(parse_interval_hours(leg.get("interval_hours"), 8), 1)
-            except (TypeError, ValueError, OverflowError):
-                interval_hours = 8
-
             funding_rate = None
             if leg.get("current_funding_rate") is not None:
                 try:
@@ -633,14 +682,16 @@ def estimate_net_exit_pnl(
         if mark_price is None and symbol:
             mark_price = _positive(prices.get(symbol))
         ex_name = str(leg.get("exchange", "")).lower()
-        taker_fee_rate = fee_rates.get(ex_name, fee_rates["default"])
+        taker_fee_rate = get_taker_fee_rate(leg, fee_rates=default_fee_rates)
 
-        if direction is None or entry_price is None or mark_price is None:
+        leg_qty = _positive(leg.get("qty")) or _positive(leg.get("entry_qty")) or _positive(leg.get("filled")) or qty
+
+        if direction is None or entry_price is None or mark_price is None or leg_qty <= QTY_EPSILON:
             legs_summary[leg_key] = {"status": "unpriced"}
             continue
 
         priced_legs += 1
-        leg_gross = (mark_price - entry_price) * qty * direction
+        leg_gross = (mark_price - entry_price) * leg_qty * direction
         gross_total += leg_gross
 
         entry_fee_val = _non_negative(leg.get("entry_fee_usdt"))
@@ -655,27 +706,27 @@ def estimate_net_exit_pnl(
             leg_entry_fee = entry_fee_val
         else:
             all_entry_fees_exact = False
-            leg_entry_fee = entry_price * qty * taker_fee_rate
+            leg_entry_fee = entry_price * leg_qty * taker_fee_rate
         entry_fees_total += leg_entry_fee
 
-        leg_exit_fee = mark_price * qty * taker_fee_rate
+        leg_exit_fee = mark_price * leg_qty * taker_fee_rate
         exit_fees_total += leg_exit_fee
 
         leg_funding = 0.0
-        if not has_recorded_funding and ":USDT" in symbol:
+        if not has_recorded_funding and (":USDT" in symbol or not is_spot_leg(leg)):
+            try:
+                interval_hours = max(parse_interval_hours(leg.get("interval_hours"), 8), 1)
+            except (TypeError, ValueError, OverflowError):
+                interval_hours = 8
+
             real_funding = None
             if exchanges and ex_name in exchanges and opened_ms > 0:
                 client = exchanges[ex_name]
-                real_funding = get_real_leg_funding(client, ex_name, symbol, opened_ms, curr_ms)
+                real_funding = get_real_leg_funding(client, ex_name, symbol, opened_ms, curr_ms, interval_hours=interval_hours)
 
             if real_funding is not None:
                 leg_funding = real_funding
             else:
-                try:
-                    interval_hours = max(parse_interval_hours(leg.get("interval_hours"), 8), 1)
-                except (TypeError, ValueError, OverflowError):
-                    interval_hours = 8
-
                 funding_rate = None
                 if leg.get("current_funding_rate") is not None:
                     try:
@@ -702,7 +753,7 @@ def estimate_net_exit_pnl(
                     leg_funding = 0.0
                 elif funding_rate is not None:
                     cash_dir = -1.0 if direction == 1.0 else 1.0
-                    leg_funding = mark_price * qty * funding_rate * cash_dir * max(settlements, 0)
+                    leg_funding = mark_price * leg_qty * funding_rate * cash_dir * max(settlements, 0)
                     any_funding_estimated = True
                 else:
                     all_funding_available = False
@@ -733,10 +784,9 @@ def estimate_net_exit_pnl(
     total_fees = entry_fees_total + exit_fees_total
     net_pnl = gross_total - total_fees + funding_total
 
-    if all_entry_fees_exact and all_funding_available and not any_funding_estimated:
-        status = "complete"
-        pnl_status = "verified"
-    elif all_funding_available:
+    # Floating exit PnL status: Exit fees are ALWAYS estimated before closing.
+    # Therefore, floating exit PnL is NEVER verified; it is estimated (or incomplete if missing data).
+    if all_funding_available:
         status = "complete"
         pnl_status = "estimated"
     else:

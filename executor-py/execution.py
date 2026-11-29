@@ -227,7 +227,15 @@ class DeltaNeutralExecutor(UnwindMixin):
         return None
 
     def _fill_leg_b_with_retries(
-        self, ex_b: str, client_b: Any, sym_b: str, side_b: str, target_qty_b: float, price_b: float
+        self,
+        ex_b: str,
+        client_b: Any,
+        sym_b: str,
+        side_b: str,
+        target_qty_b: float,
+        price_b: float,
+        price_a: Optional[float] = None,
+        side_a: Optional[str] = None,
     ) -> tuple[float, Optional[Dict[str, Any]], Optional[str]]:
         filled_b = 0.0
         order_b = None
@@ -236,6 +244,32 @@ class DeltaNeutralExecutor(UnwindMixin):
             remaining_b = float(_to_dec(target_qty_b) - _to_dec(filled_b))
             if remaining_b <= 0:
                 break
+
+            # Adaptive edge guard: before falling back to market order, verify market has not slipped adversely
+            if attempt > 0 and price_a and side_a:
+                curr_b = None
+                try:
+                    if hasattr(client_b, "fetch_order_book"):
+                        ob = client_b.fetch_order_book(sym_b, limit=1)
+                        if side_b == "buy" and ob.get("asks") and len(ob["asks"]) > 0:
+                            curr_b = float(ob["asks"][0][0])
+                        elif side_b == "sell" and ob.get("bids") and len(ob["bids"]) > 0:
+                            curr_b = float(ob["bids"][0][0])
+                    if curr_b is None and hasattr(client_b, "fetch_ticker"):
+                        tk = client_b.fetch_ticker(sym_b)
+                        if isinstance(tk, dict):
+                            curr_b = float(tk.get("ask" if side_b == "buy" else "bid") or tk.get("last") or 0.0)
+                except Exception as exc:
+                    logger.debug("Failed to check book for Leg B retry edge guard: %s", exc)
+
+                if curr_b and curr_b > 0 and price_a > 0:
+                    spread = (curr_b - price_a) / price_a if side_a == "buy" else (price_a - curr_b) / price_a
+                    # Toleransi adverse slippage maksimal -0.5% (-0.005)
+                    if spread < -0.005:
+                        last_error = f"aborted_market_retry_adverse_edge: spread={spread:+.4f} below -0.5% tolerance (price_a={price_a}, curr_b={curr_b})"
+                        logger.warning("Leg B attempt %d aborted on %s (%s): %s", attempt + 1, ex_b, sym_b, last_error)
+                        break
+
             try:
                 ord_type = "limit" if attempt == 0 else "market"
                 ord_price = self._leg_b_order_price(ord_type, side_b, sym_b, price_b)
@@ -299,7 +333,9 @@ class DeltaNeutralExecutor(UnwindMixin):
             unwind_order = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
             return {"status": "EMERGENCY_UNWOUND", "signal_id": signal["signal_id"], "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a, "unwind_order": unwind_order}
 
-        filled_b, order_b, last_error = self._fill_leg_b_with_retries(leg_b["exchange"], client_b, sym_b, side_b, target_qty_b, price_b)
+        filled_b, order_b, last_error = self._fill_leg_b_with_retries(
+            leg_b["exchange"], client_b, sym_b, side_b, target_qty_b, price_b, price_a=price_a, side_a=side_a
+        )
         unhedged_a = float(_to_dec(filled_a) - _to_dec(filled_b))
         if unhedged_a > 0:
             return self._handle_unhedged_leg_a(signal, client_a, sym_a, side_a, leg_a["exchange"], qty, filled_a, filled_b, unhedged_a, cancelled_unfilled_a, last_error)

@@ -161,14 +161,17 @@ class ReconcileMixin:
     ) -> bool:
         """Persist realized PnL, close the position row, and notify Telegram."""
         now_ms = int(time.time() * 1000)
-        if "funding_usdt" not in unwind_result or unwind_result.get("funding_usdt") is None:
-            from pnl import calculate_position_funding
+        from pnl import calculate_position_funding
 
-            funding_val, _ = calculate_position_funding(
-                position, exchanges=getattr(self, "exchanges", None), curr_ms=now_ms, closed_at_ms=now_ms
-            )
-            if funding_val is not None:
-                unwind_result["funding_usdt"] = funding_val
+        funding_res = calculate_position_funding(
+            position, exchanges=getattr(self, "exchanges", None), curr_ms=now_ms, closed_at_ms=now_ms
+        )
+        if funding_res[0] is not None:
+            unwind_result["funding_usdt"] = funding_res[0]
+            unwind_result["funding_source"] = getattr(funding_res, "funding_source", "settlement")
+        elif "funding_usdt" not in unwind_result or unwind_result.get("funding_usdt") is None:
+            unwind_result["funding_usdt"] = None
+            unwind_result["funding_source"] = getattr(funding_res, "funding_source", "missing")
 
         pnl = compute_realized_pnl(position, unwind_result, fallback_estimated_fees=True)
         unwind_result.update(
@@ -181,6 +184,10 @@ class ReconcileMixin:
                 "funding_usdt": pnl.get("funding_usdt"),
                 "pnl_status": pnl["pnl_status"],
                 "fee_status": pnl["fee_status"],
+                "fee_source_a": pnl.get("fee_source_a", "missing"),
+                "fee_source_b": pnl.get("fee_source_b", "missing"),
+                "funding_source": pnl.get("funding_source", unwind_result.get("funding_source", "missing")),
+                "unwind_cost_usdt": float(unwind_result.get("unwind_cost_usdt") or 0.0),
                 "pnl_legs": pnl["legs"],
                 "close_reason": close_reason,
             }

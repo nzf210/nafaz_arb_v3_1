@@ -270,3 +270,147 @@ def test_fee_conversion_non_usdt():
     # None cost returns None
     assert _convert_fee_to_usdt(None, "USDT") is None
 
+
+def test_funding_missing_when_opened_at_ms_zero_or_none():
+    pos_no_open_ms = {
+        "qty": 100.0,
+        "opened_at_ms": 0,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "market_type": "spot"},
+        "leg_b": {"exchange": "mexc", "symbol": "BTC/USDT:USDT", "market_type": "linear_perpetual"},
+    }
+    funding, available = calculate_position_funding(pos_no_open_ms)
+    assert available is False
+    assert funding is None
+
+
+def test_funding_unverified_when_holding_exceeds_interval_but_history_empty():
+    # Opened at 0 ms, current at 10 hours (36_000_000 ms), interval is 8 hours
+    mock_exchange = MagicMock()
+    mock_exchange.has = {"fetchFundingHistory": True}
+    mock_exchange.fetch_funding_history.return_value = []  # Empty history when settlement expected!
+
+    funding = get_real_leg_funding(
+        mock_exchange,
+        ex_name="mexc",
+        symbol="BTC/USDT:USDT",
+        opened_at_ms=1000,
+        curr_ms=36_001_000,
+        interval_hours=8,
+    )
+    # MUST NOT return 0.0 as verified! Must return None to signal unconfirmed data.
+    assert funding is None
+
+
+def test_floating_exit_pnl_never_verified():
+    from pnl import estimate_net_exit_pnl
+
+    position = {
+        "qty": 10.0,
+        "opened_at_ms": 1000,
+        "funding_usdt": 0.5,
+        "leg_a": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT",
+            "market_type": "spot",
+            "side": "buy",
+            "entry_avg_price": 50000.0,
+            "entry_fee_usdt": 0.4,
+        },
+        "leg_b": {
+            "exchange": "mexc",
+            "symbol": "BTC/USDT:USDT",
+            "market_type": "linear_perpetual",
+            "side": "sell",
+            "entry_avg_price": 50100.0,
+            "entry_fee_usdt": 0.4,
+        },
+    }
+    prices = {"leg_a": 50050.0, "leg_b": 50080.0}
+    res = estimate_net_exit_pnl(position, prices)
+    # Exit fees are always estimated on open positions -> pnl_status MUST be "estimated", NEVER "verified"!
+    assert res["pnl_status"] == "estimated"
+    assert res["data_status"] == "complete"
+
+
+def test_floating_exit_pnl_uses_per_leg_quantity():
+    from pnl import estimate_net_exit_pnl
+
+    position = {
+        "qty": 100.0,
+        "opened_at_ms": 1000,
+        "funding_usdt": 0.0,
+        "leg_a": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT",
+            "market_type": "spot",
+            "side": "buy",
+            "qty": 100.0,
+            "entry_avg_price": 50000.0,
+            "entry_fee_usdt": 0.0,
+        },
+        "leg_b": {
+            "exchange": "mexc",
+            "symbol": "BTC/USDT:USDT",
+            "market_type": "linear_perpetual",
+            "side": "sell",
+            "qty": 90.0,  # Asymmetry: Leg B holds only 90 BTC!
+            "entry_avg_price": 50000.0,
+            "entry_fee_usdt": 0.0,
+        },
+    }
+    # Price rises by $100 on both legs
+    prices = {"leg_a": 50100.0, "leg_b": 50100.0}
+    res = estimate_net_exit_pnl(position, prices)
+    # Leg A: (50100 - 50000) * 100 * +1 = +10,000 USDT gross
+    # Leg B: (50100 - 50000) * 90 * -1 = -9,000 USDT gross
+    # Total gross must be +1,000 USDT, NOT 0.0!
+    assert res["legs"]["leg_a"]["gross_pnl_usdt"] == pytest.approx(10000.0)
+    assert res["legs"]["leg_b"]["gross_pnl_usdt"] == pytest.approx(-9000.0)
+    assert res["gross_pnl_usdt"] == pytest.approx(1000.0)
+
+
+def test_fee_rates_spot_vs_perp():
+    from pnl import get_taker_fee_rate
+
+    # OKX: spot=0.0008, perp=0.0005
+    assert get_taker_fee_rate({"exchange": "okx", "market_type": "spot"}) == pytest.approx(0.0008)
+    assert get_taker_fee_rate({"exchange": "okx", "symbol": "BTC/USDT:USDT"}) == pytest.approx(0.0005)
+
+    # MEXC: spot=0.0005, perp=0.0008
+    assert get_taker_fee_rate({"exchange": "mexc", "market_type": "spot"}) == pytest.approx(0.0005)
+    assert get_taker_fee_rate({"exchange": "mexc", "symbol": "ETH/USDT:USDT"}) == pytest.approx(0.0008)
+
+    # Bybit: spot=0.0010, perp=0.00055
+    assert get_taker_fee_rate({"exchange": "bybit", "market_type": "spot"}) == pytest.approx(0.0010)
+    assert get_taker_fee_rate({"exchange": "bybit", "symbol": "SOL/USDT:USDT"}) == pytest.approx(0.00055)
+
+
+def test_leg_b_retry_adverse_slippage_guard():
+    from execution import DeltaNeutralExecutor
+
+    mock_client = MagicMock()
+    mock_client.create_order.return_value = {"id": "ord_limit_1", "filled": 0.0, "status": "open"}
+    # Market on Exchange B has dumped: best bid is 49000 when Leg A bought at 50000 (-2.0% spread)
+    mock_client.fetch_order_book.return_value = {
+        "bids": [[49000.0, 10.0]],
+        "asks": [[49010.0, 10.0]],
+    }
+    executor = DeltaNeutralExecutor()
+    executor.max_leg_b_retries = 1
+
+    # Leg A bought at 50000, Leg B needs to sell at 49000 (deeply adverse!)
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="BTC/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=50100.0,
+        price_a=50000.0,
+        side_a="buy",
+    )
+    # Guard should have aborted the retry on attempt 1!
+    assert "aborted_market_retry_adverse_edge" in str(err)
+    assert filled_b == 0.0
+
+
