@@ -19,7 +19,13 @@ from pnl import (
     estimate_net_exit_pnl,
     get_taker_fee_rate,
     is_spot_leg,
+    _clear_funding_cache,
 )
+
+
+@pytest.fixture(autouse=True)
+def reset_funding_cache():
+    _clear_funding_cache()
 
 
 # --- 1. count_expected_settlements unit tests ---
@@ -166,23 +172,67 @@ def test_get_real_leg_funding_partial_history_rejected_as_incomplete():
 
 def test_get_real_leg_funding_deduplicates_duplicate_boundary_records():
     """
-    If multiple records are returned for the same boundary (e.g. duplicate transaction IDs or
-    identical amount/timestamp from pagination overlap), deduplication must aggregate only unique
-    records so total is 0.10 + 0.15 = 0.25 (not 0.35).
+    If multiple records are returned for the same boundary:
+    1. Identical ID duplicate (e.g. pagination overlap)
+    2. Different ID and slightly jittered timestamp (e.g. tx_1 at 28_800_000 and tx_2 at 28_800_050)
+       with the same settlement amount (0.10).
+    Deduplication must recognize both as duplicates of the 08:00 settlement,
+    so total is 0.10 + 0.15 = 0.25 (NOT 0.35 or 0.45!).
     """
     opened_ms = 25_200_000   # 07:00 UTC
     closed_ms = 59_400_000   # 16:30 UTC
     # 2 expected boundaries: 28,800,000 (08:00) and 57,600,000 (16:00)
     mock_client = MagicMock()
     mock_client.fetch_funding_history.return_value = [
-        {"id": "tx_8h_1", "timestamp": 28_800_000, "amount": 0.10},
-        {"id": "tx_8h_1", "timestamp": 28_800_000, "amount": 0.10},  # Duplicate record
+        {"id": "tx_1", "timestamp": 28_800_000, "amount": 0.10},
+        {"id": "tx_2", "timestamp": 28_800_050, "amount": 0.10},  # Different ID & timestamp, duplicate amount!
         {"id": "tx_16h_1", "timestamp": 57_600_000, "amount": 0.15},
     ]
     res = get_real_leg_funding(
         mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
     )
     assert res == pytest.approx(0.25)
+
+
+def test_get_real_leg_funding_complementary_sub_records_summed():
+    """
+    If an exchange legitimately reports complementary sub-records for the same boundary
+    (e.g. gross funding payment + funding rebate/fee deduction with opposite signs or distinct types),
+    they are combined properly into the net settlement.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    # 1 expected boundary: 28,800,000 (08:00)
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_gross", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
+        {"id": "tx_fee", "timestamp": 28_800_005, "amount": -0.005, "type": "fee"},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.095)
+
+
+def test_get_real_leg_funding_ambiguous_conflicting_records_rejected():
+    """
+    If an exchange returns multiple conflicting payments with different amounts and the same sign
+    for a single settlement boundary (unresolvable anomaly), it must fail-safe to None (estimated/incomplete)
+    instead of guessing or creating fictitious PnL.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    # 1 expected boundary: 28,800,000 (08:00)
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_a", "timestamp": 28_800_000, "amount": 0.10},
+        {"id": "tx_b", "timestamp": 28_800_050, "amount": 0.25},  # Conflicting distinct payment!
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    # Must fail-safe to None (incomplete/unverified)
+    assert res is None
 
 
 def test_get_real_leg_funding_excludes_unmapped_records():
@@ -630,6 +680,50 @@ def test_unwind_route_rejects_infinite_timestamps():
     after_ms = int(time.time() * 1000)
     assert before_ms <= res_nan["unwound_at_ms"] <= after_ms
     assert res_nan["close_time_source"] == "estimated"
+
+
+def test_unwind_route_handles_string_timestamps_without_type_error():
+    """
+    If an exchange returns timestamp as a numeric string (e.g. "100500"),
+    _normalize_timestamp_ms must convert it to integer milliseconds so that
+    max() across legs does NOT raise TypeError: '>' not supported between instances of 'int' and 'str'.
+    """
+    executor = DeltaNeutralExecutor()
+    executor.notifier = None
+    pos = {
+        "base_asset": "ETH",
+        "qty": 1.0,
+        "leg_a": {"exchange": "okx", "symbol": "ETH/USDT", "direction": 1},
+        "leg_b": {"exchange": "mexc", "symbol": "ETH/USDT:USDT", "direction": -1},
+    }
+
+    # Case 1: String lastTradeTimestamp on leg A, int on leg B
+    order_a_str = {"id": "a_str", "timestamp": "100000", "lastTradeTimestamp": "100500", "price": 2000.0}
+    order_b_int = {"id": "b_int", "timestamp": 100050, "lastTradeTimestamp": 100650, "price": 2005.0}
+    executor._safe_close_leg = MagicMock(side_effect=[
+        (order_a_str, True, "ok", 1.0),
+        (order_b_int, True, "ok", 1.0),
+    ])
+
+    res = executor.unwind_route(pos, dry_run=False)
+    assert res["status"] == "UNWOUND_VERIFIED"
+    assert res["close_time_source"] == "actual_fill"
+    assert res["unwound_at_ms"] == 100650
+    assert isinstance(res["unwound_at_ms"], int)
+
+    # Case 2: String fallback timestamp on leg A, int fallback on leg B (no lastTradeTimestamp)
+    order_a_ts_str = {"id": "a_ts", "timestamp": "102000", "price": 2000.0}
+    order_b_ts_int = {"id": "b_ts", "timestamp": 102500, "price": 2005.0}
+    executor._safe_close_leg = MagicMock(side_effect=[
+        (order_a_ts_str, True, "ok", 1.0),
+        (order_b_ts_int, True, "ok", 1.0),
+    ])
+
+    res2 = executor.unwind_route(pos, dry_run=False)
+    assert res2["status"] == "UNWOUND_VERIFIED"
+    assert res2["close_time_source"] == "estimated"
+    assert res2["unwound_at_ms"] == 102500
+    assert isinstance(res2["unwound_at_ms"], int)
 
 
 # --- 7. DB persistence and idempotency integration test ---

@@ -455,10 +455,15 @@ def _set_funding_cache(key: str, val: float, curr_ms: int) -> None:
     _FUNDING_HISTORY_CACHE[key] = (val, curr_ms)
 
 
+def _clear_funding_cache() -> None:
+    """Clear in-memory funding cache (used in testing and explicit cache resets)."""
+    _FUNDING_HISTORY_CACHE.clear()
+
+
 EXCHANGE_SETTLEMENT_TOLERANCE_MS: Dict[str, int] = {
-    "mexc": 600_000,    # 10 minutes
-    "okx": 600_000,     # 10 minutes
-    "bybit": 600_000,   # 10 minutes
+    "mexc": 900_000,    # 15 minutes (calibrated for occasional MEXC ledger settlement delay)
+    "okx": 900_000,     # 15 minutes
+    "bybit": 900_000,   # 15 minutes
 }
 DEFAULT_SETTLEMENT_TOLERANCE_MS = 900_000  # 15 minutes max
 
@@ -513,7 +518,7 @@ def get_real_leg_funding(
 ) -> Optional[float]:
     """
     Fetch real funding settlement total from exchange history, with bounded in-memory caching,
-    exchange-specific tolerance, strict deduplication, and boundary mapping.
+    exchange-calibrated tolerance, semantic deduplication, and boundary mapping.
     """
     if not exchange_client or not hasattr(exchange_client, "fetch_funding_history") or opened_at_ms <= 0:
         return None
@@ -541,15 +546,26 @@ def get_real_leg_funding(
 
         if isinstance(history, list):
             # Map records exclusively to their closest expected boundary
-            boundary_records: Dict[int, List[float]] = {b: [] for b in expected_boundaries}
-            seen_record_keys: set = set()
+            boundary_records: Dict[int, List[Dict[str, Any]]] = {b: [] for b in expected_boundaries}
             unmapped_records: List[float] = []
 
             for item in history:
                 if not isinstance(item, dict):
                     continue
                 ts = item.get("timestamp")
-                # CRITICAL: Strict timestamp filtering. Must be numeric, finite, positive, and in (opened_at_ms, end_ms]
+                info = item.get("info") if isinstance(item.get("info"), dict) else {}
+
+                # Check info fallback if CCXT didn't parse timestamp directly
+                if ts is None or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+                    raw_ts = info.get("ts") or info.get("settleTime") or info.get("time") or info.get("transactionTime")
+                    if raw_ts is not None:
+                        try:
+                            f_ts = float(raw_ts)
+                            if math.isfinite(f_ts) and f_ts > 0:
+                                ts = f_ts
+                        except (TypeError, ValueError):
+                            pass
+
                 if ts is None or not isinstance(ts, (int, float)) or not math.isfinite(ts):
                     continue
                 int_ts = int(ts)
@@ -565,40 +581,106 @@ def get_real_leg_funding(
                 except (TypeError, ValueError):
                     continue
 
-                # Find closest expected boundary within tight exchange tolerance
+                # Check if exchange provides explicit cycle settlement timestamp in info
+                settle_ts = None
+                for key in ("settleTime", "fundingTime", "settlementTime", "cycleTime"):
+                    val = info.get(key)
+                    if val is not None:
+                        try:
+                            f_val = float(val)
+                            if math.isfinite(f_val) and f_val > 0:
+                                settle_ts = int(f_val)
+                                break
+                        except (TypeError, ValueError):
+                            pass
+
+                # Find closest expected boundary within exchange tolerance
                 closest_boundary = None
                 min_dist = float("inf")
+                ref_ts = settle_ts if (settle_ts is not None and opened_at_ms < settle_ts <= (end_ms or settle_ts)) else int_ts
                 for b_ts in expected_boundaries:
-                    dist = abs(int_ts - b_ts)
+                    dist = abs(ref_ts - b_ts)
                     if dist <= tolerance_ms and dist < min_dist:
                         min_dist = dist
                         closest_boundary = b_ts
 
                 if closest_boundary is not None:
-                    # Deduplicate: if an exchange repeats the identical transaction ID or exact duplicate
-                    rec_id = item.get("id")
-                    rec_key = (closest_boundary, str(rec_id)) if rec_id else (closest_boundary, int_ts, parsed_amt)
-                    if rec_key in seen_record_keys:
-                        continue
-                    seen_record_keys.add(rec_key)
-                    boundary_records[closest_boundary].append(parsed_amt)
+                    rec_id = item.get("id") or info.get("billId") or info.get("tradeId")
+                    rec_type = item.get("type") or info.get("type") or info.get("subType")
+                    boundary_records[closest_boundary].append({
+                        "id": str(rec_id) if rec_id is not None else None,
+                        "timestamp": int_ts,
+                        "amount": parsed_amt,
+                        "type": str(rec_type) if rec_type is not None else None,
+                    })
                 else:
-                    # Unmapped record (not falling into any scheduled settlement boundary within tolerance)
                     unmapped_records.append(parsed_amt)
 
             if expected_count == 0:
                 # No scheduled settlements: confirmed 0.0 if empty, or total of unmapped records if exchange posted
                 res = sum(unmapped_records) if unmapped_records else 0.0
             else:
-                # Every expected boundary MUST have at least one valid record mapped to it
-                missing_boundaries = [b for b, recs in boundary_records.items() if len(recs) == 0]
-                if missing_boundaries:
-                    # Incomplete history: one or more expected boundaries are missing!
-                    # Do not assume 0.0; return None so caller marks estimated/incomplete.
+                # Every expected boundary MUST have valid record(s) mapped to it
+                boundary_totals: Dict[int, float] = {}
+                is_incomplete = False
+
+                for b_ts, recs in boundary_records.items():
+                    if len(recs) == 0:
+                        is_incomplete = True
+                        break
+                    elif len(recs) == 1:
+                        boundary_totals[b_ts] = recs[0]["amount"]
+                    else:
+                        # Multiple records mapped to the same boundary!
+                        # 1. Deduplicate by transaction ID and identical payment amount
+                        unique_recs = []
+                        seen_ids = set()
+                        seen_amounts = []
+
+                        for r in recs:
+                            rid = r["id"]
+                            ramt = r["amount"]
+                            if rid is not None:
+                                if rid in seen_ids:
+                                    continue
+                                seen_ids.add(rid)
+
+                            # Deduplicate duplicate payment amount on the same boundary
+                            # (e.g. {"id": "tx_1", "amount": 0.10} and {"id": "tx_2", "amount": 0.10})
+                            is_dup_amount = any(abs(ramt - prev_amt) < 1e-8 for prev_amt in seen_amounts)
+                            if is_dup_amount:
+                                continue
+
+                            seen_amounts.append(ramt)
+                            unique_recs.append(r)
+
+                        if len(unique_recs) == 1:
+                            boundary_totals[b_ts] = unique_recs[0]["amount"]
+                        elif len(unique_recs) == 0:
+                            is_incomplete = True
+                            break
+                        else:
+                            # Multiple records remaining with DIFFERENT amounts at the same boundary
+                            # Check if they are complementary components (e.g. fee vs rebate with opposite signs or distinct sub-types)
+                            signs = set(1 if r["amount"] > 0 else -1 for r in unique_recs if r["amount"] != 0)
+                            types = set(r["type"] for r in unique_recs if r["type"] is not None)
+
+                            if len(signs) > 1 or len(types) == len(unique_recs):
+                                boundary_totals[b_ts] = sum(r["amount"] for r in unique_recs)
+                            else:
+                                # Anomaly: multiple distinct same-sign payments for 1 boundary without distinct sub-types.
+                                # Unverified/ambiguous: fail-safe to None so PnL falls back to estimated!
+                                logger.warning(
+                                    "Ambiguous multiple funding records for boundary %s on %s (%s): %s",
+                                    b_ts, ex_name, symbol, [r["amount"] for r in unique_recs]
+                                )
+                                is_incomplete = True
+                                break
+
+                if is_incomplete:
                     res = None
                 else:
-                    # Sum only deduplicated records that map to the expected boundaries
-                    res = sum(sum(recs) for recs in boundary_records.values())
+                    res = sum(boundary_totals.values())
 
             if res is not None:
                 _set_funding_cache(cache_key, res, curr_ms)
