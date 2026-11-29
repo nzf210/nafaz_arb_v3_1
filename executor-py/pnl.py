@@ -143,20 +143,37 @@ DEFAULT_TAKER_FEE_RATES: Dict[str, Any] = {
 
 
 def is_spot_leg(leg: Dict[str, Any]) -> bool:
-    """Return True if leg is Spot market, False if Perpetual/Futures."""
+    """Return True if leg is definitely Spot market, False if Perpetual/Futures/Ambiguous."""
     mt = str(leg.get("market_type") or "").lower()
     if mt in ("spot",):
         return True
     if mt in ("linear_perpetual", "linear_perp", "perp", "swap", "futures"):
         return False
     sym = str(leg.get("symbol") or leg.get("canon_symbol") or leg.get("raw_symbol") or "")
-    if ":" in sym:
+    if any(suffix in sym for suffix in (":USDT", "-SWAP", "_PERP", "SWAP", ":")):
         return False
-    return True
+    if "/" in sym:
+        # e.g. BTC/USDT without colon or perp keyword
+        return True
+    # Ambiguous symbol: do not assume spot; treat conservatively as non-spot
+    return False
 
 
 def get_taker_fee_rate(leg: Dict[str, Any], fee_rates: Optional[Dict[str, Any]] = None) -> float:
-    """Resolve taker fee rate for a leg, respecting exchange and Spot vs Perpetual market type."""
+    """
+    Resolve taker fee rate for a leg following priority:
+    1. Direct per-leg 'taker_fee_rate' override.
+    2. Account fee_rates passed in.
+    3. DEFAULT_TAKER_FEE_RATES for exchange and Spot vs Perpetual market type.
+    """
+    if leg.get("taker_fee_rate") is not None:
+        try:
+            val = float(leg["taker_fee_rate"])
+            if math.isfinite(val) and val >= 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+
     rates = dict(DEFAULT_TAKER_FEE_RATES)
     if fee_rates:
         rates.update(fee_rates)
@@ -438,6 +455,26 @@ def _set_funding_cache(key: str, val: float, curr_ms: int) -> None:
     _FUNDING_HISTORY_CACHE[key] = (val, curr_ms)
 
 
+def count_expected_settlements(
+    opened_at_ms: int,
+    closed_at_ms: int,
+    interval_hours: int = 8,
+    offset_ms: int = 0,
+) -> int:
+    """
+    Calculate the number of exchange funding settlement schedule timestamps
+    falling strictly within the position holding window (opened_at_ms, closed_at_ms].
+
+    Settlements on crypto exchanges (OKX, MEXC, Bybit) occur at fixed UTC epoch intervals:
+    k * interval_ms + offset_ms (e.g. 00:00, 08:00, 16:00 UTC for 8-hour intervals, offset=0).
+    """
+    if opened_at_ms <= 0 or closed_at_ms <= opened_at_ms:
+        return 0
+    interval_ms = max(1, interval_hours) * 3600_000
+    count = math.floor((closed_at_ms - offset_ms) / interval_ms) - math.floor((opened_at_ms - offset_ms) / interval_ms)
+    return max(0, int(count))
+
+
 def get_real_leg_funding(
     exchange_client: Any,
     ex_name: str,
@@ -446,6 +483,7 @@ def get_real_leg_funding(
     curr_ms: int,
     closed_at_ms: Optional[int] = None,
     interval_hours: int = 8,
+    offset_ms: int = 0,
 ) -> Optional[float]:
     """
     Fetch real funding settlement total from exchange history, with bounded in-memory caching
@@ -459,9 +497,9 @@ def get_real_leg_funding(
     if cached is not None:
         return cached
 
-    elapsed_ms = max(0, end_ms - opened_at_ms)
-    settlement_ms = max(1, interval_hours) * 3600_000
-    settlements = int(elapsed_ms // settlement_ms)
+    expected_settlements = count_expected_settlements(
+        opened_at_ms, end_ms, interval_hours=interval_hours, offset_ms=offset_ms
+    )
 
     try:
         history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms)
@@ -473,7 +511,7 @@ def get_real_leg_funding(
                     continue
                 ts = item.get("timestamp")
                 # CRITICAL: Strict timestamp filtering. Item without timestamp MUST be rejected.
-                if ts is None or ts < opened_at_ms or (end_ms and ts > end_ms):
+                if ts is None or ts <= opened_at_ms or (end_ms and ts > end_ms):
                     continue
                 amt = item.get("amount")
                 if amt is not None:
@@ -486,12 +524,12 @@ def get_real_leg_funding(
                         continue
             if found_any:
                 res = total
-            elif settlements == 0:
-                # Legitimate zero: position was not open across any funding settlement timestamp
+            elif expected_settlements == 0:
+                # Confirmed zero: position was not open across any scheduled funding settlement timestamp
                 res = 0.0
             else:
-                # Settlements were expected (settlements >= 1), but exchange history returned empty/missing!
-                # Do not assume 0.0; return None so caller treats as unconfirmed/estimated.
+                # Settlements were expected (expected_settlements >= 1), but exchange history returned empty/missing!
+                # Do not assume 0.0; return None so caller treats as unconfirmed/estimated (missing_history).
                 res = None
 
             if res is not None:
@@ -528,7 +566,6 @@ def calculate_position_funding(
     opened_ms = int(position.get("opened_at_ms") or 0)
     now_ms = curr_ms or int(time.time() * 1000)
     end_ms = closed_at_ms or now_ms
-    elapsed_ms = max(0, end_ms - opened_ms) if opened_ms > 0 else 0
     qty = _positive(position.get("qty")) or 0.0
 
     # P0 Bug Fix: If opened_at_ms is missing or <= 0, funding cannot be verified.
@@ -561,11 +598,18 @@ def calculate_position_funding(
         except (TypeError, ValueError, OverflowError):
             interval_hours = 8
 
+        offset_ms = 0
+        if leg.get("next_funding_time") is not None:
+            try:
+                offset_ms = int(leg["next_funding_time"]) % (interval_hours * 3600_000)
+            except (TypeError, ValueError):
+                pass
+
         real_funding = None
         if exchanges and ex_name in exchanges and opened_ms > 0:
             client = exchanges[ex_name]
             real_funding = get_real_leg_funding(
-                client, ex_name, symbol, opened_ms, now_ms, closed_at_ms=closed_at_ms, interval_hours=interval_hours
+                client, ex_name, symbol, opened_ms, now_ms, closed_at_ms=end_ms, interval_hours=interval_hours, offset_ms=offset_ms
             )
 
         if real_funding is not None:
@@ -588,17 +632,21 @@ def calculate_position_funding(
                             live_int = fr_res.get("interval") or fr_res.get("intervalHours")
                             if live_int:
                                 interval_hours = max(parse_interval_hours(live_int, interval_hours), 1)
+                            nft = fr_res.get("nextFundingTime") or fr_res.get("fundingTimestamp")
+                            if nft:
+                                offset_ms = int(nft) % (interval_hours * 3600_000)
                     except Exception as exc:
                         logger.debug("Failed to fetch funding rate for %s: %s", symbol, exc)
 
-            settlement_ms = interval_hours * 3600_000
-            settlements = int(elapsed_ms // settlement_ms)
-            if settlements == 0:
+            expected_settlements = count_expected_settlements(
+                opened_ms, end_ms, interval_hours=interval_hours, offset_ms=offset_ms
+            )
+            if expected_settlements == 0:
                 leg_funding = 0.0
             elif funding_rate is not None and direction is not None:
                 ref_price = leg_entry_price(leg) or 1.0
                 cash_dir = -1.0 if direction == 1.0 else 1.0
-                leg_funding = ref_price * leg_qty * funding_rate * cash_dir * max(settlements, 0)
+                leg_funding = ref_price * leg_qty * funding_rate * cash_dir * max(expected_settlements, 0)
                 any_estimated = True
             else:
                 leg_funding = 0.0
@@ -719,10 +767,19 @@ def estimate_net_exit_pnl(
             except (TypeError, ValueError, OverflowError):
                 interval_hours = 8
 
+            offset_ms = 0
+            if leg.get("next_funding_time") is not None:
+                try:
+                    offset_ms = int(leg["next_funding_time"]) % (interval_hours * 3600_000)
+                except (TypeError, ValueError):
+                    pass
+
             real_funding = None
             if exchanges and ex_name in exchanges and opened_ms > 0:
                 client = exchanges[ex_name]
-                real_funding = get_real_leg_funding(client, ex_name, symbol, opened_ms, curr_ms, interval_hours=interval_hours)
+                real_funding = get_real_leg_funding(
+                    client, ex_name, symbol, opened_ms, curr_ms, interval_hours=interval_hours, offset_ms=offset_ms
+                )
 
             if real_funding is not None:
                 leg_funding = real_funding
@@ -744,16 +801,20 @@ def estimate_net_exit_pnl(
                                 live_int = fr_res.get("interval") or fr_res.get("intervalHours")
                                 if live_int:
                                     interval_hours = max(parse_interval_hours(live_int, interval_hours), 1)
+                                nft = fr_res.get("nextFundingTime") or fr_res.get("fundingTimestamp")
+                                if nft:
+                                    offset_ms = int(nft) % (interval_hours * 3600_000)
                         except Exception as exc:
                             logger.debug("Failed to fetch funding rate for %s: %s", symbol, exc)
 
-                settlement_ms = interval_hours * 3600_000
-                settlements = int(elapsed_ms // settlement_ms)
-                if settlements == 0:
+                expected_settlements = count_expected_settlements(
+                    opened_ms, curr_ms, interval_hours=interval_hours, offset_ms=offset_ms
+                )
+                if expected_settlements == 0:
                     leg_funding = 0.0
                 elif funding_rate is not None:
                     cash_dir = -1.0 if direction == 1.0 else 1.0
-                    leg_funding = mark_price * leg_qty * funding_rate * cash_dir * max(settlements, 0)
+                    leg_funding = mark_price * leg_qty * funding_rate * cash_dir * max(expected_settlements, 0)
                     any_funding_estimated = True
                 else:
                     all_funding_available = False

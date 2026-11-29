@@ -26,8 +26,11 @@ class MockDBStore:
         self.closed_trades = []
 
     def record_closed_trade(self, position, unwind_result, pnl, close_reason):
+        base_asset = position.get("base_asset")
+        opened_at_ms = position.get("opened_at_ms")
         trade_record = {
-            "base_asset": position.get("base_asset"),
+            "base_asset": base_asset,
+            "opened_at_ms": opened_at_ms,
             "qty": position.get("qty"),
             "realized_pnl_usdt": pnl.get("realized_pnl_usdt"),
             "fees_usdt": pnl.get("fees_usdt"),
@@ -41,6 +44,10 @@ class MockDBStore:
             "close_reason": close_reason,
             "unwind_cost_usdt": pnl.get("unwind_cost_usdt", 0.0),
         }
+        for i, existing in enumerate(self.closed_trades):
+            if existing.get("base_asset") == base_asset and existing.get("opened_at_ms") == opened_at_ms:
+                self.closed_trades[i] = trade_record
+                return True
         self.closed_trades.append(trade_record)
         return True
 
@@ -80,8 +87,11 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
                    Buy 100 BLUR at 0.2505 on MEXC Perp (exit fee = 0.02004 USDT)
     - Funding: MEXC has real funding settlement of +0.015 USDT during trade window.
     """
-    now_ms = 20_000
-    opened_ms = 10_000
+    # Realistic UTC timestamps:
+    # 08:00:00 UTC = 28,800,000 ms.
+    # Opened at 07:55:00 UTC (28,500,000 ms), closed at 08:05:00 UTC (29,100,000 ms).
+    opened_ms = 28_500_000
+    closed_ms = 29_100_000
 
     position = {
         "base_asset": "BLUR",
@@ -114,6 +124,7 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
     del mock_okx.fetch_positions
     mock_okx.create_order.return_value = {
         "id": "ord_close_a",
+        "timestamp": closed_ms,
         "average": 0.2510,
         "filled": 100.0,
         "status": "closed",
@@ -130,6 +141,7 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
         mexc_positions = []
         return {
             "id": "ord_close_b",
+            "timestamp": closed_ms,
             "average": 0.2505,
             "filled": 100.0,
             "status": "closed",
@@ -139,7 +151,7 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
     mock_mexc.fetch_positions.side_effect = lambda symbols=None: list(mexc_positions)
     mock_mexc.create_order.side_effect = mexc_create_order
     mock_mexc.fetch_funding_history.return_value = [
-        {"id": "fund_1", "timestamp": 15000, "amount": 0.015},
+        {"id": "fund_1", "timestamp": 28_800_000, "amount": 0.015},
     ]
 
     exchanges = {"okx": mock_okx, "mexc": mock_mexc}
@@ -149,6 +161,7 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
     unwind_result = executor.unwind_route(position)
     assert unwind_result["verified_flat"] is True
     assert unwind_result["status"] == "UNWOUND_VERIFIED"
+    assert unwind_result.get("unwound_at_ms") == closed_ms
 
     # At this intermediate stage, funding has not been fetched yet by unwind_route
     assert unwind_result.get("funding_usdt") is None
@@ -207,3 +220,12 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
     assert summary["incomplete_trades"] == 0
     assert summary["verified_net_pnl_usdt"] == pytest.approx(0.18472)
     assert summary["net_pnl_usdt"] == pytest.approx(0.18472)
+
+    # 6. Test Idempotency: Finalize again should not duplicate trade or double-count PnL
+    success_dup = watchdog._finalize_position(position, unwind_result, close_reason="retry_duplicate_close")
+    assert success_dup is True
+    assert len(mock_db.closed_trades) == 1
+    summary_dup = mock_db.realized_pnl_summary()
+    assert summary_dup["trades"] == 1
+    assert summary_dup["verified_trades"] == 1
+    assert summary_dup["verified_net_pnl_usdt"] == pytest.approx(0.18472)

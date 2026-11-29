@@ -161,10 +161,11 @@ class ReconcileMixin:
     ) -> bool:
         """Persist realized PnL, close the position row, and notify Telegram."""
         now_ms = int(time.time() * 1000)
+        closed_at_ms = unwind_result.get("unwound_at_ms") or unwind_result.get("closed_at_ms") or now_ms
         from pnl import calculate_position_funding
 
         funding_res = calculate_position_funding(
-            position, exchanges=getattr(self, "exchanges", None), curr_ms=now_ms, closed_at_ms=now_ms
+            position, exchanges=getattr(self, "exchanges", None), curr_ms=now_ms, closed_at_ms=closed_at_ms
         )
         if funding_res[0] is not None:
             unwind_result["funding_usdt"] = funding_res[0]

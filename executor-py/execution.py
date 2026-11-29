@@ -7,7 +7,7 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from execution_unwind import UnwindMixin
-from pnl import _convert_fee_to_usdt, order_fee_usdt, resolve_fill_price
+from pnl import _convert_fee_to_usdt, order_fee_usdt, resolve_fill_price, get_taker_fee_rate
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +236,11 @@ class DeltaNeutralExecutor(UnwindMixin):
         price_b: float,
         price_a: Optional[float] = None,
         side_a: Optional[str] = None,
+        leg_a: Optional[Dict[str, Any]] = None,
+        leg_b: Optional[Dict[str, Any]] = None,
+        min_net_edge: float = 0.0,
+        slippage_buffer: float = 0.0005,
+        unwind_buffer: float = 0.0005,
     ) -> tuple[float, Optional[Dict[str, Any]], Optional[str]]:
         filled_b = 0.0
         order_b = None
@@ -245,7 +250,7 @@ class DeltaNeutralExecutor(UnwindMixin):
             if remaining_b <= 0:
                 break
 
-            # Adaptive edge guard: before falling back to market order, verify market has not slipped adversely
+            # Adaptive net-edge guard: before falling back to market order, verify executable net edge
             if attempt > 0 and price_a and side_a:
                 curr_b = None
                 try:
@@ -260,15 +265,34 @@ class DeltaNeutralExecutor(UnwindMixin):
                         if isinstance(tk, dict):
                             curr_b = float(tk.get("ask" if side_b == "buy" else "bid") or tk.get("last") or 0.0)
                 except Exception as exc:
-                    logger.debug("Failed to check book for Leg B retry edge guard: %s", exc)
+                    logger.warning("Failed to check book for Leg B retry edge guard on %s (%s): %s", ex_b, sym_b, exc)
 
-                if curr_b and curr_b > 0 and price_a > 0:
-                    spread = (curr_b - price_a) / price_a if side_a == "buy" else (price_a - curr_b) / price_a
-                    # Toleransi adverse slippage maksimal -0.5% (-0.005)
-                    if spread < -0.005:
-                        last_error = f"aborted_market_retry_adverse_edge: spread={spread:+.4f} below -0.5% tolerance (price_a={price_a}, curr_b={curr_b})"
-                        logger.warning("Leg B attempt %d aborted on %s (%s): %s", attempt + 1, ex_b, sym_b, last_error)
-                        break
+                # Fail-Closed: if price cannot be verified, abort market fallback
+                if not curr_b or curr_b <= 0 or not price_a or price_a <= 0:
+                    guard_err = f"aborted_market_retry_fail_closed: cannot verify book/ticker on {ex_b} for {sym_b} (curr_b={curr_b}, price_a={price_a})"
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
+
+                # Gross executable spread:
+                # If Leg A bought at price_a, Leg B sells at curr_b: gross_spread = (curr_b - price_a) / price_a
+                # If Leg A sold at price_a, Leg B buys at curr_b: gross_spread = (price_a - curr_b) / price_a
+                gross_spread = (curr_b - price_a) / price_a if side_a == "buy" else (price_a - curr_b) / price_a
+
+                # Dynamic cost calculation:
+                fee_rate_a = get_taker_fee_rate(leg_a or {"exchange": "default"})
+                fee_rate_b = get_taker_fee_rate(leg_b or {"exchange": ex_b, "symbol": sym_b})
+                required_spread = 2.0 * (fee_rate_a + fee_rate_b) + slippage_buffer + unwind_buffer + max(0.0, min_net_edge)
+                net_edge = gross_spread - required_spread
+
+                if net_edge < 0 or gross_spread < -0.005:
+                    guard_err = (
+                        f"aborted_market_retry_adverse_edge: net_edge={net_edge:+.4f} < 0 "
+                        f"(gross_spread={gross_spread:+.4f}, required={required_spread:+.4f}, price_a={price_a}, curr_b={curr_b})"
+                    )
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d aborted on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
 
             try:
                 ord_type = "limit" if attempt == 0 else "market"
@@ -333,8 +357,19 @@ class DeltaNeutralExecutor(UnwindMixin):
             unwind_order = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
             return {"status": "EMERGENCY_UNWOUND", "signal_id": signal["signal_id"], "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a, "unwind_order": unwind_order}
 
+        min_edge = float(signal.get("expected_net_edge") or signal.get("net_edge") or 0.0)
         filled_b, order_b, last_error = self._fill_leg_b_with_retries(
-            leg_b["exchange"], client_b, sym_b, side_b, target_qty_b, price_b, price_a=price_a, side_a=side_a
+            leg_b["exchange"],
+            client_b,
+            sym_b,
+            side_b,
+            target_qty_b,
+            price_b,
+            price_a=price_a,
+            side_a=side_a,
+            leg_a=leg_a,
+            leg_b=leg_b,
+            min_net_edge=min_edge,
         )
         unhedged_a = float(_to_dec(filled_a) - _to_dec(filled_b))
         if unhedged_a > 0:

@@ -464,6 +464,57 @@ class PostgresStore:
             float(pnl.get("unwind_cost_usdt") or 0.0),
         )
         with conn.cursor() as cur:
+            # Check for existing record to enforce idempotency and avoid duplicate accounting
+            opened_at_val = int(position.get("opened_at_ms") or 0) or None
+            if opened_at_val:
+                try:
+                    cur.execute(
+                        "SELECT id FROM closed_trades WHERE base_asset = %s AND opened_at_ms = %s LIMIT 1",
+                        (str(position.get("base_asset", "unknown")), opened_at_val),
+                    )
+                    existing = cur.fetchone()
+                    if existing:
+                        trade_id = existing[0]
+                        try:
+                            cur.execute(
+                                """
+                                UPDATE closed_trades SET
+                                    qty = %s, entry_price_a = %s, entry_price_b = %s, exit_price_a = %s, exit_price_b = %s,
+                                    closed_qty_a = %s, closed_qty_b = %s, realized_pnl_usdt = %s, fees_usdt = %s,
+                                    net_pnl_usdt = %s, pnl_status = %s, close_reason = %s, funding_usdt = %s,
+                                    entry_fees_usdt = %s, exit_fees_usdt = %s, fee_source_a = %s, fee_source_b = %s,
+                                    funding_source = %s, unwind_cost_usdt = %s, closed_at = NOW()
+                                WHERE id = %s
+                                """,
+                                (
+                                    float(position.get("qty", 0.0) or 0.0),
+                                    leg_a.get("entry_price"),
+                                    leg_b.get("entry_price"),
+                                    leg_a.get("exit_price"),
+                                    leg_b.get("exit_price"),
+                                    float(leg_a.get("qty", 0.0) or 0.0),
+                                    float(leg_b.get("qty", 0.0) or 0.0),
+                                    pnl.get("realized_pnl_usdt"),
+                                    pnl.get("fees_usdt"),
+                                    pnl.get("net_pnl_usdt"),
+                                    str(pnl.get("pnl_status") or "unavailable"),
+                                    close_reason,
+                                    pnl.get("funding_usdt"),
+                                    pnl.get("entry_fees_usdt"),
+                                    pnl.get("exit_fees_usdt"),
+                                    str(pnl.get("fee_source_a") or leg_a.get("fee_source") or "missing"),
+                                    str(pnl.get("fee_source_b") or leg_b.get("fee_source") or "missing"),
+                                    str(pnl.get("funding_source") or "missing"),
+                                    float(pnl.get("unwind_cost_usdt") or 0.0),
+                                    trade_id,
+                                ),
+                            )
+                            return
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    logger.debug("Idempotency lookup failed: %s", exc)
+
             try:
                 cur.execute(
                     """
