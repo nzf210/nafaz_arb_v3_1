@@ -147,10 +147,12 @@ class UnwindMixin:
         order_b, verified_b, detail_b, closed_b = self._safe_close_leg(leg_b, sym_b, qty)
         verified = verified_a and verified_b
         now_ms = int(time.time() * 1000)
-        ts_a = order_a.get("timestamp") if isinstance(order_a, dict) else None
-        ts_b = order_b.get("timestamp") if isinstance(order_b, dict) else None
+        # Prioritize actual fill execution timestamp (lastTradeTimestamp) over order creation timestamp
+        ts_a = (order_a.get("lastTradeTimestamp") or order_a.get("timestamp")) if isinstance(order_a, dict) else None
+        ts_b = (order_b.get("lastTradeTimestamp") or order_b.get("timestamp")) if isinstance(order_b, dict) else None
         valid_ts = [t for t in (ts_a, ts_b) if t and isinstance(t, (int, float)) and t > 0]
         unwound_at_ms = int(max(valid_ts)) if valid_ts else now_ms
+        time_source = "actual_fill" if valid_ts else "estimated"
 
         result: Dict[str, Any] = {
             "status": "UNWOUND_VERIFIED" if verified else "UNWIND_PENDING",
@@ -167,6 +169,7 @@ class UnwindMixin:
             "closed_qty_b": closed_b,
             "unwound_at_ms": unwound_at_ms,
             "closed_at_ms": unwound_at_ms,
+            "close_time_source": time_source,
         }
         if verified:
             self._refresh_close_prices(order_a, order_b, position)

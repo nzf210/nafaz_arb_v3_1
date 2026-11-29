@@ -117,6 +117,41 @@ def test_get_real_leg_funding_valid_settlement_filtered():
     assert res == pytest.approx(0.12)
 
 
+def test_get_real_leg_funding_partial_history_rejected_as_incomplete():
+    """
+    Position was open across two settlement boundaries (08:00 UTC and 16:00 UTC).
+    Expected settlements = 2.
+    If the exchange returns only 1 settlement record (e.g. truncated/delayed pagination),
+    it MUST NOT be treated as complete verified funding!
+    get_real_leg_funding must return None so the PnL is marked as estimated/incomplete.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 59_400_000   # 16:30 UTC
+    # Expected settlements: 28,800,000 (08:00) and 57,600,000 (16:00) -> 2 expected
+    assert count_expected_settlements(opened_ms, closed_ms, interval_hours=8) == 2
+
+    mock_client = MagicMock()
+    # Case 1: Partial history (1 record out of 2 expected)
+    mock_client.fetch_funding_history.return_value = [
+        {"timestamp": 28_800_000, "amount": 0.10},
+    ]
+    res_partial = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    # Partial settlement history must return None (incomplete)
+    assert res_partial is None
+
+    # Case 2: Complete history (2 records out of 2 expected)
+    mock_client.fetch_funding_history.return_value = [
+        {"timestamp": 28_800_000, "amount": 0.10},
+        {"timestamp": 57_600_000, "amount": 0.15},
+    ]
+    res_complete = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res_complete == pytest.approx(0.25)
+
+
 # --- 3. Actual close timestamping during late finalization ---
 
 def test_late_finalization_ignores_post_close_settlements():
@@ -229,6 +264,68 @@ def test_leg_b_retry_fail_closed_when_price_unverifiable():
     assert "aborted_market_retry_fail_closed" in str(err)
 
 
+def test_leg_b_retry_fail_closed_when_price_a_missing_or_invalid():
+    """
+    If price_a is missing (None) or non-positive (<= 0), the guard MUST immediately
+    abort the market retry without executing, failing closed with a clear reason.
+    """
+    mock_client = MagicMock()
+    mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
+    executor = DeltaNeutralExecutor()
+    executor.max_leg_b_retries = 1
+
+    # Case 1: price_a is None
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=None,
+        side_a="buy",
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: missing comparison parameters" in str(err)
+
+    # Case 2: price_a <= 0
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=-5.0,
+        side_a="buy",
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: missing comparison parameters" in str(err)
+
+
+def test_leg_b_retry_fail_closed_when_side_a_missing():
+    """
+    If side_a is missing or empty, the guard MUST immediately abort the market retry.
+    """
+    mock_client = MagicMock()
+    mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
+    executor = DeltaNeutralExecutor()
+    executor.max_leg_b_retries = 1
+
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=100.0,
+        side_a=None,
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: missing comparison parameters" in str(err)
+
+
 def test_leg_b_retry_proceeds_when_net_edge_positive():
     """
     Leg A bought at 100.00.
@@ -292,9 +389,65 @@ def test_get_taker_fee_rate_override():
     assert get_taker_fee_rate(ambig_leg) == pytest.approx(0.0005)
 
 
-# --- 6. DB persistence and idempotency integration test ---
+# --- 6. Actual fill timestamp tracking in unwind ---
+
+def test_unwind_route_records_actual_fill_timestamp_and_source():
+    """
+    unwind_route() must prioritize lastTradeTimestamp over order placement timestamp,
+    and tag close_time_source as 'actual_fill' when available, or 'estimated' when timestamps are missing.
+    """
+    executor = DeltaNeutralExecutor()
+    executor.notifier = None
+    pos = {
+        "base_asset": "ETH",
+        "qty": 1.0,
+        "leg_a": {"exchange": "okx", "symbol": "ETH/USDT", "direction": 1},
+        "leg_b": {"exchange": "mexc", "symbol": "ETH/USDT:USDT", "direction": -1},
+    }
+
+    # Case 1: Orders have lastTradeTimestamp (actual fill) differing from order placement timestamp
+    order_a_fill = {"id": "a1", "timestamp": 100_000, "lastTradeTimestamp": 100_500, "price": 2000.0}
+    order_b_fill = {"id": "b1", "timestamp": 100_050, "lastTradeTimestamp": 100_650, "price": 2005.0}
+    executor._safe_close_leg = MagicMock(side_effect=[
+        (order_a_fill, True, "ok", 1.0),
+        (order_b_fill, True, "ok", 1.0),
+    ])
+
+    res = executor.unwind_route(pos, dry_run=False)
+    assert res["status"] == "UNWOUND_VERIFIED"
+    # unwound_at_ms should be the latest actual fill timestamp (100_650), NOT order creation timestamp (100_050)
+    assert res["unwound_at_ms"] == 100_650
+    assert res["closed_at_ms"] == 100_650
+    assert res["close_time_source"] == "actual_fill"
+
+    # Case 2: Orders only have timestamp (no lastTradeTimestamp)
+    order_a_ts = {"id": "a2", "timestamp": 102_000, "price": 2000.0}
+    order_b_ts = {"id": "b2", "timestamp": 102_500, "price": 2005.0}
+    executor._safe_close_leg = MagicMock(side_effect=[
+        (order_a_ts, True, "ok", 1.0),
+        (order_b_ts, True, "ok", 1.0),
+    ])
+
+    res2 = executor.unwind_route(pos, dry_run=False)
+    assert res2["unwound_at_ms"] == 102_500
+    assert res2["close_time_source"] == "actual_fill"
+
+    # Case 3: Orders have no timestamp at all (or None)
+    before_ms = int(time.time() * 1000)
+    executor._safe_close_leg = MagicMock(side_effect=[
+        ({"id": "a3"}, True, "ok", 1.0),
+        ({"id": "b3"}, True, "ok", 1.0),
+    ])
+    res3 = executor.unwind_route(pos, dry_run=False)
+    after_ms = int(time.time() * 1000)
+    assert before_ms <= res3["unwound_at_ms"] <= after_ms
+    assert res3["close_time_source"] == "estimated"
+
+
+# --- 7. DB persistence and idempotency integration test ---
 
 def test_postgres_store_record_closed_trade_idempotency():
+    import threading
     from db import PostgresStore
 
     class InMemoryPostgresCursor:
@@ -309,72 +462,87 @@ def test_postgres_store_record_closed_trade_idempotency():
 
         def execute(self, query, params=None):
             q = query.strip()
-            self.conn.executed_queries.append((q, params))
-            if "SELECT id FROM closed_trades WHERE base_asset = %s AND opened_at_ms = %s" in q:
-                base_asset, opened_at_ms = params[0], params[1]
-                for r in self.conn.rows:
-                    if r["base_asset"] == base_asset and r["opened_at_ms"] == opened_at_ms:
-                        self.conn.last_select = (r["id"],)
+            with self.conn.lock:
+                self.conn.executed_queries.append((q, params))
+                if "ON CONFLICT" in q and "INSERT INTO closed_trades" in q:
+                    base_asset = params[0]
+                    opened_at_ms = params[16]
+                    pnl_status = params[14]
+                    net_pnl = params[13]
+                    existing = next((r for r in self.conn.rows if r["base_asset"] == base_asset and r["opened_at_ms"] == opened_at_ms), None)
+                    if existing:
+                        existing["pnl_status"] = pnl_status
+                        existing["net_pnl_usdt"] = net_pnl
                         return
-                self.conn.last_select = None
-            elif "INSERT INTO closed_trades" in q:
-                # v3_params: (base_asset, profile_id, qty, ..., opened_at_ms, ...)
-                new_id = len(self.conn.rows) + 1
-                base_asset = params[0]
-                opened_at_ms = params[16]
-                pnl_status = params[14]
-                net_pnl = params[13]
-                self.conn.rows.append({
-                    "id": new_id,
-                    "base_asset": base_asset,
-                    "opened_at_ms": opened_at_ms,
-                    "pnl_status": pnl_status,
-                    "net_pnl_usdt": net_pnl,
-                })
-            elif "UPDATE closed_trades SET" in q:
-                # Update existing row
-                trade_id = params[-1]
-                for r in self.conn.rows:
-                    if r["id"] == trade_id:
-                        r["pnl_status"] = params[10]
-                        r["net_pnl_usdt"] = params[9]
-            elif "SELECT COUNT(*)" in q:
-                v_rows = [r for r in self.conn.rows if r["pnl_status"] == "verified"]
-                est_rows = [r for r in self.conn.rows if r["pnl_status"] == "estimated"]
-                inc_rows = [r for r in self.conn.rows if r["pnl_status"] not in ("verified", "estimated")]
-                v_net = sum(r["net_pnl_usdt"] for r in v_rows)
-                self.conn.last_select = (
-                    len(self.conn.rows),
-                    len(v_rows),
-                    1.0,
-                    0.1,
-                    v_net,
-                    len(v_rows),
-                    0,
-                    v_net,
-                    len(est_rows),
-                    0.0,
-                    len(inc_rows),
-                )
-            elif "FROM closed_trades" in q:
-                pass
+                    new_id = len(self.conn.rows) + 1
+                    self.conn.rows.append({
+                        "id": new_id,
+                        "base_asset": base_asset,
+                        "opened_at_ms": opened_at_ms,
+                        "pnl_status": pnl_status,
+                        "net_pnl_usdt": net_pnl,
+                    })
+                    return
+                elif "SELECT id FROM closed_trades WHERE base_asset = %s AND opened_at_ms = %s" in q:
+                    base_asset, opened_at_ms = params[0], params[1]
+                    for r in self.conn.rows:
+                        if r["base_asset"] == base_asset and r["opened_at_ms"] == opened_at_ms:
+                            self.conn.last_select = (r["id"],)
+                            return
+                    self.conn.last_select = None
+                elif "INSERT INTO closed_trades" in q:
+                    new_id = len(self.conn.rows) + 1
+                    base_asset = params[0]
+                    opened_at_ms = params[16]
+                    pnl_status = params[14]
+                    net_pnl = params[13]
+                    self.conn.rows.append({
+                        "id": new_id,
+                        "base_asset": base_asset,
+                        "opened_at_ms": opened_at_ms,
+                        "pnl_status": pnl_status,
+                        "net_pnl_usdt": net_pnl,
+                    })
+                elif "UPDATE closed_trades SET" in q:
+                    trade_id = params[-1]
+                    for r in self.conn.rows:
+                        if r["id"] == trade_id:
+                            r["pnl_status"] = params[10]
+                            r["net_pnl_usdt"] = params[9]
+                elif "SELECT COUNT(*)" in q:
+                    v_rows = [r for r in self.conn.rows if r["pnl_status"] == "verified"]
+                    est_rows = [r for r in self.conn.rows if r["pnl_status"] == "estimated"]
+                    inc_rows = [r for r in self.conn.rows if r["pnl_status"] not in ("verified", "estimated")]
+                    v_net = sum(r["net_pnl_usdt"] for r in v_rows)
+                    self.conn.last_select = (
+                        len(self.conn.rows),
+                        len(v_rows),
+                        1.0,
+                        0.1,
+                        v_net,
+                        len(v_rows),
+                        0,
+                        v_net,
+                        len(est_rows),
+                        0.0,
+                        len(inc_rows),
+                    )
+                elif "FROM closed_trades" in q:
+                    pass
 
         def fetchone(self):
             return self.conn.last_select
 
         def fetchall(self):
-            # Return rows for realized_pnl_summary
-            # Query in db.py:
-            # SELECT pnl_status, COUNT(*), SUM(realized_pnl_usdt), SUM(fees_usdt), SUM(net_pnl_usdt),
-            #        COUNT(*) FILTER (WHERE net_pnl_usdt > 0), COUNT(*) FILTER (WHERE net_pnl_usdt < 0)
-            # GROUP BY pnl_status
-            v_rows = [r for r in self.conn.rows if r["pnl_status"] == "verified"]
-            if v_rows:
-                return [("verified", len(v_rows), 1.0, 0.1, sum(r["net_pnl_usdt"] for r in v_rows), len(v_rows), 0)]
-            return []
+            with self.conn.lock:
+                v_rows = [r for r in self.conn.rows if r["pnl_status"] == "verified"]
+                if v_rows:
+                    return [("verified", len(v_rows), 1.0, 0.1, sum(r["net_pnl_usdt"] for r in v_rows), len(v_rows), 0)]
+                return []
 
     class InMemoryPostgresConn:
         def __init__(self):
+            self.lock = threading.Lock()
             self.executed_queries = []
             self.rows = []
             self.last_select = None
@@ -421,4 +589,110 @@ def test_postgres_store_record_closed_trade_idempotency():
     summary = store.realized_pnl_summary()
     assert summary["verified_trades"] == 1
     assert summary["verified_net_pnl_usdt"] == 0.95
+
+
+def test_postgres_store_atomic_upsert_concurrency():
+    """
+    Simulate concurrent executions of record_closed_trade() for the same position.
+    In a high-throughput or race condition scenario, atomic ON CONFLICT UPSERT guarantees
+    that only one row exists for (base_asset, opened_at_ms) without throwing duplicate key errors.
+    """
+    import threading
+    from db import PostgresStore
+
+    # Reuse the InMemoryPostgresConn from test_postgres_store_record_closed_trade_idempotency
+    class InMemoryPostgresCursor:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def execute(self, query, params=None):
+            q = query.strip()
+            with self.conn.lock:
+                self.conn.executed_queries.append((q, params))
+                if "ON CONFLICT" in q and "INSERT INTO closed_trades" in q:
+                    base_asset = params[0]
+                    opened_at_ms = params[16]
+                    pnl_status = params[14]
+                    net_pnl = params[13]
+                    existing = next((r for r in self.conn.rows if r["base_asset"] == base_asset and r["opened_at_ms"] == opened_at_ms), None)
+                    if existing:
+                        existing["pnl_status"] = pnl_status
+                        existing["net_pnl_usdt"] = net_pnl
+                        return
+                    new_id = len(self.conn.rows) + 1
+                    self.conn.rows.append({
+                        "id": new_id,
+                        "base_asset": base_asset,
+                        "opened_at_ms": opened_at_ms,
+                        "pnl_status": pnl_status,
+                        "net_pnl_usdt": net_pnl,
+                    })
+                    return
+                elif "INSERT INTO closed_trades" in q:
+                    new_id = len(self.conn.rows) + 1
+                    self.conn.rows.append({
+                        "id": new_id,
+                        "base_asset": params[0],
+                        "opened_at_ms": params[16],
+                        "pnl_status": params[14],
+                        "net_pnl_usdt": params[13],
+                    })
+
+    class InMemoryPostgresConn:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.executed_queries = []
+            self.rows = []
+
+        def cursor(self):
+            return InMemoryPostgresCursor(self)
+
+    fake_conn = InMemoryPostgresConn()
+    store = PostgresStore(conn=fake_conn)
+
+    pos = {
+        "base_asset": "SOL",
+        "qty": 10.0,
+        "opened_at_ms": 30_000_000,
+        "leg_a": {"exchange": "okx"},
+        "leg_b": {"exchange": "mexc"},
+    }
+    unwind_res = {"closed_at_ms": 30_500_000}
+
+    errors = []
+
+    def worker(i):
+        try:
+            pnl = {
+                "realized_pnl_usdt": 1.0 + i,
+                "fees_usdt": 0.1,
+                "net_pnl_usdt": 0.9 + i,
+                "pnl_status": "verified",
+                "funding_usdt": 0.0,
+                "fee_source_a": "actual",
+                "fee_source_b": "actual",
+                "funding_source": "settlement",
+            }
+            store.record_closed_trade(pos, unwind_res, pnl, close_reason=f"worker_{i}")
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(errors) == 0
+    # Exactly one row must exist for this SOL position!
+    sol_rows = [r for r in fake_conn.rows if r["base_asset"] == "SOL"]
+    assert len(sol_rows) == 1
+    assert sol_rows[0]["opened_at_ms"] == 30_000_000
+
 

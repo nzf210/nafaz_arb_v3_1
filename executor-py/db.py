@@ -464,8 +464,52 @@ class PostgresStore:
             float(pnl.get("unwind_cost_usdt") or 0.0),
         )
         with conn.cursor() as cur:
-            # Check for existing record to enforce idempotency and avoid duplicate accounting
+            # Atomic UPSERT for PostgreSQL using partial unique index (base_asset, opened_at_ms)
             opened_at_val = int(position.get("opened_at_ms") or 0) or None
+            if opened_at_val is not None:
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO closed_trades (
+                            base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
+                            entry_price_a, entry_price_b, exit_price_a, exit_price_b,
+                            closed_qty_a, closed_qty_b, realized_pnl_usdt, fees_usdt, net_pnl_usdt,
+                            pnl_status, close_reason, opened_at_ms, funding_usdt, entry_fees_usdt, exit_fees_usdt,
+                            fee_source_a, fee_source_b, funding_source, unwind_cost_usdt
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (base_asset, opened_at_ms) WHERE opened_at_ms IS NOT NULL
+                        DO UPDATE SET
+                            profile_id = EXCLUDED.profile_id,
+                            qty = EXCLUDED.qty,
+                            leg_a_exchange = EXCLUDED.leg_a_exchange,
+                            leg_b_exchange = EXCLUDED.leg_b_exchange,
+                            entry_price_a = EXCLUDED.entry_price_a,
+                            entry_price_b = EXCLUDED.entry_price_b,
+                            exit_price_a = EXCLUDED.exit_price_a,
+                            exit_price_b = EXCLUDED.exit_price_b,
+                            closed_qty_a = EXCLUDED.closed_qty_a,
+                            closed_qty_b = EXCLUDED.closed_qty_b,
+                            realized_pnl_usdt = EXCLUDED.realized_pnl_usdt,
+                            fees_usdt = EXCLUDED.fees_usdt,
+                            net_pnl_usdt = EXCLUDED.net_pnl_usdt,
+                            pnl_status = EXCLUDED.pnl_status,
+                            close_reason = EXCLUDED.close_reason,
+                            funding_usdt = EXCLUDED.funding_usdt,
+                            entry_fees_usdt = EXCLUDED.entry_fees_usdt,
+                            exit_fees_usdt = EXCLUDED.exit_fees_usdt,
+                            fee_source_a = EXCLUDED.fee_source_a,
+                            fee_source_b = EXCLUDED.fee_source_b,
+                            funding_source = EXCLUDED.funding_source,
+                            unwind_cost_usdt = EXCLUDED.unwind_cost_usdt,
+                            closed_at = NOW()
+                        """,
+                        v3_params,
+                    )
+                    return
+                except Exception as exc:
+                    logger.debug("Atomic UPSERT failed (%s), falling back to lookup-or-insert", exc)
+
+            # Fallback path for SQLite test environments or older schemas
             if opened_at_val:
                 try:
                     cur.execute(
@@ -513,7 +557,7 @@ class PostgresStore:
                         except Exception:
                             pass
                 except Exception as exc:
-                    logger.debug("Idempotency lookup failed: %s", exc)
+                    logger.debug("Idempotency lookup fallback failed: %s", exc)
 
             try:
                 cur.execute(

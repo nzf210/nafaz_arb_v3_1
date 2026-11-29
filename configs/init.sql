@@ -130,6 +130,14 @@ ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS fee_source_a TEXT DEFAULT 'mi
 ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS fee_source_b TEXT DEFAULT 'missing';
 ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS funding_source TEXT DEFAULT 'missing';
 ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS unwind_cost_usdt DOUBLE PRECISION DEFAULT 0.0;
+
+-- Clean up any legacy duplicate records before enforcing unique index
+DELETE FROM closed_trades a USING closed_trades b
+WHERE a.id < b.id
+  AND a.base_asset = b.base_asset
+  AND a.opened_at_ms = b.opened_at_ms
+  AND a.opened_at_ms IS NOT NULL;
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_closed_trades_asset_opened ON closed_trades (base_asset, opened_at_ms) WHERE opened_at_ms IS NOT NULL;
 
 ALTER TABLE runtime_settings ADD COLUMN IF NOT EXISTS min_profit_usdt DOUBLE PRECISION;

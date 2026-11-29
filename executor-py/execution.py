@@ -251,7 +251,14 @@ class DeltaNeutralExecutor(UnwindMixin):
                 break
 
             # Adaptive net-edge guard: before falling back to market order, verify executable net edge
-            if attempt > 0 and price_a and side_a:
+            if attempt > 0:
+                # Fail-Closed: if comparison parameters are missing or invalid, abort market retry immediately
+                if not price_a or price_a <= 0 or not side_a:
+                    guard_err = f"aborted_market_retry_fail_closed: missing comparison parameters (price_a={price_a}, side_a={side_a})"
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
+
                 curr_b = None
                 try:
                     if hasattr(client_b, "fetch_order_book"):
@@ -268,7 +275,7 @@ class DeltaNeutralExecutor(UnwindMixin):
                     logger.warning("Failed to check book for Leg B retry edge guard on %s (%s): %s", ex_b, sym_b, exc)
 
                 # Fail-Closed: if price cannot be verified, abort market fallback
-                if not curr_b or curr_b <= 0 or not price_a or price_a <= 0:
+                if not curr_b or curr_b <= 0:
                     guard_err = f"aborted_market_retry_fail_closed: cannot verify book/ticker on {ex_b} for {sym_b} (curr_b={curr_b}, price_a={price_a})"
                     last_error = f"{last_error} | {guard_err}" if last_error else guard_err
                     logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)

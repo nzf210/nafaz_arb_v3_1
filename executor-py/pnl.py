@@ -502,10 +502,14 @@ def get_real_leg_funding(
     )
 
     try:
-        history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms)
+        try:
+            history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms, limit=50)
+        except TypeError:
+            history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms)
+
         if isinstance(history, list):
             total = 0.0
-            found_any = False
+            matched_settlements = 0
             for item in history:
                 if not isinstance(item, dict):
                     continue
@@ -519,17 +523,20 @@ def get_real_leg_funding(
                         parsed_amt = float(amt)
                         if math.isfinite(parsed_amt):
                             total += parsed_amt
-                            found_any = True
+                            matched_settlements += 1
                     except (TypeError, ValueError):
                         continue
-            if found_any:
+
+            if expected_settlements == 0:
+                # No scheduled settlements: confirmed 0.0 if empty, or total if exchange posted record
+                res = total if matched_settlements > 0 else 0.0
+            elif matched_settlements >= expected_settlements:
+                # Completeness verified: all expected settlement records are present
                 res = total
-            elif expected_settlements == 0:
-                # Confirmed zero: position was not open across any scheduled funding settlement timestamp
-                res = 0.0
             else:
-                # Settlements were expected (expected_settlements >= 1), but exchange history returned empty/missing!
-                # Do not assume 0.0; return None so caller treats as unconfirmed/estimated (missing_history).
+                # Incomplete history: expected_settlements > matched_settlements (e.g. 1 out of 2 records received)
+                # Partial history must NOT be treated as complete verified settlement!
+                # Return None so caller treats as unconfirmed/estimated (missing_history).
                 res = None
 
             if res is not None:
