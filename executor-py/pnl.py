@@ -95,7 +95,7 @@ def _convert_fee_to_usdt(
     if cost is None:
         return None
     cur = str(currency or "USDT").upper()
-    if cur in ("USDT", "USD"):
+    if cur in ("USDT", "USD", "USDC"):
         return cost
     base = symbol.split("/")[0].upper() if symbol and "/" in symbol else None
     if base and cur == base and fill_price and fill_price > 0:
@@ -155,7 +155,7 @@ def _leg_pnl(
     qty: float,
     fee_rates: Optional[Dict[str, float]] = None,
     fallback_estimated_fees: bool = False,
-) -> tuple[Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]:
+) -> tuple[Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], str, str, str]:
     rates = dict(DEFAULT_TAKER_FEE_RATES)
     if fee_rates:
         rates.update(fee_rates)
@@ -168,12 +168,14 @@ def _leg_pnl(
     order_status = str((order or {}).get("status") or "").lower()
 
     if order_status == "already_flat":
-        return 0.0, entry, exit_price, 0.0, 0.0, 0.0
+        return 0.0, entry, exit_price, 0.0, 0.0, 0.0, "actual", "actual", "actual"
 
     # 1. Resolve Exit Fee (exact from order, fallback to estimated taker fee if enabled)
     exit_fee = order_fee_usdt(order, fill_price=exit_price, symbol=leg.get("symbol"))
+    exit_fee_source = "actual" if exit_fee is not None else "missing"
     if exit_fee is None and fallback_estimated_fees and exit_price is not None and qty > QTY_EPSILON:
         exit_fee = exit_price * qty * taker_fee_rate
+        exit_fee_source = "estimated"
 
     # 2. Resolve Entry Fee (exact from leg, fallback to estimated taker fee if enabled)
     entry_fee_value = _non_negative(leg.get("entry_fee_usdt"))
@@ -184,21 +186,30 @@ def _leg_pnl(
             entry,
             leg.get("symbol"),
         )
+    entry_fee_source = "actual" if entry_fee_value is not None else "missing"
     if entry_fee_value is None and fallback_estimated_fees and entry is not None and qty > QTY_EPSILON:
         entry_fee_value = entry * qty * taker_fee_rate
+        entry_fee_source = "estimated"
 
-    # Total fee for this leg
+    # Combined leg fee and source
     if entry_fee_value is not None and exit_fee is not None:
         fee = entry_fee_value + exit_fee
+        if entry_fee_source == "actual" and exit_fee_source == "actual":
+            leg_fee_source = "actual"
+        else:
+            leg_fee_source = "estimated"
     elif fallback_estimated_fees and (entry_fee_value is not None or exit_fee is not None):
         fee = (entry_fee_value or 0.0) + (exit_fee or 0.0)
+        leg_fee_source = "estimated"
     else:
         fee = None
+        leg_fee_source = "missing"
 
     if direction is None or entry is None or exit_price is None or qty <= QTY_EPSILON:
-        return None, entry, exit_price, fee, entry_fee_value, exit_fee
+        return None, entry, exit_price, fee, entry_fee_value, exit_fee, leg_fee_source, entry_fee_source, exit_fee_source
 
-    return (exit_price - entry) * qty * direction, entry, exit_price, fee, entry_fee_value, exit_fee
+    gross_pnl = (exit_price - entry) * qty * direction
+    return gross_pnl, entry, exit_price, fee, entry_fee_value, exit_fee, leg_fee_source, entry_fee_source, exit_fee_source
 
 
 
@@ -211,21 +222,18 @@ def compute_realized_pnl(
     """
     Compute gross realized price PnL plus fee total and net PnL from verified closes.
 
-    Returns a summary dict; `realized_pnl_usdt` is None only when no leg produced a
-    computable value, so closed trades never silently report an empty PnL.
+    Returns a summary dict with verified/estimated/incomplete pnl_status according to Gate 1.
     """
-    funding_usdt, funding_data_available = resolve_funding_usdt(unwind)
-    legs, gross, priced_legs, fees, fee_data_available, entry_fees, exit_fees = resolve_leg_pnl(
+    funding_usdt, funding_data_available, funding_source = resolve_funding_usdt(unwind)
+    legs, gross, priced_legs, fees, fee_data_available, entry_fees, exit_fees, fee_status = resolve_leg_pnl(
         position, unwind, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
     )
     realized = gross if priced_legs else None
     net = compute_net_pnl(realized, fees, funding_usdt, fee_data_available, funding_data_available)
-    pnl_status = determine_pnl_status(priced_legs, fee_data_available, funding_data_available)
-    fee_status = "complete" if fee_data_available else "unavailable"
-    if fee_data_available and fallback_estimated_fees:
-        # Check if any leg fee was estimated
-        if any(l.get("fee_usdt") is not None for l in legs.values()):
-            fee_status = "complete"
+    pnl_status = determine_pnl_status(priced_legs, fee_status, funding_data_available, funding_source)
+
+    fee_src_a = legs.get("leg_a", {}).get("fee_source", "missing")
+    fee_src_b = legs.get("leg_b", {}).get("fee_source", "missing")
 
     return {
         "realized_pnl_usdt": realized,
@@ -236,20 +244,24 @@ def compute_realized_pnl(
         "net_pnl_usdt": net,
         "pnl_status": pnl_status,
         "fee_status": fee_status,
+        "fee_source_a": fee_src_a,
+        "fee_source_b": fee_src_b,
+        "funding_source": funding_source if funding_data_available else "missing",
         "legs": legs,
     }
 
 
-def resolve_funding_usdt(unwind: Dict[str, Any]) -> tuple[Optional[float], bool]:
-    if "funding_usdt" not in unwind:
-        return None, False
+def resolve_funding_usdt(unwind: Dict[str, Any]) -> tuple[Optional[float], bool, str]:
+    if "funding_usdt" not in unwind or unwind.get("funding_usdt") is None:
+        return None, False, "missing"
     try:
         funding_usdt = float(unwind.get("funding_usdt"))
     except (TypeError, ValueError, OverflowError):
-        return None, False
+        return None, False, "missing"
     if not math.isfinite(funding_usdt):
-        return None, False
-    return funding_usdt, True
+        return None, False, "missing"
+    funding_source = str(unwind.get("funding_source") or "settlement")
+    return funding_usdt, True, funding_source
 
 
 def resolve_leg_pnl(
@@ -257,27 +269,31 @@ def resolve_leg_pnl(
     unwind: Dict[str, Any],
     fee_rates: Optional[Dict[str, float]] = None,
     fallback_estimated_fees: bool = False,
-) -> tuple[Dict[str, Any], float, int, float, bool, float, float]:
+) -> tuple[Dict[str, Any], float, int, float, bool, float, float, str]:
     gross = 0.0
     fees = 0.0
     entry_fees_total = 0.0
     exit_fees_total = 0.0
     priced_legs = 0
     fee_data_available = True
+    any_estimated_fee = False
     legs: Dict[str, Any] = {}
     for leg_key, order_key, suffix in (("leg_a", "order_a", "a"), ("leg_b", "order_b", "b")):
         leg = position.get(leg_key) or {}
         order = unwind.get(order_key)
         qty = leg_closed_qty(position, unwind, suffix)
-        leg_pnl, entry, exit_price, fee, entry_fee, exit_fee = _leg_pnl(
+        res = _leg_pnl(
             leg, order, qty, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
         )
-        if fee is None:
+        leg_pnl, entry, exit_price, fee, entry_fee, exit_fee, leg_fee_src, entry_src, exit_src = res
+        if fee is None or leg_fee_src == "missing":
             fee_data_available = False
         else:
             fees += fee
             entry_fees_total += (entry_fee or 0.0)
             exit_fees_total += (exit_fee or 0.0)
+        if leg_fee_src == "estimated":
+            any_estimated_fee = True
         if leg_pnl is not None:
             gross += leg_pnl
             priced_legs += 1
@@ -289,7 +305,12 @@ def resolve_leg_pnl(
             "fee_usdt": fee,
             "entry_fee_usdt": entry_fee,
             "exit_fee_usdt": exit_fee,
+            "fee_source": leg_fee_src,
+            "entry_fee_source": entry_src,
+            "exit_fee_source": exit_src,
         }
+
+    overall_fee_status = "verified" if (fee_data_available and not any_estimated_fee) else ("estimated" if fee_data_available else "unavailable")
 
     # Asymmetric quantity validation for delta-neutral arbitrage
     qty_a = legs.get("leg_a", {}).get("qty", 0.0)
@@ -300,7 +321,7 @@ def resolve_leg_pnl(
             qty_a, qty_b, abs(qty_a - qty_b)
         )
 
-    return legs, gross, priced_legs, fees, fee_data_available, entry_fees_total, exit_fees_total
+    return legs, gross, priced_legs, fees, fee_data_available, entry_fees_total, exit_fees_total, overall_fee_status
 
 
 def compute_net_pnl(
@@ -316,19 +337,26 @@ def compute_net_pnl(
 
 
 def determine_pnl_status(
-    priced_legs: int, fee_available: bool, funding_available: bool
+    priced_legs: int,
+    fee_status: str,
+    funding_available: bool,
+    funding_source: str = "settlement",
 ) -> str:
-    if priced_legs == 2:
-        status = "complete"
-    elif priced_legs == 1:
-        status = "partial"
-    else:
-        status = "unavailable"
-    if status != "unavailable" and not fee_available:
-        return "fee_unavailable"
-    if status == "complete" and not funding_available:
-        return "funding_unavailable"
-    return status
+    """
+    Gate 1 PnL status classifier:
+    - 'verified': exactly 2 priced legs, actual exchange fees, confirmed funding settlement
+    - 'estimated': 2 priced legs, but fee or funding is estimated
+    - 'incomplete': missing legs, missing fee, or missing funding
+    """
+    if priced_legs < 2:
+        return "incomplete"
+    if fee_status == "unavailable" or not funding_available or funding_source == "missing":
+        return "incomplete"
+    if fee_status == "verified" and funding_source in ("settlement", "settlement_history"):
+        return "verified"
+    if fee_status in ("verified", "estimated") and funding_source in ("settlement", "settlement_history", "estimated"):
+        return "estimated"
+    return "incomplete"
 
 
 def estimate_price_pnl(position: Dict[str, Any], prices: Dict[str, float]) -> Optional[float]:
@@ -366,7 +394,26 @@ def parse_interval_hours(val: Any, default: int = 8) -> int:
 
 
 _FUNDING_HISTORY_CACHE: Dict[str, tuple[float, float]] = {}
+MAX_FUNDING_CACHE_ENTRIES = 500
 FUNDING_CACHE_TTL_MS = 300_000
+
+
+def _get_funding_cache(key: str, curr_ms: int) -> Optional[float]:
+    cached = _FUNDING_HISTORY_CACHE.get(key)
+    if cached is not None and (curr_ms - cached[1]) < FUNDING_CACHE_TTL_MS:
+        return cached[0]
+    return None
+
+
+def _set_funding_cache(key: str, val: float, curr_ms: int) -> None:
+    if len(_FUNDING_HISTORY_CACHE) >= MAX_FUNDING_CACHE_ENTRIES:
+        expired_keys = [k for k, v in _FUNDING_HISTORY_CACHE.items() if (curr_ms - v[1]) >= FUNDING_CACHE_TTL_MS]
+        for k in expired_keys:
+            del _FUNDING_HISTORY_CACHE[k]
+        if len(_FUNDING_HISTORY_CACHE) >= MAX_FUNDING_CACHE_ENTRIES:
+            oldest_key = min(_FUNDING_HISTORY_CACHE.keys(), key=lambda k: _FUNDING_HISTORY_CACHE[k][1])
+            del _FUNDING_HISTORY_CACHE[oldest_key]
+    _FUNDING_HISTORY_CACHE[key] = (val, curr_ms)
 
 
 def get_real_leg_funding(
@@ -378,16 +425,16 @@ def get_real_leg_funding(
     closed_at_ms: Optional[int] = None,
 ) -> Optional[float]:
     """
-    Fetch real funding settlement total from exchange history, with in-memory caching
+    Fetch real funding settlement total from exchange history, with bounded in-memory caching
     and strict timestamp filtering to reject pre-trade history.
     """
     if not exchange_client or not hasattr(exchange_client, "fetch_funding_history") or opened_at_ms <= 0:
         return None
     end_ms = closed_at_ms or curr_ms
     cache_key = f"{ex_name}:{symbol}:{opened_at_ms}:{end_ms // 60_000}"
-    cached = _FUNDING_HISTORY_CACHE.get(cache_key)
-    if cached is not None and (curr_ms - cached[1]) < FUNDING_CACHE_TTL_MS:
-        return cached[0]
+    cached = _get_funding_cache(cache_key, curr_ms)
+    if cached is not None:
+        return cached
 
     try:
         history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms)
@@ -398,8 +445,8 @@ def get_real_leg_funding(
                 if not isinstance(item, dict):
                     continue
                 ts = item.get("timestamp")
-                # CRITICAL: Strict timestamp filtering because exchanges (e.g. MEXC) ignore the `since` argument
-                if ts is not None and (ts < opened_at_ms or (end_ms and ts > end_ms)):
+                # CRITICAL: Strict timestamp filtering. Item without timestamp MUST be rejected.
+                if ts is None or ts < opened_at_ms or (end_ms and ts > end_ms):
                     continue
                 amt = item.get("amount")
                 if amt is not None:
@@ -411,11 +458,22 @@ def get_real_leg_funding(
                     except (TypeError, ValueError):
                         continue
             res = total if found_any else 0.0
-            _FUNDING_HISTORY_CACHE[cache_key] = (res, curr_ms)
+            _set_funding_cache(cache_key, res, curr_ms)
             return res
     except Exception as exc:
         logger.debug("fetch_funding_history failed for %s on %s: %s", symbol, ex_name, exc)
     return None
+
+
+class PositionFundingResult(tuple):
+    """Backwards-compatible tuple (funding_total, all_available) with funding_source attribute."""
+    def __new__(cls, funding_total: Optional[float], all_available: bool, funding_source: str = "settlement"):
+        return super().__new__(cls, (funding_total, all_available))
+
+    def __init__(self, funding_total: Optional[float], all_available: bool, funding_source: str = "settlement"):
+        self.funding_total = funding_total
+        self.all_available = all_available
+        self.funding_source = funding_source
 
 
 def calculate_position_funding(
@@ -423,7 +481,7 @@ def calculate_position_funding(
     exchanges: Optional[Dict[str, Any]] = None,
     curr_ms: Optional[int] = None,
     closed_at_ms: Optional[int] = None,
-) -> tuple[Optional[float], bool]:
+) -> PositionFundingResult:
     """
     Calculate verified funding cash flow for an open or closed delta-neutral position.
     
@@ -438,6 +496,7 @@ def calculate_position_funding(
 
     funding_total = 0.0
     all_available = True
+    any_estimated = False
 
     for leg_key in ("leg_a", "leg_b"):
         leg = position.get(leg_key) or {}
@@ -491,12 +550,20 @@ def calculate_position_funding(
                 ref_price = leg_entry_price(leg) or 1.0
                 cash_dir = -1.0 if direction == 1.0 else 1.0
                 leg_funding = ref_price * leg_qty * funding_rate * cash_dir * max(settlements, 0)
+                any_estimated = True
             else:
                 leg_funding = 0.0
                 all_available = False
             funding_total += leg_funding
 
-    return funding_total, all_available
+    if not all_available:
+        source = "missing"
+    elif any_estimated:
+        source = "estimated"
+    else:
+        source = "settlement"
+
+    return PositionFundingResult(funding_total if all_available else None, all_available, source)
 
 
 def estimate_net_exit_pnl(
@@ -551,7 +618,8 @@ def estimate_net_exit_pnl(
     exit_fees_total = 0.0
     has_recorded_funding = position.get("funding_usdt") is not None
     funding_total = float(position["funding_usdt"]) if has_recorded_funding else 0.0
-    all_funding_available = True if has_recorded_funding else True
+    all_funding_available = True
+    any_funding_estimated = False
     all_entry_fees_exact = True
     priced_legs = 0
     legs_summary: Dict[str, Any] = {}
@@ -635,6 +703,7 @@ def estimate_net_exit_pnl(
                 elif funding_rate is not None:
                     cash_dir = -1.0 if direction == 1.0 else 1.0
                     leg_funding = mark_price * qty * funding_rate * cash_dir * max(settlements, 0)
+                    any_funding_estimated = True
                 else:
                     all_funding_available = False
             funding_total += leg_funding
@@ -657,16 +726,22 @@ def estimate_net_exit_pnl(
             "funding_usdt": None,
             "net_pnl_usdt": None,
             "data_status": "unavailable",
+            "pnl_status": "incomplete",
             "legs": legs_summary,
         }
 
     total_fees = entry_fees_total + exit_fees_total
     net_pnl = gross_total - total_fees + funding_total
 
-    if all_entry_fees_exact and all_funding_available:
+    if all_entry_fees_exact and all_funding_available and not any_funding_estimated:
         status = "complete"
+        pnl_status = "verified"
+    elif all_funding_available:
+        status = "complete"
+        pnl_status = "estimated"
     else:
         status = "partial"
+        pnl_status = "incomplete"
 
     return {
         "gross_pnl_usdt": gross_total,
@@ -676,6 +751,7 @@ def estimate_net_exit_pnl(
         "funding_usdt": funding_total,
         "net_pnl_usdt": net_pnl,
         "data_status": status,
+        "pnl_status": pnl_status,
         "legs": legs_summary,
     }
 

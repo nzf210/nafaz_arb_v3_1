@@ -7,7 +7,7 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from execution_unwind import UnwindMixin
-from pnl import order_fee_usdt, resolve_fill_price
+from pnl import _convert_fee_to_usdt, order_fee_usdt, resolve_fill_price
 
 logger = logging.getLogger(__name__)
 
@@ -314,9 +314,23 @@ class DeltaNeutralExecutor(UnwindMixin):
                 order_id_a = order_a.get("id")
                 since_a = order_a.get("timestamp") or (int(time.time() * 1000) - 15_000)
                 trades_a = client_a.fetch_my_trades(sym_a, since=since_a)
-                match_trades = [t for t in trades_a if str(t.get("order")) == str(order_id_a)] if order_id_a else trades_a
-                if match_trades:
-                    fee_a = sum(float(t["fee"]["cost"]) for t in match_trades if isinstance(t.get("fee"), dict) and t["fee"].get("cost") is not None)
+                match_trades_a = [t for t in trades_a if str(t.get("order")) == str(order_id_a)] if order_id_a else []
+                if match_trades_a:
+                    total_fee_a = 0.0
+                    all_conv_a = True
+                    for t in match_trades_a:
+                        fee_obj = t.get("fee")
+                        if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
+                            cost = float(fee_obj["cost"])
+                            curr = fee_obj.get("currency")
+                            t_price = float(t.get("price") or average_a or price_a or 0.0)
+                            converted = _convert_fee_to_usdt(cost, curr, t_price, sym_a)
+                            if converted is not None:
+                                total_fee_a += converted
+                            else:
+                                all_conv_a = False
+                    if all_conv_a:
+                        fee_a = total_fee_a
             except Exception as exc:
                 logger.debug("Failed to backfill entry fee for leg_a: %s", exc)
 
@@ -326,9 +340,23 @@ class DeltaNeutralExecutor(UnwindMixin):
                 order_id_b = order_b.get("id") if order_b else None
                 since_b = (order_b.get("timestamp") if order_b else None) or (int(time.time() * 1000) - 15_000)
                 trades_b = client_b.fetch_my_trades(sym_b, since=since_b)
-                match_trades = [t for t in trades_b if str(t.get("order")) == str(order_id_b)] if order_id_b else trades_b
-                if match_trades:
-                    fee_b = sum(float(t["fee"]["cost"]) for t in match_trades if isinstance(t.get("fee"), dict) and t["fee"].get("cost") is not None)
+                match_trades_b = [t for t in trades_b if str(t.get("order")) == str(order_id_b)] if order_id_b else []
+                if match_trades_b:
+                    total_fee_b = 0.0
+                    all_conv_b = True
+                    for t in match_trades_b:
+                        fee_obj = t.get("fee")
+                        if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
+                            cost = float(fee_obj["cost"])
+                            curr = fee_obj.get("currency")
+                            t_price = float(t.get("price") or average_b or price_b or 0.0)
+                            converted = _convert_fee_to_usdt(cost, curr, t_price, sym_b)
+                            if converted is not None:
+                                total_fee_b += converted
+                            else:
+                                all_conv_b = False
+                    if all_conv_b:
+                        fee_b = total_fee_b
             except Exception as exc:
                 logger.debug("Failed to backfill entry fee for leg_b: %s", exc)
 

@@ -4,7 +4,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
-from pnl import compute_realized_pnl, resolve_direction, resolve_fill_price
+from pnl import _convert_fee_to_usdt, compute_realized_pnl, resolve_direction, resolve_fill_price
 
 logger = logging.getLogger(__name__)
 
@@ -177,8 +177,13 @@ class UnwindMixin:
                 "fees_usdt": pnl["fees_usdt"],
                 "entry_fees_usdt": pnl.get("entry_fees_usdt"),
                 "exit_fees_usdt": pnl.get("exit_fees_usdt"),
+                "funding_usdt": pnl.get("funding_usdt"),
                 "pnl_status": pnl["pnl_status"],
                 "fee_status": pnl["fee_status"],
+                "fee_source_a": pnl.get("fee_source_a", "missing"),
+                "fee_source_b": pnl.get("fee_source_b", "missing"),
+                "funding_source": pnl.get("funding_source", "missing"),
+                "unwind_cost_usdt": float(result.get("unwind_cost_usdt") or 0.0),
                 "pnl_legs": pnl["legs"],
             }
         )
@@ -205,10 +210,23 @@ class UnwindMixin:
                     order_id = order.get("id")
                     since = order.get("timestamp") or (int(time.time() * 1000) - 15_000)
                     trades = client.fetch_my_trades(symbol, since=since)
-                    match_trades = [t for t in trades if str(t.get("order")) == str(order_id)] if order_id else trades
+                    match_trades = [t for t in trades if str(t.get("order")) == str(order_id)] if order_id else []
                     if match_trades:
-                        total_fee = sum(float(t["fee"]["cost"]) for t in match_trades if isinstance(t.get("fee"), dict) and t["fee"].get("cost") is not None)
-                        order["fee"] = {"currency": "USDT", "cost": total_fee}
+                        total_fee = 0.0
+                        all_converted = True
+                        for t in match_trades:
+                            fee_obj = t.get("fee")
+                            if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
+                                cost = float(fee_obj["cost"])
+                                curr = fee_obj.get("currency")
+                                price = float(t.get("price") or order.get("average") or order.get("price") or 0.0)
+                                converted = _convert_fee_to_usdt(cost, curr, price, symbol)
+                                if converted is not None:
+                                    total_fee += converted
+                                else:
+                                    all_converted = False
+                        if all_converted:
+                            order["fee"] = {"currency": "USDT", "cost": total_fee}
                 except Exception as exc:
                     logger.debug("Failed to backfill exit fee for %s: %s", symbol, exc)
 

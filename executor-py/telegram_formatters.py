@@ -301,11 +301,21 @@ def _format_pnl_value(trade: Dict[str, Any]) -> str:
     pnl = trade.get("realized_pnl_usdt")
     fees = float(trade.get("fees_usdt") or 0.0)
     net = trade.get("net_pnl_usdt")
+    pnl_status = str(trade.get("pnl_status") or "").lower()
+
+    status_tag = ""
+    if pnl_status == "verified":
+        status_tag = " [VERIFIED]"
+    elif pnl_status == "estimated":
+        status_tag = " [ESTIMATED]"
+    elif pnl_status in ("incomplete", "unavailable"):
+        status_tag = " [INCOMPLETE]"
+
     if pnl is None and net is None:
-        return "<i>PnL tidak tersedia</i>"
+        return f"<i>PnL tidak tersedia</i>{status_tag}"
     effective_net = float(net) if net is not None else (float(pnl) - fees if pnl is not None else 0.0)
     icon = "🟢" if effective_net >= 0 else "🔴"
-    net_str = f"Net <b>{icon} {effective_net:+.4f} {TEXT_USDT}</b>"
+    net_str = f"Net <b>{icon} {effective_net:+.4f} {TEXT_USDT}</b>{status_tag}"
     gross_str = f"Gross: <code>{float(pnl):+.4f}</code>" if pnl is not None else ""
     fee_str = f"Fee: <code>{fees:.4f}</code>" if fees > 0 else ""
     details = " | ".join(s for s in (gross_str, fee_str) if s)
@@ -344,16 +354,32 @@ def format_history(trades: List[Dict[str, Any]], summary: Optional[Dict[str, Any
 def format_pnl_summary(summary: Dict[str, Any], recent: Optional[List[Dict[str, Any]]] = None) -> str:
     if not summary:
         return "💵 <b>Ringkasan PnL</b>\n\n<i>Belum ada transaksi selesai tercatat.</i>"
+
+    verified_net = float(summary.get("verified_net_pnl_usdt", summary.get("net_pnl_usdt", 0.0)))
+    verified_gross = float(summary.get("verified_gross_pnl_usdt", summary.get("realized_pnl_usdt", 0.0)))
+    verified_fees = float(summary.get("verified_fees_usdt", summary.get("fees_usdt", 0.0)))
+    v_trades = int(summary.get("verified_trades", summary.get("trades", 0)))
+    v_wins = int(summary.get("verified_wins", summary.get("wins", 0)))
+    v_losses = int(summary.get("verified_losses", summary.get("losses", 0)))
+
+    est_trades = int(summary.get("estimated_trades", 0))
+    est_net = float(summary.get("estimated_net_pnl_usdt", 0.0))
+    inc_trades = int(summary.get("incomplete_trades", summary.get("unpriced_trades", 0)))
+
     lines = [
         "💵 <b>Ringkasan Realized PnL</b>\n",
-        f"• <b>Total Gross:</b> <b>{float(summary.get('realized_pnl_usdt', 0.0)):+.4f} {TEXT_USDT}</b>",
-        f"• <b>Total Fee:</b> <code>{float(summary.get('fees_usdt', 0.0)):.4f} {TEXT_USDT}</code>",
+        f"• <b>Net Verified:</b> <b>{verified_net:+.4f} {TEXT_USDT}</b>",
+        f"• <b>Total Gross:</b> <b>{verified_gross:+.4f} {TEXT_USDT}</b>",
+        f"• <b>Total Fee:</b> <code>{verified_fees:.4f} {TEXT_USDT}</code>",
         f"• <b>Net:</b> <b>{float(summary.get('net_pnl_usdt', 0.0)):+.4f} {TEXT_USDT}</b>",
         f"• <b>PnL 24 Jam:</b> <code>{float(summary.get('pnl_24h_usdt', 0.0)):+.4f} {TEXT_USDT}</code>\n",
-        f"• <b>Trade Selesai:</b> <code>{summary.get('trades', 0)}</code>",
-        f"• <b>Win/Loss:</b> <code>{summary.get('wins', 0)}/{summary.get('losses', 0)}</code>",
-        f"• <b>Tanpa Harga (n/a):</b> <code>{summary.get('unpriced_trades', 0)}</code>",
+        f"• <b>Trade Selesai:</b> <code>{summary.get('trades', 0)}</code> (Verified: <code>{v_trades}</code>, Est: <code>{est_trades}</code>, Inc: <code>{inc_trades}</code>)",
+        f"• <b>Win/Loss (Verified):</b> <code>{v_wins}/{v_losses}</code>",
     ]
+    if est_trades > 0:
+        lines.append(f"• <b>Estimasi Net ({est_trades} trade):</b> <code>{est_net:+.4f} {TEXT_USDT}</code>")
+    if inc_trades > 0:
+        lines.append(f"• <b>Data Tidak Lengkap:</b> <code>{inc_trades} trade</code>")
     if recent:
         lines.append("\n📜 <b>Terakhir:</b>")
         for tr in recent[:5]:

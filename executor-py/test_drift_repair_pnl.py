@@ -102,7 +102,7 @@ def test_reconcile_flattens_single_leg_and_records_realized_pnl():
     trade = store.closed_trades[0]
     assert trade["close_reason"] == "drift_single_leg_auto_repair"
     assert trade["realized_pnl_usdt"] == pytest.approx(0.05 * (99.0 - 100.0) * -1)
-    assert trade["pnl_status"] in ("complete", "partial", "unavailable", "fee_unavailable", "funding_unavailable")
+    assert trade["pnl_status"] in ("verified", "estimated", "incomplete", "complete", "partial", "unavailable", "fee_unavailable", "funding_unavailable")
 
 
 def test_reconcile_closes_stale_flat_position_without_orders():
@@ -128,7 +128,7 @@ def test_reconcile_closes_stale_flat_position_without_orders():
     assert ex_okx.orders == [] and ex_bybit.orders == []
     assert store.closed[0][2] == "stale_flat_auto_closed"
     assert store.closed_trades[0]["realized_pnl_usdt"] is None
-    assert store.closed_trades[0]["pnl_status"] == "unavailable"
+    assert store.closed_trades[0]["pnl_status"] in ("incomplete", "unavailable")
     assert any("STALE POSITION CLOSED" in m for m in watchdog.notifier.outbox)
 
 

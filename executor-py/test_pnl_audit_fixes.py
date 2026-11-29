@@ -132,7 +132,10 @@ def test_compute_realized_pnl_fallback_fees():
     pnl_fallback = compute_realized_pnl(position, result, fallback_estimated_fees=True)
     assert pnl_fallback["fees_usdt"] is not None
     assert pnl_fallback["net_pnl_usdt"] is not None
-    assert pnl_fallback["fee_status"] == "complete"
+    assert pnl_fallback["fee_status"] == "estimated"
+    assert pnl_fallback["pnl_status"] == "estimated"
+    assert pnl_fallback["fee_source_a"] == "estimated"
+    assert pnl_fallback["fee_source_b"] == "estimated"
     
     # OKX taker rate = 0.0005:
     #   Entry: 100 * 0.2500 * 0.0005 = 0.0125
@@ -190,3 +193,80 @@ def test_net_pnl_loss_when_gross_smaller_than_fees():
     assert pnl["fees_usdt"] > 0.05
     # Net PnL MUST BE NEGATIVE! It cannot be reported as profit!
     assert pnl["net_pnl_usdt"] < 0
+
+
+def test_pnl_status_verified_with_actual_fees_and_funding():
+    position = {
+        "qty": 100.0,
+        "leg_a": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT:USDT",
+            "side": "buy",
+            "price": 50000.0,
+            "entry_avg_price": 50000.0,
+            "entry_fee": 1.5,
+        },
+        "leg_b": {
+            "exchange": "bybit",
+            "symbol": "BTC/USDT:USDT",
+            "side": "sell",
+            "price": 50100.0,
+            "entry_avg_price": 50100.0,
+            "entry_fee": 1.5,
+        },
+    }
+    result = {
+        "verified_flat": True,
+        "order_a": {
+            "average": 50200.0,
+            "filled": 100.0,
+            "fee": {"cost": 1.5, "currency": "USDT"},
+        },
+        "order_b": {
+            "average": 50150.0,
+            "filled": 100.0,
+            "fee": {"cost": 1.5, "currency": "USDT"},
+        },
+        "funding_usdt": 0.5,
+        "funding_available": True,
+        "funding_source": "settlement_history",
+    }
+    pnl = compute_realized_pnl(position, result)
+    assert pnl["pnl_status"] == "verified"
+    assert pnl["fee_status"] == "verified"
+    assert pnl["fee_source_a"] == "actual"
+    assert pnl["fee_source_b"] == "actual"
+    assert pnl["funding_source"] == "settlement_history"
+    assert pnl["fees_usdt"] == 6.0
+
+
+def test_get_real_leg_funding_rejects_none_timestamp():
+    mock_exchange = MagicMock()
+    mock_exchange.has = {"fetchFundingHistory": True}
+    mock_exchange.fetch_funding_history.return_value = [
+        {"id": "1", "timestamp": None, "amount": 0.50},    # None timestamp -> MUST be rejected
+        {"id": "2", "timestamp": 12000, "amount": -0.05},  # Valid timestamp -> MUST be included
+    ]
+
+    funding = get_real_leg_funding(
+        mock_exchange,
+        ex_name="bybit",
+        symbol="ETH/USDT:USDT",
+        opened_at_ms=10000,
+        curr_ms=20000,
+        closed_at_ms=15000,
+    )
+    assert funding == pytest.approx(-0.05)
+
+
+def test_fee_conversion_non_usdt():
+    from pnl import _convert_fee_to_usdt
+
+    # USDT and USDC 1:1
+    assert _convert_fee_to_usdt(1.5, "USDT") == pytest.approx(1.5)
+    assert _convert_fee_to_usdt(2.0, "USDC") == pytest.approx(2.0)
+    # Base asset conversion using fill_price and symbol
+    assert _convert_fee_to_usdt(0.001, "BTC", fill_price=50000.0, symbol="BTC/USDT") == pytest.approx(50.0)
+    # None cost returns None
+    assert _convert_fee_to_usdt(None, "USDT") is None
+
