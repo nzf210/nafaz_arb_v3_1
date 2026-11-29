@@ -464,8 +464,16 @@ class PostgresStore:
             float(pnl.get("unwind_cost_usdt") or 0.0),
         )
         with conn.cursor() as cur:
-            # Atomic UPSERT for PostgreSQL using partial unique index (base_asset, opened_at_ms)
             opened_at_val = int(position.get("opened_at_ms") or 0) or None
+            conn_mod = type(conn).__module__
+            conn_name = type(conn).__name__
+            is_postgres = (
+                bool(self.dsn)
+                or conn_mod.startswith("psycopg")
+                or conn_name in ("Connection", "AsyncConnection")
+            ) and "Mock" not in conn_name and "InMemory" not in conn_name
+
+            # Atomic UPSERT for PostgreSQL using partial unique index (base_asset, opened_at_ms)
             if opened_at_val is not None:
                 try:
                     cur.execute(
@@ -507,7 +515,15 @@ class PostgresStore:
                     )
                     return
                 except Exception as exc:
-                    logger.debug("Atomic UPSERT failed (%s), falling back to lookup-or-insert", exc)
+                    if is_postgres:
+                        logger.error(
+                            "PostgreSQL atomic UPSERT failed for closed trade %s (opened_at_ms=%s): %s",
+                            position.get("base_asset"),
+                            opened_at_val,
+                            exc,
+                        )
+                        raise
+                    logger.debug("Atomic UPSERT unsupported on mock connection (%s), trying test fallback", exc)
 
             # Fallback path for SQLite test environments or older schemas
             if opened_at_val:

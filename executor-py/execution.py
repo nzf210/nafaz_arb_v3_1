@@ -3,6 +3,7 @@
 from decimal import Decimal, ROUND_CEILING, ROUND_DOWN
 import html
 import logging
+import math
 import time
 from typing import Any, Callable, Dict, Optional
 
@@ -19,6 +20,16 @@ DEFAULT_GUARDRAILS: Dict[str, Dict[str, float]] = {
 
 def _to_dec(val: Any) -> Decimal:
     return Decimal(str(val))
+
+
+def _is_valid_positive_number(val: Any) -> bool:
+    if val is None:
+        return False
+    try:
+        f = float(val)
+        return math.isfinite(f) and f > 0.0
+    except (TypeError, ValueError):
+        return False
 
 
 def round_price(price: float, tick_size: float, side: str = "buy") -> float:
@@ -252,9 +263,11 @@ class DeltaNeutralExecutor(UnwindMixin):
 
             # Adaptive net-edge guard: before falling back to market order, verify executable net edge
             if attempt > 0:
-                # Fail-Closed: if comparison parameters are missing or invalid, abort market retry immediately
-                if not price_a or price_a <= 0 or not side_a:
-                    guard_err = f"aborted_market_retry_fail_closed: missing comparison parameters (price_a={price_a}, side_a={side_a})"
+                side_a_norm = str(side_a or "").strip().lower()
+                side_b_norm = str(side_b or "").strip().lower()
+                # Fail-Closed: validate order directions strictly to ("buy", "sell") and price_a to finite positive
+                if side_a_norm not in ("buy", "sell") or side_b_norm not in ("buy", "sell") or not _is_valid_positive_number(price_a):
+                    guard_err = f"aborted_market_retry_fail_closed: invalid comparison parameters (price_a={price_a}, side_a={side_a}, side_b={side_b})"
                     last_error = f"{last_error} | {guard_err}" if last_error else guard_err
                     logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
                     break
@@ -263,39 +276,53 @@ class DeltaNeutralExecutor(UnwindMixin):
                 try:
                     if hasattr(client_b, "fetch_order_book"):
                         ob = client_b.fetch_order_book(sym_b, limit=1)
-                        if side_b == "buy" and ob.get("asks") and len(ob["asks"]) > 0:
-                            curr_b = float(ob["asks"][0][0])
-                        elif side_b == "sell" and ob.get("bids") and len(ob["bids"]) > 0:
-                            curr_b = float(ob["bids"][0][0])
+                        if side_b_norm == "buy" and ob.get("asks") and len(ob["asks"]) > 0:
+                            curr_b = ob["asks"][0][0]
+                        elif side_b_norm == "sell" and ob.get("bids") and len(ob["bids"]) > 0:
+                            curr_b = ob["bids"][0][0]
                     if curr_b is None and hasattr(client_b, "fetch_ticker"):
                         tk = client_b.fetch_ticker(sym_b)
                         if isinstance(tk, dict):
-                            curr_b = float(tk.get("ask" if side_b == "buy" else "bid") or tk.get("last") or 0.0)
+                            curr_b = tk.get("ask" if side_b_norm == "buy" else "bid") or tk.get("last")
                 except Exception as exc:
                     logger.warning("Failed to check book for Leg B retry edge guard on %s (%s): %s", ex_b, sym_b, exc)
 
-                # Fail-Closed: if price cannot be verified, abort market fallback
-                if not curr_b or curr_b <= 0:
+                # Fail-Closed: if price cannot be verified or is non-finite / non-positive, abort market fallback
+                if not _is_valid_positive_number(curr_b):
                     guard_err = f"aborted_market_retry_fail_closed: cannot verify book/ticker on {ex_b} for {sym_b} (curr_b={curr_b}, price_a={price_a})"
                     last_error = f"{last_error} | {guard_err}" if last_error else guard_err
                     logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
                     break
 
+                p_a = float(price_a)
+                p_b = float(curr_b)
+
                 # Gross executable spread:
                 # If Leg A bought at price_a, Leg B sells at curr_b: gross_spread = (curr_b - price_a) / price_a
                 # If Leg A sold at price_a, Leg B buys at curr_b: gross_spread = (price_a - curr_b) / price_a
-                gross_spread = (curr_b - price_a) / price_a if side_a == "buy" else (price_a - curr_b) / price_a
+                gross_spread = (p_b - p_a) / p_a if side_a_norm == "buy" else (p_a - p_b) / p_a
 
-                # Dynamic cost calculation:
+                # Dynamic cost calculation with fee uncertainty buffer when fee tier is not explicitly overridden:
                 fee_rate_a = get_taker_fee_rate(leg_a or {"exchange": "default"})
                 fee_rate_b = get_taker_fee_rate(leg_b or {"exchange": ex_b, "symbol": sym_b})
-                required_spread = 2.0 * (fee_rate_a + fee_rate_b) + slippage_buffer + unwind_buffer + max(0.0, min_net_edge)
+                has_explicit_fees = bool(
+                    (leg_a and leg_a.get("taker_fee_rate") is not None) and
+                    (leg_b and leg_b.get("taker_fee_rate") is not None)
+                )
+                fee_uncertainty_buffer = 0.0 if has_explicit_fees else 0.0005
+                required_spread = 2.0 * (fee_rate_a + fee_rate_b) + slippage_buffer + unwind_buffer + fee_uncertainty_buffer + max(0.0, min_net_edge)
                 net_edge = gross_spread - required_spread
+
+                if not math.isfinite(gross_spread) or not math.isfinite(net_edge):
+                    guard_err = f"aborted_market_retry_fail_closed: non-finite edge calculation (gross_spread={gross_spread}, net_edge={net_edge})"
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
 
                 if net_edge < 0 or gross_spread < -0.005:
                     guard_err = (
                         f"aborted_market_retry_adverse_edge: net_edge={net_edge:+.4f} < 0 "
-                        f"(gross_spread={gross_spread:+.4f}, required={required_spread:+.4f}, price_a={price_a}, curr_b={curr_b})"
+                        f"(gross_spread={gross_spread:+.4f}, required={required_spread:+.4f}, price_a={p_a}, curr_b={p_b})"
                     )
                     last_error = f"{last_error} | {guard_err}" if last_error else guard_err
                     logger.warning("Leg B attempt %d aborted on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)

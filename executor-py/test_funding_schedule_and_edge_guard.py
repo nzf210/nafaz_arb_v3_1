@@ -131,7 +131,7 @@ def test_get_real_leg_funding_partial_history_rejected_as_incomplete():
     assert count_expected_settlements(opened_ms, closed_ms, interval_hours=8) == 2
 
     mock_client = MagicMock()
-    # Case 1: Partial history (1 record out of 2 expected)
+    # Case 1: Partial history (1 record out of 2 expected boundaries)
     mock_client.fetch_funding_history.return_value = [
         {"timestamp": 28_800_000, "amount": 0.10},
     ]
@@ -141,7 +141,19 @@ def test_get_real_leg_funding_partial_history_rejected_as_incomplete():
     # Partial settlement history must return None (incomplete)
     assert res_partial is None
 
-    # Case 2: Complete history (2 records out of 2 expected)
+    # Case 2: Duplicate records at the same boundary (2 records, but both at 08:00 UTC; 16:00 is missing!)
+    # Record count is 2 (== expected_settlements), but only 1 unique boundary is covered!
+    mock_client.fetch_funding_history.return_value = [
+        {"timestamp": 28_800_000, "amount": 0.10},
+        {"timestamp": 28_800_050, "amount": 0.05},
+    ]
+    res_dup = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    # Must still return None because 16:00 UTC boundary was never covered!
+    assert res_dup is None
+
+    # Case 3: Complete history (all 2 unique expected boundaries covered)
     mock_client.fetch_funding_history.return_value = [
         {"timestamp": 28_800_000, "amount": 0.10},
         {"timestamp": 57_600_000, "amount": 0.15},
@@ -286,7 +298,7 @@ def test_leg_b_retry_fail_closed_when_price_a_missing_or_invalid():
         side_a="buy",
     )
     assert filled_b == 0.0
-    assert "aborted_market_retry_fail_closed: missing comparison parameters" in str(err)
+    assert "aborted_market_retry_fail_closed: invalid comparison parameters" in str(err)
 
     # Case 2: price_a <= 0
     filled_b, order_b, err = executor._fill_leg_b_with_retries(
@@ -300,18 +312,47 @@ def test_leg_b_retry_fail_closed_when_price_a_missing_or_invalid():
         side_a="buy",
     )
     assert filled_b == 0.0
-    assert "aborted_market_retry_fail_closed: missing comparison parameters" in str(err)
+    assert "aborted_market_retry_fail_closed: invalid comparison parameters" in str(err)
+
+    # Case 3: price_a is NaN
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=float("nan"),
+        side_a="buy",
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: invalid comparison parameters" in str(err)
+
+    # Case 4: price_a is Infinity
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=float("inf"),
+        side_a="buy",
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: invalid comparison parameters" in str(err)
 
 
-def test_leg_b_retry_fail_closed_when_side_a_missing():
+def test_leg_b_retry_fail_closed_when_side_missing_or_invalid():
     """
-    If side_a is missing or empty, the guard MUST immediately abort the market retry.
+    If side_a or side_b is missing or not in ('buy', 'sell'), the guard MUST abort market retry.
     """
     mock_client = MagicMock()
     mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
     executor = DeltaNeutralExecutor()
     executor.max_leg_b_retries = 1
 
+    # side_a is None
     filled_b, order_b, err = executor._fill_leg_b_with_retries(
         ex_b="mexc",
         client_b=mock_client,
@@ -323,7 +364,60 @@ def test_leg_b_retry_fail_closed_when_side_a_missing():
         side_a=None,
     )
     assert filled_b == 0.0
-    assert "aborted_market_retry_fail_closed: missing comparison parameters" in str(err)
+    assert "aborted_market_retry_fail_closed: invalid comparison parameters" in str(err)
+
+    # side_a is invalid string
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=100.0,
+        side_a="arbitrary_side",
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: invalid comparison parameters" in str(err)
+
+    # side_b is invalid string
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="invalid_side",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=100.0,
+        side_a="buy",
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: invalid comparison parameters" in str(err)
+
+
+def test_leg_b_retry_fail_closed_when_curr_b_nan_or_inf():
+    """
+    If orderbook/ticker returns NaN or Inf for curr_b, the guard must fail closed.
+    """
+    mock_client = MagicMock()
+    mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
+    mock_client.fetch_order_book.return_value = {"bids": [[float("nan"), 10.0]]}
+    mock_client.fetch_ticker.return_value = {"bid": float("nan")}
+    executor = DeltaNeutralExecutor()
+    executor.max_leg_b_retries = 1
+
+    filled_b, order_b, err = executor._fill_leg_b_with_retries(
+        ex_b="mexc",
+        client_b=mock_client,
+        sym_b="TEST/USDT:USDT",
+        side_b="sell",
+        target_qty_b=1.0,
+        price_b=100.20,
+        price_a=100.0,
+        side_a="buy",
+    )
+    assert filled_b == 0.0
+    assert "aborted_market_retry_fail_closed: cannot verify book/ticker" in str(err)
 
 
 def test_leg_b_retry_proceeds_when_net_edge_positive():
@@ -420,9 +514,20 @@ def test_unwind_route_records_actual_fill_timestamp_and_source():
     assert res["closed_at_ms"] == 100_650
     assert res["close_time_source"] == "actual_fill"
 
-    # Case 2: Orders only have timestamp (no lastTradeTimestamp)
-    order_a_ts = {"id": "a2", "timestamp": 102_000, "price": 2000.0}
-    order_b_ts = {"id": "b2", "timestamp": 102_500, "price": 2005.0}
+    # Case 2: Only ONE leg has lastTradeTimestamp (other has order timestamp only)
+    order_a_fill1 = {"id": "a2", "timestamp": 101_000, "lastTradeTimestamp": 101_500, "price": 2000.0}
+    order_b_ts1 = {"id": "b2", "timestamp": 101_050, "price": 2005.0}  # No lastTradeTimestamp
+    executor._safe_close_leg = MagicMock(side_effect=[
+        (order_a_fill1, True, "ok", 1.0),
+        (order_b_ts1, True, "ok", 1.0),
+    ])
+    res_partial_fill = executor.unwind_route(pos, dry_run=False)
+    # Only 1 leg has verified fill timestamp -> entire position flat time is estimated!
+    assert res_partial_fill["close_time_source"] == "estimated"
+
+    # Case 3: Orders only have placement timestamp (no lastTradeTimestamp)
+    order_a_ts = {"id": "a3", "timestamp": 102_000, "price": 2000.0}
+    order_b_ts = {"id": "b3", "timestamp": 102_500, "price": 2005.0}
     executor._safe_close_leg = MagicMock(side_effect=[
         (order_a_ts, True, "ok", 1.0),
         (order_b_ts, True, "ok", 1.0),
@@ -430,13 +535,14 @@ def test_unwind_route_records_actual_fill_timestamp_and_source():
 
     res2 = executor.unwind_route(pos, dry_run=False)
     assert res2["unwound_at_ms"] == 102_500
-    assert res2["close_time_source"] == "actual_fill"
+    # Order placement timestamp is NOT actual fill -> must be marked estimated!
+    assert res2["close_time_source"] == "estimated"
 
-    # Case 3: Orders have no timestamp at all (or None)
+    # Case 4: Orders have no timestamp at all (or None)
     before_ms = int(time.time() * 1000)
     executor._safe_close_leg = MagicMock(side_effect=[
-        ({"id": "a3"}, True, "ok", 1.0),
-        ({"id": "b3"}, True, "ok", 1.0),
+        ({"id": "a4"}, True, "ok", 1.0),
+        ({"id": "b4"}, True, "ok", 1.0),
     ])
     res3 = executor.unwind_route(pos, dry_run=False)
     after_ms = int(time.time() * 1000)
@@ -694,5 +800,55 @@ def test_postgres_store_atomic_upsert_concurrency():
     sol_rows = [r for r in fake_conn.rows if r["base_asset"] == "SOL"]
     assert len(sol_rows) == 1
     assert sol_rows[0]["opened_at_ms"] == 30_000_000
+
+
+def test_postgres_store_upsert_failure_raises_on_postgres():
+    """
+    On a PostgreSQL connection (is_postgres = True), if atomic UPSERT fails
+    (e.g. database error or schema constraint failure), record_closed_trade()
+    MUST raise the exception and NOT silently degrade into non-atomic SELECT-then-UPDATE/INSERT.
+    """
+    from db import PostgresStore
+
+    class FailingPostgresCursor:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def execute(self, query, params=None):
+            if "ON CONFLICT" in query:
+                raise RuntimeError("simulated PostgreSQL syntax/constraint failure")
+
+    class FakePsycopgConnection:
+        __module__ = "psycopg.connection"
+
+        def cursor(self):
+            return FailingPostgresCursor()
+
+    real_pg_like_conn = FakePsycopgConnection()
+    store = PostgresStore(conn=real_pg_like_conn)
+
+    pos = {
+        "base_asset": "BTC",
+        "qty": 0.05,
+        "opened_at_ms": 28_500_000,
+        "leg_a": {"exchange": "okx"},
+        "leg_b": {"exchange": "mexc"},
+    }
+    unwind_res = {"closed_at_ms": 29_100_000}
+    pnl = {
+        "realized_pnl_usdt": 1.0,
+        "fees_usdt": 0.1,
+        "net_pnl_usdt": 0.9,
+        "pnl_status": "verified",
+        "funding_usdt": 0.0,
+        "fee_source_a": "actual",
+        "fee_source_b": "actual",
+        "funding_source": "settlement",
+    }
+
+    with pytest.raises(RuntimeError, match="simulated PostgreSQL syntax/constraint failure"):
+        store.record_closed_trade(pos, unwind_res, pnl, close_reason="error_test")
+
 
 

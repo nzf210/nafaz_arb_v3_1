@@ -3,7 +3,7 @@
 import logging
 import math
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -455,6 +455,31 @@ def _set_funding_cache(key: str, val: float, curr_ms: int) -> None:
     _FUNDING_HISTORY_CACHE[key] = (val, curr_ms)
 
 
+def get_expected_settlement_boundaries(
+    opened_at_ms: int,
+    closed_at_ms: int,
+    interval_hours: int = 8,
+    offset_ms: int = 0,
+) -> List[int]:
+    """
+    Return the sorted list of expected exchange settlement schedule timestamps
+    falling strictly within the position holding window (opened_at_ms, closed_at_ms].
+
+    Settlements occur at k * interval_ms + offset_ms (e.g. 00:00, 08:00, 16:00 UTC for 8-hour intervals, offset=0).
+    """
+    if opened_at_ms <= 0 or closed_at_ms <= opened_at_ms:
+        return []
+    interval_ms = max(1, interval_hours) * 3600_000
+    first_k = math.floor((opened_at_ms - offset_ms) / interval_ms) + 1
+    last_k = math.floor((closed_at_ms - offset_ms) / interval_ms)
+    boundaries = []
+    for k in range(first_k, last_k + 1):
+        ts = k * interval_ms + offset_ms
+        if opened_at_ms < ts <= closed_at_ms:
+            boundaries.append(ts)
+    return boundaries
+
+
 def count_expected_settlements(
     opened_at_ms: int,
     closed_at_ms: int,
@@ -464,15 +489,8 @@ def count_expected_settlements(
     """
     Calculate the number of exchange funding settlement schedule timestamps
     falling strictly within the position holding window (opened_at_ms, closed_at_ms].
-
-    Settlements on crypto exchanges (OKX, MEXC, Bybit) occur at fixed UTC epoch intervals:
-    k * interval_ms + offset_ms (e.g. 00:00, 08:00, 16:00 UTC for 8-hour intervals, offset=0).
     """
-    if opened_at_ms <= 0 or closed_at_ms <= opened_at_ms:
-        return 0
-    interval_ms = max(1, interval_hours) * 3600_000
-    count = math.floor((closed_at_ms - offset_ms) / interval_ms) - math.floor((opened_at_ms - offset_ms) / interval_ms)
-    return max(0, int(count))
+    return len(get_expected_settlement_boundaries(opened_at_ms, closed_at_ms, interval_hours=interval_hours, offset_ms=offset_ms))
 
 
 def get_real_leg_funding(
@@ -497,9 +515,10 @@ def get_real_leg_funding(
     if cached is not None:
         return cached
 
-    expected_settlements = count_expected_settlements(
+    expected_boundaries = get_expected_settlement_boundaries(
         opened_at_ms, end_ms, interval_hours=interval_hours, offset_ms=offset_ms
     )
+    expected_count = len(expected_boundaries)
 
     try:
         try:
@@ -509,13 +528,14 @@ def get_real_leg_funding(
 
         if isinstance(history, list):
             total = 0.0
-            matched_settlements = 0
+            covered_boundaries: set[int] = set()
+            tolerance_ms = max(900_000, (interval_hours * 3600_000) // 4)
             for item in history:
                 if not isinstance(item, dict):
                     continue
                 ts = item.get("timestamp")
                 # CRITICAL: Strict timestamp filtering. Item without timestamp MUST be rejected.
-                if ts is None or ts <= opened_at_ms or (end_ms and ts > end_ms):
+                if ts is None or not isinstance(ts, (int, float)) or ts <= opened_at_ms or (end_ms and ts > end_ms):
                     continue
                 amt = item.get("amount")
                 if amt is not None:
@@ -523,18 +543,22 @@ def get_real_leg_funding(
                         parsed_amt = float(amt)
                         if math.isfinite(parsed_amt):
                             total += parsed_amt
-                            matched_settlements += 1
+                            # Match against expected scheduled boundaries
+                            for b_ts in expected_boundaries:
+                                if abs(int(ts) - b_ts) <= tolerance_ms:
+                                    covered_boundaries.add(b_ts)
                     except (TypeError, ValueError):
                         continue
 
-            if expected_settlements == 0:
+            if expected_count == 0:
                 # No scheduled settlements: confirmed 0.0 if empty, or total if exchange posted record
-                res = total if matched_settlements > 0 else 0.0
-            elif matched_settlements >= expected_settlements:
-                # Completeness verified: all expected settlement records are present
+                res = total if (len(covered_boundaries) > 0 or total != 0.0) else 0.0
+            elif len(covered_boundaries) >= expected_count:
+                # Completeness verified: all unique expected settlement boundaries are covered
                 res = total
             else:
-                # Incomplete history: expected_settlements > matched_settlements (e.g. 1 out of 2 records received)
+                # Incomplete history: some expected settlement boundaries are missing
+                # (e.g. duplicate records at 08:00 UTC cannot satisfy missing 16:00 UTC boundary)
                 # Partial history must NOT be treated as complete verified settlement!
                 # Return None so caller treats as unconfirmed/estimated (missing_history).
                 res = None

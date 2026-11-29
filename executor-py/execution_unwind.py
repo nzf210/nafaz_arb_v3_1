@@ -147,12 +147,23 @@ class UnwindMixin:
         order_b, verified_b, detail_b, closed_b = self._safe_close_leg(leg_b, sym_b, qty)
         verified = verified_a and verified_b
         now_ms = int(time.time() * 1000)
-        # Prioritize actual fill execution timestamp (lastTradeTimestamp) over order creation timestamp
-        ts_a = (order_a.get("lastTradeTimestamp") or order_a.get("timestamp")) if isinstance(order_a, dict) else None
-        ts_b = (order_b.get("lastTradeTimestamp") or order_b.get("timestamp")) if isinstance(order_b, dict) else None
-        valid_ts = [t for t in (ts_a, ts_b) if t and isinstance(t, (int, float)) and t > 0]
-        unwound_at_ms = int(max(valid_ts)) if valid_ts else now_ms
-        time_source = "actual_fill" if valid_ts else "estimated"
+        # Only verified trade fill timestamps (lastTradeTimestamp) on BOTH legs count as actual_fill
+        fill_a = order_a.get("lastTradeTimestamp") if isinstance(order_a, dict) else None
+        fill_b = order_b.get("lastTradeTimestamp") if isinstance(order_b, dict) else None
+        valid_fill_a = fill_a if (fill_a and isinstance(fill_a, (int, float)) and fill_a > 0) else None
+        valid_fill_b = fill_b if (fill_b and isinstance(fill_b, (int, float)) and fill_b > 0) else None
+
+        # Fallback timestamps (e.g. order placement timestamp) for estimating unwind time
+        ts_a = order_a.get("timestamp") if isinstance(order_a, dict) else None
+        ts_b = order_b.get("timestamp") if isinstance(order_b, dict) else None
+        all_valid_ts = [t for t in (valid_fill_a, valid_fill_b, ts_a, ts_b) if t and isinstance(t, (int, float)) and t > 0]
+        unwound_at_ms = int(max(all_valid_ts)) if all_valid_ts else now_ms
+
+        if valid_fill_a is not None and valid_fill_b is not None:
+            time_source = "actual_fill"
+            unwound_at_ms = int(max(valid_fill_a, valid_fill_b))
+        else:
+            time_source = "estimated"
 
         result: Dict[str, Any] = {
             "status": "UNWOUND_VERIFIED" if verified else "UNWIND_PENDING",
