@@ -20,6 +20,53 @@ import psycopg
 from db import PostgresStore
 
 
+def ensure_schema(conn):
+    """Ensure database schema is up-to-date from configs/init.sql before testing."""
+    sql_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "configs", "init.sql")
+    if os.path.exists(sql_path):
+        with open(sql_path, "r", encoding="utf-8") as f:
+            sql_content = f.read()
+        with conn.cursor() as cur:
+            cur.execute(sql_content)
+        print("Schema verified and initialized from configs/init.sql.")
+    else:
+        # Fallback inline DDL if configs/init.sql is not found in expected relative path
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS closed_trades (
+                    id BIGSERIAL PRIMARY KEY,
+                    base_asset TEXT NOT NULL,
+                    profile_id TEXT,
+                    qty DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    leg_a_exchange TEXT,
+                    leg_b_exchange TEXT,
+                    entry_price_a DOUBLE PRECISION,
+                    entry_price_b DOUBLE PRECISION,
+                    exit_price_a DOUBLE PRECISION,
+                    exit_price_b DOUBLE PRECISION,
+                    closed_qty_a DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    closed_qty_b DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    realized_pnl_usdt DOUBLE PRECISION,
+                    fees_usdt DOUBLE PRECISION,
+                    net_pnl_usdt DOUBLE PRECISION,
+                    pnl_status TEXT NOT NULL DEFAULT 'unavailable',
+                    close_reason TEXT,
+                    opened_at_ms BIGINT,
+                    closed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    funding_usdt DOUBLE PRECISION,
+                    entry_fees_usdt DOUBLE PRECISION,
+                    exit_fees_usdt DOUBLE PRECISION,
+                    fee_source_a TEXT DEFAULT 'missing',
+                    fee_source_b TEXT DEFAULT 'missing',
+                    funding_source TEXT DEFAULT 'missing',
+                    unwind_cost_usdt DOUBLE PRECISION DEFAULT 0.0
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_closed_trades_asset_opened
+                ON closed_trades (base_asset, opened_at_ms) WHERE opened_at_ms IS NOT NULL;
+            """)
+        print("Schema verified and initialized with inline DDL fallback.")
+
+
 def run_concurrency_test(num_workers: int = 10, dsn: str = None) -> bool:
     dsn = dsn or os.getenv(
         "DATABASE_URL",
@@ -28,13 +75,14 @@ def run_concurrency_test(num_workers: int = 10, dsn: str = None) -> bool:
 
     print(f"Connecting to real PostgreSQL at: {dsn.split('@')[-1] if '@' in dsn else dsn}")
 
-    # Verify connection
+    # Verify connection & ensure schema
     try:
         with psycopg.connect(dsn, autocommit=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT version();")
                 pg_version = cur.fetchone()[0]
                 print(f"Connected successfully to: {pg_version}")
+            ensure_schema(conn)
     except Exception as exc:
         print(f"ERROR: Cannot connect to PostgreSQL: {exc}")
         return False

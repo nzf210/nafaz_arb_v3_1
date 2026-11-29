@@ -164,6 +164,46 @@ def test_get_real_leg_funding_partial_history_rejected_as_incomplete():
     assert res_complete == pytest.approx(0.25)
 
 
+def test_get_real_leg_funding_deduplicates_duplicate_boundary_records():
+    """
+    If multiple records are returned for the same boundary (e.g. duplicate transaction IDs or
+    identical amount/timestamp from pagination overlap), deduplication must aggregate only unique
+    records so total is 0.10 + 0.15 = 0.25 (not 0.35).
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 59_400_000   # 16:30 UTC
+    # 2 expected boundaries: 28,800,000 (08:00) and 57,600,000 (16:00)
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_8h_1", "timestamp": 28_800_000, "amount": 0.10},
+        {"id": "tx_8h_1", "timestamp": 28_800_000, "amount": 0.10},  # Duplicate record
+        {"id": "tx_16h_1", "timestamp": 57_600_000, "amount": 0.15},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.25)
+
+
+def test_get_real_leg_funding_excludes_unmapped_records():
+    """
+    Records that do not map to any expected settlement boundary within tolerance (e.g. stray 04:00 record)
+    must be excluded and NOT added to the settlement total.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    # 1 expected boundary: 28,800,000 (08:00)
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_stray", "timestamp": 14_400_000, "amount": 0.50},  # 04:00 stray record (outside window/tolerance)
+        {"id": "tx_8h", "timestamp": 28_800_000, "amount": 0.12},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.12)
+
+
 # --- 3. Actual close timestamping during late finalization ---
 
 def test_late_finalization_ignores_post_close_settlements():
@@ -548,6 +588,48 @@ def test_unwind_route_records_actual_fill_timestamp_and_source():
     after_ms = int(time.time() * 1000)
     assert before_ms <= res3["unwound_at_ms"] <= after_ms
     assert res3["close_time_source"] == "estimated"
+
+
+def test_unwind_route_rejects_infinite_timestamps():
+    """
+    unwind_route must reject float('inf') or float('nan') timestamps via _is_valid_timestamp_ms,
+    falling back safely without OverflowError or ValueError, and tagging close_time_source as 'estimated'.
+    """
+    executor = DeltaNeutralExecutor()
+    executor.notifier = None
+    pos = {
+        "base_asset": "ETH",
+        "qty": 1.0,
+        "leg_a": {"exchange": "okx", "symbol": "ETH/USDT", "direction": 1},
+        "leg_b": {"exchange": "mexc", "symbol": "ETH/USDT:USDT", "direction": -1},
+    }
+
+    # order_a returns infinity for lastTradeTimestamp
+    order_a_inf = {"id": "a_inf", "timestamp": 100_000, "lastTradeTimestamp": float("inf"), "price": 2000.0}
+    order_b_valid = {"id": "b_val", "timestamp": 100_050, "lastTradeTimestamp": 100_650, "price": 2005.0}
+    executor._safe_close_leg = MagicMock(side_effect=[
+        (order_a_inf, True, "ok", 1.0),
+        (order_b_valid, True, "ok", 1.0),
+    ])
+
+    res = executor.unwind_route(pos, dry_run=False)
+    assert res["status"] == "UNWOUND_VERIFIED"
+    assert res["close_time_source"] == "estimated"
+    # Should use the valid timestamps (100_650) without crashing on float('inf')
+    assert res["unwound_at_ms"] == 100_650
+
+    # Also test NaN timestamp on both legs
+    order_a_nan = {"id": "a_nan", "timestamp": float("nan"), "lastTradeTimestamp": float("nan")}
+    order_b_nan = {"id": "b_nan", "timestamp": float("nan"), "lastTradeTimestamp": float("nan")}
+    executor._safe_close_leg = MagicMock(side_effect=[
+        (order_a_nan, True, "ok", 1.0),
+        (order_b_nan, True, "ok", 1.0),
+    ])
+    before_ms = int(time.time() * 1000)
+    res_nan = executor.unwind_route(pos, dry_run=False)
+    after_ms = int(time.time() * 1000)
+    assert before_ms <= res_nan["unwound_at_ms"] <= after_ms
+    assert res_nan["close_time_source"] == "estimated"
 
 
 # --- 7. DB persistence and idempotency integration test ---

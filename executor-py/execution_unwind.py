@@ -1,8 +1,19 @@
 """Per-leg close verification, flat-leg skipping, and realized PnL capture for unwind routes."""
 
 import logging
+import math
 import time
 from typing import Any, Dict, Optional
+
+
+def _is_valid_timestamp_ms(val: Any) -> bool:
+    if val is None:
+        return False
+    try:
+        f = float(val)
+        return math.isfinite(f) and f > 0.0 and not math.isnan(f)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 from pnl import _convert_fee_to_usdt, compute_realized_pnl, resolve_direction, resolve_fill_price
 
@@ -150,13 +161,16 @@ class UnwindMixin:
         # Only verified trade fill timestamps (lastTradeTimestamp) on BOTH legs count as actual_fill
         fill_a = order_a.get("lastTradeTimestamp") if isinstance(order_a, dict) else None
         fill_b = order_b.get("lastTradeTimestamp") if isinstance(order_b, dict) else None
-        valid_fill_a = fill_a if (fill_a and isinstance(fill_a, (int, float)) and fill_a > 0) else None
-        valid_fill_b = fill_b if (fill_b and isinstance(fill_b, (int, float)) and fill_b > 0) else None
+        valid_fill_a = fill_a if _is_valid_timestamp_ms(fill_a) else None
+        valid_fill_b = fill_b if _is_valid_timestamp_ms(fill_b) else None
 
         # Fallback timestamps (e.g. order placement timestamp) for estimating unwind time
         ts_a = order_a.get("timestamp") if isinstance(order_a, dict) else None
         ts_b = order_b.get("timestamp") if isinstance(order_b, dict) else None
-        all_valid_ts = [t for t in (valid_fill_a, valid_fill_b, ts_a, ts_b) if t and isinstance(t, (int, float)) and t > 0]
+        valid_ts_a = ts_a if _is_valid_timestamp_ms(ts_a) else None
+        valid_ts_b = ts_b if _is_valid_timestamp_ms(ts_b) else None
+
+        all_valid_ts = [t for t in (valid_fill_a, valid_fill_b, valid_ts_a, valid_ts_b) if t is not None]
         unwound_at_ms = int(max(all_valid_ts)) if all_valid_ts else now_ms
 
         if valid_fill_a is not None and valid_fill_b is not None:

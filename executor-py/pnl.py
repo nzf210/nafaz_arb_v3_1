@@ -455,6 +455,14 @@ def _set_funding_cache(key: str, val: float, curr_ms: int) -> None:
     _FUNDING_HISTORY_CACHE[key] = (val, curr_ms)
 
 
+EXCHANGE_SETTLEMENT_TOLERANCE_MS: Dict[str, int] = {
+    "mexc": 600_000,    # 10 minutes
+    "okx": 600_000,     # 10 minutes
+    "bybit": 600_000,   # 10 minutes
+}
+DEFAULT_SETTLEMENT_TOLERANCE_MS = 900_000  # 15 minutes max
+
+
 def get_expected_settlement_boundaries(
     opened_at_ms: int,
     closed_at_ms: int,
@@ -504,8 +512,8 @@ def get_real_leg_funding(
     offset_ms: int = 0,
 ) -> Optional[float]:
     """
-    Fetch real funding settlement total from exchange history, with bounded in-memory caching
-    and strict timestamp filtering to reject pre-trade history.
+    Fetch real funding settlement total from exchange history, with bounded in-memory caching,
+    exchange-specific tolerance, strict deduplication, and boundary mapping.
     """
     if not exchange_client or not hasattr(exchange_client, "fetch_funding_history") or opened_at_ms <= 0:
         return None
@@ -520,6 +528,11 @@ def get_real_leg_funding(
     )
     expected_count = len(expected_boundaries)
 
+    interval_ms = max(1, interval_hours) * 3600_000
+    base_tolerance = EXCHANGE_SETTLEMENT_TOLERANCE_MS.get(ex_name.lower(), DEFAULT_SETTLEMENT_TOLERANCE_MS)
+    # Tolerance is tightly bounded: between 5 minutes and 15 minutes, never exceeding half the interval
+    tolerance_ms = max(300_000, min(base_tolerance, interval_ms // 2, 900_000))
+
     try:
         try:
             history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms, limit=50)
@@ -527,41 +540,65 @@ def get_real_leg_funding(
             history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms)
 
         if isinstance(history, list):
-            total = 0.0
-            covered_boundaries: set[int] = set()
-            tolerance_ms = max(900_000, (interval_hours * 3600_000) // 4)
+            # Map records exclusively to their closest expected boundary
+            boundary_records: Dict[int, List[float]] = {b: [] for b in expected_boundaries}
+            seen_record_keys: set = set()
+            unmapped_records: List[float] = []
+
             for item in history:
                 if not isinstance(item, dict):
                     continue
                 ts = item.get("timestamp")
-                # CRITICAL: Strict timestamp filtering. Item without timestamp MUST be rejected.
-                if ts is None or not isinstance(ts, (int, float)) or ts <= opened_at_ms or (end_ms and ts > end_ms):
+                # CRITICAL: Strict timestamp filtering. Must be numeric, finite, positive, and in (opened_at_ms, end_ms]
+                if ts is None or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+                    continue
+                int_ts = int(ts)
+                if int_ts <= opened_at_ms or (end_ms and int_ts > end_ms):
                     continue
                 amt = item.get("amount")
-                if amt is not None:
-                    try:
-                        parsed_amt = float(amt)
-                        if math.isfinite(parsed_amt):
-                            total += parsed_amt
-                            # Match against expected scheduled boundaries
-                            for b_ts in expected_boundaries:
-                                if abs(int(ts) - b_ts) <= tolerance_ms:
-                                    covered_boundaries.add(b_ts)
-                    except (TypeError, ValueError):
+                if amt is None:
+                    continue
+                try:
+                    parsed_amt = float(amt)
+                    if not math.isfinite(parsed_amt):
                         continue
+                except (TypeError, ValueError):
+                    continue
+
+                # Find closest expected boundary within tight exchange tolerance
+                closest_boundary = None
+                min_dist = float("inf")
+                for b_ts in expected_boundaries:
+                    dist = abs(int_ts - b_ts)
+                    if dist <= tolerance_ms and dist < min_dist:
+                        min_dist = dist
+                        closest_boundary = b_ts
+
+                if closest_boundary is not None:
+                    # Deduplicate: if an exchange repeats the identical transaction ID or exact duplicate
+                    rec_id = item.get("id")
+                    rec_key = (closest_boundary, str(rec_id)) if rec_id else (closest_boundary, int_ts, parsed_amt)
+                    if rec_key in seen_record_keys:
+                        continue
+                    seen_record_keys.add(rec_key)
+                    boundary_records[closest_boundary].append(parsed_amt)
+                else:
+                    # Unmapped record (not falling into any scheduled settlement boundary within tolerance)
+                    unmapped_records.append(parsed_amt)
 
             if expected_count == 0:
-                # No scheduled settlements: confirmed 0.0 if empty, or total if exchange posted record
-                res = total if (len(covered_boundaries) > 0 or total != 0.0) else 0.0
-            elif len(covered_boundaries) >= expected_count:
-                # Completeness verified: all unique expected settlement boundaries are covered
-                res = total
+                # No scheduled settlements: confirmed 0.0 if empty, or total of unmapped records if exchange posted
+                res = sum(unmapped_records) if unmapped_records else 0.0
             else:
-                # Incomplete history: some expected settlement boundaries are missing
-                # (e.g. duplicate records at 08:00 UTC cannot satisfy missing 16:00 UTC boundary)
-                # Partial history must NOT be treated as complete verified settlement!
-                # Return None so caller treats as unconfirmed/estimated (missing_history).
-                res = None
+                # Every expected boundary MUST have at least one valid record mapped to it
+                missing_boundaries = [b for b, recs in boundary_records.items() if len(recs) == 0]
+                if missing_boundaries:
+                    # Incomplete history: one or more expected boundaries are missing!
+                    # Do not assume 0.0; return None so caller marks estimated/incomplete.
+                    res = None
+                else:
+                    # Sum only deduplicated records that map to the expected boundaries
+                    res = sum(sum(recs) for recs in boundary_records.values())
 
             if res is not None:
                 _set_funding_cache(cache_key, res, curr_ms)
