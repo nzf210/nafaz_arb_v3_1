@@ -1,349 +1,214 @@
-# Product Requirements Document (PRD) & Roadmap — `nafaz_arb` v3.1
+# Roadmap Nafaz Arb V3.1 — High Aggressive
 
-**Versi Dokumen:** 3.1.0  
-**Status:** Baseline requirements; implementation gaps tracked in [Implementation Gap Analysis](./docs/IMPLEMENTATION_GAP_ANALYSIS_2026-11-24.md)  
-**Fokus Arsitektur:** 100% Pasar Global (Linear USDT), *Delta-Neutral* 1:1, *Modular Multi-CEX Scanner* (Golang) & *Executor/Watchdog* (Python)
+> **Status:** Roadmap (tanpa perubahan kode) · **Disusun:** 2026-11-29 · **Basis kode:** `feat/profitability-optimization` @ `b92d825`
 
----
+| Atribut | Nilai |
+| :--- | :--- |
+| Profil strategi | High |
+| Modal target per posisi | $20–$100 |
+| Prioritas utama | Net profit |
+| Gaya eksekusi | Agresif adaptif |
+| Cakupan | Roadmap, tanpa perubahan kode |
 
-## 1. Ringkasan Eksekutif & Tujuan Produk
-
-`nafaz_arb` v3.1 adalah pembaruan arsitektur sistem arbitrase dan *carry* kripto yang berfokus penuh pada **pasar global berdenominasi USDT** (*linear pairs*), meninggalkan pasar *spot* lokal IDR yang memiliki keterbatasan likuiditas dan friksi konversi kurs.
-
-### Sasaran Utama
-1. **Profitabilitas Bersih yang Terukur:** Mengoptimalkan expected net PnL yang telah memperhitungkan fee, slippage, funding, financing, dan risiko eksekusi. Tidak ada target persentase bulanan yang dianggap terjamin; kelayakan strategi harus dibuktikan melalui data historis, shadow mode, dan realized PnL setelah biaya.
-2. **Modularitas Lintas Bursa (*Plug-and-Play CEX*):** Memisahkan inti kalkulasi *arbitrage/carry* dari dialek API tiap bursa melalui kontrak `ExchangeAdapter` dan *registry* dinamis, sehingga penambahan CEX baru tidak mengubah logika *engine* utama.
-3. **Skalabilitas & Keamanan Operasional:** Menerapkan *staleness gate* ketat per jenis data, pemisahan ritme *polling* untuk melindungi *rate limit*, evaluasi multi-profil dalam satu *tick*, serta deduplikasi sinyal terversi (`schema_version: "3.1"`) di Redis.
+**Prinsip:** mode High harus *agresif dalam mencari peluang*, bukan *agresif dalam membiarkan kerugian*. Jangan mulai dari menambah exchange atau menurunkan filter scanner. Mulai dari **PnL hardening → dual-leg execution → Central Risk Manager**. Setelah ketiganya lolos, barulah naikkan agresivitas scanner dan aktifkan tiga engine secara bertahap.
 
 ---
 
-## 2. Ruang Lingkup (Scope)
+## 0. Status kode saat ini (temuan audit)
 
-### 2.1 Dalam Cakupan (*In-Scope*)
-* **Instrumen Pasar:** Katalog market spot (`BASE/USDT`) dan kontrak perpetual linear (`BASE/USDT:USDT`) pada CEX global yang likuid. Discovery berasal dari katalog market exchange; allow/block list hanya menjadi filter kebijakan.
-* **Tipe Rute Otomatis (*Auto-Generated Routes*):**
-  * `spot_perp_same_cex`: *Buy Spot* + *Short Perp* 1:1 dalam satu akun *Unified Margin* (dengan validasi *collateral ratio* minimum).
-  * `perp_perp_cross_cex`: *Long Perp* di CEX A + *Short Perp* di CEX B (termasuk pemanfaatan *funding interval mismatch* 1 jam, 4 jam, dan 8 jam).
-  * `spot_perp_cross_cex`: *Buy Spot* di CEX A + *Short Perp* di CEX B (opsional, dinonaktifkan secara *default* dan dikendalikan via konfigurasi).
-* **Komponen Sistem:**
-  * `scanner` (Golang): *Ingestion* data pasar, normalisasi simbol & *funding*, kalkulasi *VWAP slippage*, *auto-route matrix*, *multi-profile evaluator*, dan *Redis publisher/deduplicator*.
-  * `redis` (State & Event Bus): Distribusi sinyal (`core:*`), penyimpanan *metadata* bursa/kolateral (`meta:*`), serta *lock/cooldown* risiko.
-  * `executor` & `watchdog` (Python `ccxt`): Validasi pra-order, eksekusi dua kaki 1:1, penanganan *partial fill*, kepatuhan *guardrail* bursa, pemantauan *margin/ADL*, dan notifikasi Telegram.
+Temuan di bawah merujuk ke kode pada commit `b92d825` dan menjadi dasar prioritas roadmap.
 
-### 2.2 Di Luar Cakupan (*Out-of-Scope*)
-* Konektor bursa *spot* lokal IDR, *oracle* kurs konversi IDR, dan logika *spread* IDR–USDT.
-* Pembuatan rute manual (*hardcoded*) per pasangan bursa-koin.
-* Strategi *directional* spekulatif atau *reactive hedging* setelah posisi terlanjur mengalami *floating loss*.
+### 0.1 PnL, fee & funding accounting (P0-1)
 
----
+| # | Temuan | Lokasi | Dampak |
+| :--- | :--- | :--- | :--- |
+| F1 | Close selalu memakai `fallback_estimated_fees=True`; `fee_status` tetap `"complete"` walau fee hasil estimasi | `executor-py/execution_unwind.py` (`_store_pnl`), `executor-py/pnl.py` (`compute_realized_pnl`) | Net PnL tercampur estimasi tetapi terlihat terverifikasi |
+| F2 | Backfill fee via `fetch_my_trades` menjumlahkan `fee.cost` tanpa melihat currency lalu ditulis sebagai `USDT`; jika `order_id` kosong, semua trade di jendela waktu ikut dihitung | `execution_unwind.py` (`_refresh_close_prices`), `execution.py` (`_execute_live_legs`) | Fee dalam BASE / token diskon salah dihitung |
+| F3 | `_convert_fee_to_usdt` hanya mendukung USDT/USD dan base asset | `pnl.py` | Fee aset lain (mis. MX, OKB) → `None` / jatuh ke estimasi |
+| F4 | Item funding history **tanpa timestamp lolos filter**; history kosong dikembalikan sebagai `0.0` (bukan "unknown") | `pnl.py` (`get_real_leg_funding`) | Settlement palsu; funding 0 dianggap verified |
+| F5 | Fallback funding menghitung `elapsed // interval` × **rate saat ini**, bukan boundary settlement aktual × rate historis; `all_available` tetap `True` | `pnl.py` (`calculate_position_funding`, `estimate_net_exit_pnl`) | Off-by-one settlement; estimasi dianggap aktual |
+| F6 | Cache funding tak terbatas (key per menit per posisi) dan dapat menyimpan hasil sebelum settlement final terposting | `pnl.py` (`_FUNDING_HISTORY_CACHE`) | Memory growth; settlement baru tertutup cache |
+| F7 | `all_funding_available = True if ... else True` (no-op) | `pnl.py` (`estimate_net_exit_pnl`) | Status estimasi selalu optimistis |
+| F8 | `realized_pnl_summary` memakai `COALESCE(net_pnl, realized - fees)` tanpa filter `pnl_status` | `executor-py/db.py` | Trade incomplete ikut dihitung sebagai profit |
+| F9 | `closed_trades` tidak punya kolom sumber fee/funding maupun status verifikasi | `configs/init.sql` | Tidak bisa membedakan verified / estimated / incomplete |
 
-## 3. Spesifikasi Model Matematika & Filter Kelayakan
+### 0.2 Execution engine (P0-2)
 
-### 3.1 Normalisasi *Funding Rate* ke Basis 24 Jam
-Seluruh *funding rate* mentah $r_i$ (desimal per interval) dikonversi ke arus kas harian 24 jam berdasarkan interval *settlement* aktual $I_i$ (dalam jam, misal `1`, `4`, atau `8`):
+| # | Temuan | Lokasi |
+| :--- | :--- | :--- |
+| E1 | Hanya menangani `filled_a > filled_b`; **leg B overfill** (retry market / late fill setelah cancel gagal) tidak ditangani | `execution.py` (`_execute_live_legs`) |
+| E2 | Leg A: limit lalu langsung cancel tanpa jendela fill / flag IOC eksplisit → zero-fill rate tinggi | `execution.py` (`_place_leg_a`) |
+| E3 | Retry leg B: attempt ≥ 1 langsung **market** tanpa cek sisa edge vs slippage + fee | `execution.py` (`_fill_leg_b_with_retries`) |
+| E4 | Biaya emergency unwind tidak dihitung/persist sebagai realized loss | `execution.py` (`_handle_unhedged_leg_a`, `_emergency_unwind`) |
+| E5 | Tidak ada metrik eksekusi (slippage vs VWAP sinyal, matched ratio, unwind cost) | — |
 
-$$\text{Gross Funding 24h} = \left(-r_{\text{long}} \times \frac{24}{I_{\text{long}}}\right) + \left(+r_{\text{short}} \times \frac{24}{I_{\text{short}}}\right)$$
+### 0.3 Risk (P0-3)
 
-*(Untuk kaki Spot pada rute `spot_perp_same_cex`, arus kas funding bernilai $0$).*
+| # | Temuan | Lokasi |
+| :--- | :--- | :--- |
+| R1 | Logika risiko tersebar: consumer (max posisi, kill switch, asset lock), watchdog (margin, unwind unverified), exit monitor (leg drawdown) — **belum ada Central Risk Manager** | `consumer.py`, `watchdog.py`, `exit_monitor.py` |
+| R2 | Belum ada daily loss limit, risk-per-idea (% equity), cap eksposur per exchange/total, maupun model equity bot | — |
+| R3 | `max_open_positions` diambil dari profil pertama yang memiliki nilai (ambigu global vs per profil) | `consumer.py` (`refresh_profiles_from_db`) |
+| R4 | Kill switch tidak dipicu oleh data stale, lonjakan slippage, atau unmatched exposure | `watchdog.py` |
 
-### 3.2 Kalkulasi *VWAP Slippage* & Biaya *Round-Trip*
-* **VWAP Orderbook:** Harga rata-rata tertimbang volume dihitung dari kedalaman *orderbook* aktual (`asks` untuk *buy*, `bids` untuk *sell*) sesuai ukuran `notional_usdt` target, bukan sekadar *top-of-book*.
-* **Total Friksi *Round-Trip* ($C_{\text{rt}}$):**
+### 0.4 Scanner & strategi (P1/P2)
 
-$$C_{\text{rt}} = C_{\text{fee,rt}} + C_{\text{slip,rt}}$$
-
-Di mana $C_{\text{fee,rt}}$ mencakup biaya buka dan tutup pada kedua kaki, serta $C_{\text{slip,rt}} \approx 2 \times (\text{slip}_{\text{legA}} + \text{slip}_{\text{legB}})$.
-
-### 3.3 *Net Daily Yield* & *Breakeven Days*
-Biaya *round-trip* diamortisasi sepanjang durasi tahan rencana $D_{\text{hold}}$ (`target_hold_days`):
-
-$$\text{Net Daily Yield} = \text{Gross Funding 24h} - \frac{C_{\text{rt}}}{D_{\text{hold}}}$$
-
-$$\text{Breakeven Days} = \frac{C_{\text{rt}}}{\max(\text{Gross Funding 24h},\; \epsilon)}$$
-
-Sinyal dinyatakan layak terbit apabila memenuhi seluruh kriteria profil aktif:
-1. $\text{Gross Funding 24h} > 0$
-2. $\text{Breakeven Days} \le D_{\text{max\_breakeven}}$
-3. $\text{Net Daily Yield} \ge \text{Min\_Net\_Daily\_Yield}$
-4. Likuiditas volume 24 jam, kedalaman *orderbook*, *basis spread* awal, dan *collateral ratio* (untuk `spot_perp_same_cex`) memenuhi ambang batas konfigurasi.
+| # | Temuan | Lokasi |
+| :--- | :--- | :--- |
+| S1 | `ComputeMetrics` hanya memakai funding saat ini × 24 jam; tidak ada stabilitas/histori funding | `scanner-go/internal/engine/matrix_evaluator.go` |
+| S2 | Basis hanya dipakai sebagai filter (`max_initial_basis_spread`), bukan sumber edge | `scanner-go/internal/engine/route_builder.go` |
+| S3 | Belum ada engine price-spread arbitrage | — |
+| S4 | `dry_run` hanya merekam order simulasi pada harga VWAP — **belum ada paper trading** dengan fill model & PnL | `execution.py` (`_record_dry_run`) |
+| S5 | Konfigurasi aktual: OKX & MEXC aktif, Bybit `enabled: false`, `enable_spot_perp_cross_cex: false`, freshness 2.500 ms / 120 s | `configs/exchanges.yaml`, `configs/scanner.base.yaml` |
 
 ---
 
-## 4. Spesifikasi Automatic Market Discovery, Symbol Normalization, & Cross-CEX Matching
+## 1. Tahap prioritas: profit benar-benar terukur (P0)
 
-### 4.1 Automatic Market Discovery Specification
-Scanner **wajib** menemukan daftar market aktif secara otomatis langsung dari API publik resmi masing-masing CEX tanpa bergantung pada daftar pair manual (`symbol_allowlist`).
+Wajib selesai sebelum agresivitas dinaikkan.
 
-1. **Cakupan Market Discovery:**
-   * Seluruh pasangan **Spot USDT** yang memenuhi kriteria aktif/trading.
-   * Seluruh pasangan **USDT Linear Perpetual** yang memenuhi kriteria aktif/trading dan *settled in USDT*.
-2. **Atribut `MarketDescriptor` Wajib:**
-   * `Exchange`: Nama CEX (`okx`, `bybit`, `mexc`, dll.).
-   * `RawSymbol`: Simbol asli bursa (`BTC-USDT`, `BTC-USDT-SWAP`, `BTCUSDT`, `BTC_USDT`).
-   * `CanonSymbol`: Simbol kanonik hasil normalisasi (`BTC/USDT` atau `BTC/USDT:USDT`).
-   * `BaseAsset`: Aset dasar uppercase (`BTC`, `ETH`, `SOL`).
-   * `QuoteAsset`: Aset kuotasi uppercase (`USDT`).
-   * `MarketType`: Tipe instrumen (`spot` atau `linear_perp`).
-   * `Active`: Status ketersediaan trading (`true` hanya jika market berstatus live/trading aktif).
-   * `ContractMultiplier`: Nilai pengali kontrak (`ctVal` / `contractSize`, default `1.0` untuk Spot).
-   * `DiscoveredAtMs`: Timestamp discovery terakhir (epoch milliseconds).
-3. **Endpoint Resmi Discovery per CEX:**
-   * **OKX:**
-     * Spot: `GET /api/v5/public/instruments?instType=SPOT` (filter `state == "live"`, `quoteCcy == "USDT"`).
-     * Linear Perpetual: `GET /api/v5/public/instruments?instType=SWAP` (filter `state == "live"`, `ctType == "linear"`, `settleCcy == "USDT"`). Menyimpan `ctVal` ke cache multiplier adapter.
-   * **Bybit:**
-     * Spot: `GET /v5/market/instruments-info?category=spot` (filter `status == "Trading"`, `quoteCoin == "USDT"`).
-     * Linear Perpetual: `GET /v5/market/instruments-info?category=linear` (filter `status == "Trading"`, `quoteCoin == "USDT"`, `settleCoin == "USDT"`, `contractType == "LinearPerpetual"`).
-   * **MEXC:**
-     * Spot: `GET /api/v3/exchangeInfo` (filter `quoteAsset == "USDT"`, `status == "1"` atau `"ENABLED"`, `isSpotTradingAllowed == true`).
-     * Linear Perpetual: `GET /api/v1/contract/detail` (filter `state == 0`, `quoteCoin == "USDT"`, `settleCoin == "USDT"`). Menyimpan `contractSize` ke cache multiplier adapter.
-4. **Continuous Discovery & Fault Isolation:**
-   * Discovery berjalan otomatis saat startup scanner dan diperbarui secara berkala setiap `refresh_interval_sec` (default `300` detik).
-   * Pair listing baru yang cocok antar-CEX otomatis masuk ke active polling universe tanpa restart manual.
-   * Pair yang delisting atau tidak lagi berstatus aktif otomatis dihentikan polling-nya, dihapus dari active registry, dan dibersihkan dari `StateStore`.
-   * Kegagalan discovery pada satu exchange (timeout, HTTP 429, 5xx, maintenance) dicatat pada log dan metrik kesehatan tanpa menghentikan proses scanner atau discovery exchange lain; registry mempertahankan snapshot terakhir yang valid atau melanjutkan dengan bursa sehat lainnya.
+| Area | Pekerjaan roadmap | Hasil yang diharapkan | Menutup |
+| :--- | :--- | :--- | :--- |
+| Fee accounting | Pisahkan fee aktual dan fee estimasi (per leg, entry & exit) | Profit bersih tidak tercampur estimasi | F1, F2 |
+| Funding accounting | Validasi timestamp dan periode funding; tolak item tanpa timestamp; bedakan "kosong" vs "0" | Tidak ada funding settlement palsu | F4, F5, F7 |
+| Funding cache | Cache terbatas (LRU/TTL), invalidasi setelah boundary settlement, jangan cache hasil kosong | Data funding lebih konsisten | F6 |
+| PnL aggregation | Tandai PnL yang belum lengkap; statistik hanya dari `verified` | Statistik profit terverifikasi | F8, F9 |
+| Fee conversion | Konversi fee aset non-USDT via harga referensi bertimestamp | Biaya transaksi lebih akurat | F2, F3 |
+
+### Model status PnL
+
+| Status | Definisi | Masuk statistik profit bersih? |
+| :--- | :--- | :--- |
+| `verified` | Kedua leg ter-price dari fill aktual; semua fee aktual dari exchange (terkonversi USDT); funding dari settlement history bertimestamp dalam rentang posisi | **Ya** |
+| `estimated` | Ada komponen fee/funding hasil estimasi | Tidak — ditampilkan terpisah |
+| `incomplete` | Ada leg tak ter-price / data hilang / unwind belum terverifikasi | Tidak |
+
+Kolom yang direncanakan pada `closed_trades`: `fee_source_a`, `fee_source_b` (`actual` / `estimated` / `missing`), `funding_source` (`settlement` / `estimated` / `missing`), `pnl_verification` (`verified` / `estimated` / `incomplete`), `unwind_cost_usdt`.
+
+**Kriteria kelulusan:** setiap posisi memiliki status PnL yang jelas (`verified`, `estimated`, atau `incomplete`). Posisi dengan data belum lengkap tidak boleh dihitung sebagai profit bersih terverifikasi.
 
 ---
 
-### 4.2 Automatic Symbol Normalization Specification
-Seluruh CEX dinormalisasi ke dalam satu **Canonical Symbol System** berbasis tuple terstruktur `(BaseAsset, QuoteAsset, MarketType)`:
+## 2. Perbaiki execution engine (P0)
 
-| Format Kanonik | Market Type (`domain.MarketType`) | Contoh Kanonik | Contoh Raw OKX | Contoh Raw Bybit | Contoh Raw MEXC |
+Setelah akuntansi PnL. Fokus: mengurangi biaya eksekusi dan risiko posisi hanya terisi pada satu sisi.
+
+1. Tangani ketidakseimbangan fill **dua arah** — leg A lebih besar maupun leg B lebih besar (E1).
+2. Gunakan **adaptive limit / IOC** untuk mengejar fill tanpa langsung membayar spread market (E2).
+3. **Market fallback** hanya jika estimasi edge tersisa masih menutup slippage dan fee (E3).
+4. Jika pasangan order tidak dapat diseimbangkan secara ekonomis, jalankan **unwind** dengan aturan yang jelas (reduce-only, verifikasi flat, batas biaya).
+5. Catat **matched quantity, unmatched quantity, average fill price, dan biaya unwind** (E4, E5).
+
+**KPI:** matched-fill ratio, execution slippage (vs VWAP sinyal), failed-entry rate, unwind loss, net PnL setelah semua biaya.
+
+---
+
+## 3. Tiga mesin strategi (P1)
+
+| Engine | Deskripsi | Tujuan |
+| :--- | :--- | :--- |
+| **A. Funding Carry** | Menangkap funding berulang dan relatif stabil. Prioritaskan funding bersih setelah fee, interval pembayaran, dan perkiraan holding cost (S1). | Pendapatan berulang, posisi lebih terukur |
+| **B. Aggressive Arbitrage** | Memperluas pencarian peluang antar-exchange, respons lebih cepat terhadap perubahan spread, adaptive execution (S3). | Menangkap peluang jangka pendek sebelum spread hilang |
+| **C. Basis Convergence** | Selisih harga spot vs perpetual yang berpotensi menyempit. Entry mempertimbangkan basis, biaya, likuiditas, dan risiko konvergensi (S2). | Sumber profit tambahan di luar funding carry |
+
+> **Wajib:** ketiga engine memakai **satu Central Risk Manager**. Tidak boleh ada engine yang membuka posisi seolah modal dan eksposur tidak saling berkaitan.
+
+---
+
+## 4. Parameter awal mode High
+
+Rentang eksperimen untuk backtest dan paper trading — **bukan** parameter optimal yang sudah terbukti.
+
+| Parameter | Baseline audit | Eksperimen High |
+| :--- | :--- | :--- |
+| Modal per posisi | $20 | $20–$100 |
+| Core breakeven | 2,5 hari | 1,5–2,5 hari |
+| Core net daily yield | 0,10% | 0,10–0,15% |
+| Fast breakeven | 0,8 hari | Maks. 0,8 hari |
+| Fast net daily yield | 0,15% | 0,15–0,20% |
+| Volume 24 jam | $5 juta | $3–5 juta |
+| Orderbook freshness | 2.500 ms | 1.000–1.500 ms |
+| Funding freshness | 120 detik | 30–60 detik |
+
+Jangan menurunkan filter volume atau yield secara otomatis. Parameter High dijalankan sebagai **profil eksperimen terpisah**, dan setiap perubahan harus diuji terhadap fill rate, slippage, biaya, dan profit bersih.
+
+---
+
+## 5. Risk manager & alokasi modal (P0)
+
+Usulan kebijakan awal untuk diuji:
+
+- Modal posisi $20–$100, disesuaikan dengan minimum order exchange dan estimasi biaya.
+- Risiko maksimum per ide: **0,5–1%** dari total modal bot.
+- Maksimum posisi aktif awal: **1–2** sampai hasil paper trading tervalidasi.
+- Batas kerugian harian awal: **2%** modal bot → hentikan entry baru dan evaluasi posisi terbuka.
+- Larang penambahan posisi ketika data funding, orderbook, atau status fill belum valid.
+- Kill switch untuk: gangguan exchange, data stale, unmatched exposure, lonjakan slippage (R4).
+- Satu sumber kebenaran untuk `max_open_positions` global vs per profil (R3).
+
+Angka risiko di atas adalah rancangan awal, bukan jaminan bahwa risiko aktual selalu berada di bawah batasnya.
+
+---
+
+## 6. Perluasan exchange & route (P1)
+
+Kondisi saat ini: OKX & MEXC aktif, Bybit nonaktif, `enable_spot_perp_cross_cex: false`.
+
+1. Optimalkan route **OKX–MEXC** terlebih dahulu.
+2. Validasi minimum notional, precision, fee, rate limit, margin, dan unwind.
+3. Uji **Bybit sebagai canary** setelah seluruh pemeriksaan lolos.
+4. Baru uji **Spot-Perp Cross-CEX** dengan alokasi modal dan collateral terpisah.
+5. Perluas route hanya jika tambahan peluang tidak mengorbankan kualitas eksekusi.
+
+---
+
+## 7. Gerbang pengujian sebelum live
+
+| Gate | Nama | Kriteria lulus |
+| :--- | :--- | :--- |
+| 1 | PnL audit | Funding, fee, dan net PnL dapat direkonsiliasi dengan exchange. Data `incomplete` / `estimated` tidak dianggap profit terverifikasi. |
+| 2 | Execution simulation | Lulus uji partial fill dua arah, order timeout, retry, market fallback ber-edge-guard, dan unwind. |
+| 3 | Paper trading | Ketiga engine berjalan tanpa modal riil (membutuhkan paper engine dengan fill model — S4). Diukur: net PnL, fill ratio, slippage, drawdown. |
+| 4 | Small live canary | Mulai dari modal minimum yang didukung exchange, bukan langsung $100. |
+| 5 | Scale up | Ukuran posisi naik bertahap hanya jika hasil live konsisten dengan paper trading dan PnL terverifikasi. |
+
+---
+
+## 8. Urutan deliverable pengembangan
+
+| Urutan | PR | Deliverable | Prioritas | Area kode utama | Menutup |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `BASE/USDT` | `spot` | `BTC/USDT` | `BTC-USDT` | `BTCUSDT` | `BTCUSDT` |
-| `BASE/USDT:USDT` | `linear_perp` | `BTC/USDT:USDT` | `BTC-USDT-SWAP` | `BTCUSDT` | `BTC_USDT` |
-
-**Aturan Ketat Normalisasi:**
-1. **Berbasis Struktur (`BaseAsset`, `QuoteAsset`, `MarketType`):** Normalisasi memvalidasi aset dasar, aset kuotasi (`USDT`), dan jenis pasar (`spot` vs `linear_perp`), bukan sekadar kemiripan substring teks.
-2. **Isolasi Ketat Spot vs Perpetual:** Instrumen `spot` (`BASE/USDT`) dan `linear_perp` (`BASE/USDT:USDT`) **tidak pernah** disamakan meskipun memiliki `BaseAsset` dan `QuoteAsset` yang sama. Simbol mentah Spot (`BTC-USDT` di OKX atau `BTCUSDT` di MEXC) ditolak jika dinormalisasi sebagai `linear_perp`, dan sebaliknya simbol mentah Perpetual (`BTC-USDT-SWAP` di OKX atau `BTC_USDT` di MEXC) ditolak jika dinormalisasi sebagai `spot`.
-
----
-
-### 4.3 Automatic Cross-CEX Matching Specification
-Matching engine di `MarketRegistry` secara otomatis menghitung irisan (*intersection*) market aktif yang tersedia pada dua atau lebih CEX (atau pasangan Spot+Perp pada CEX yang sama untuk Unified Margin).
-
-#### Contoh Matriks Ketersediaan & Hasil Matching
-Misalkan hasil discovery `linear_perp` (`BASE/USDT:USDT`) pada tiga CEX adalah:
-
-| Asset | OKX (`linear_perp`) | Bybit (`linear_perp`) | MEXC (`linear_perp`) | Status Cross-CEX Matching (`perp_perp_cross_cex`) |
-| :--- | :--- | :--- | :--- | :--- |
-| **BTC** | Available | Available | Available | **Matched (3 CEX):** Rute 2 arah antara OKX↔Bybit, OKX↔MEXC, Bybit↔MEXC (6 arah rute). |
-| **ETH** | Available | Available | Available | **Matched (3 CEX):** Rute 2 arah antara OKX↔Bybit, OKX↔MEXC, Bybit↔MEXC (6 arah rute). |
-| **SOL** | Available | Available | Available | **Matched (3 CEX):** Rute 2 arah antara OKX↔Bybit, OKX↔MEXC, Bybit↔MEXC (6 arah rute). |
-| **ABC** | Available | Unavailable | Available | **Matched (2 CEX: OKX & MEXC):** Hanya diproses antara OKX→MEXC dan MEXC→OKX. **Tidak pernah** dipaksakan membentuk rute yang melibatkan Bybit. |
-| **XYZ** | Unavailable | Available | Available | **Matched (2 CEX: Bybit & MEXC):** Hanya diproses antara Bybit→MEXC dan MEXC→Bybit. **Tidak pernah** dipaksakan membentuk rute yang melibatkan OKX. |
-| **ONLY1** | Available | Unavailable | Unavailable | **Unmatched (1 CEX):** Tidak menghasilkan rute cross-CEX dan tidak dipolling untuk strategi cross-CEX. |
-
-#### Aturan Matching per Strategi Engine V3.1
-Matching dilakukan terpisah sesuai kebijakan `route_policies` yang aktif:
-1. **`perp_perp_cross_cex` (Perpetual vs Perpetual Lintas CEX):**
-   * Syarat: `BASE/USDT:USDT` aktif pada $\ge 2$ CEX sehat yang memiliki `Capabilities.HasPerp == true`.
-   * Menghasilkan kandidat rute dua arah (`CEX_A -> CEX_B` dan `CEX_B -> CEX_A`) hanya di antara CEX yang benar-benar menyediakan market tersebut.
-2. **`spot_perp_same_cex` (Spot vs Perpetual Satu CEX Unified Margin):**
-   * Syarat: `BASE/USDT` (Spot) **dan** `BASE/USDT:USDT` (Linear Perp) keduanya aktif pada CEX yang sama dengan `HasSpot && HasPerp && UnifiedMargin`.
-3. **`spot_perp_cross_cex` (Spot CEX A vs Perpetual CEX B — Opsional):**
-   * Syarat: `enable_spot_perp_cross_cex: true`, `BASE/USDT` aktif di CEX A (`HasSpot`), dan `BASE/USDT:USDT` aktif di CEX B (`HasPerp`, `A != B`).
+| 1 | PR-1 | PnL, funding, dan fee accounting hardening | P0 | `pnl.py`, `execution_unwind.py`, `execution.py`, `db.py`, `init.sql`, `telegram_formatters.py` | F1–F9 |
+| 2 | PR-2 | Dual-leg execution dan unwind protection | P0 | `execution.py`, `execution_unwind.py`, tabel metrik eksekusi | E1–E5 |
+| 3 | PR-3 | Central Risk Manager | P0 | `risk_manager.py` (baru), `consumer.py`, `watchdog.py`, `runtime_settings` | R1–R4 |
+| 3a | PR-3a | Paper trading engine (prasyarat Gate 3) | P0 | executor (mode paper) | S4 |
+| 4 | PR-4 | Dynamic signal dan threshold | P1 | `scanner.base.yaml`, `route_builder.go` | — |
+| 5 | PR-5 | Funding Carry Engine enhancement | P1 | `matrix_evaluator.go`, adapter funding | S1 |
+| 6 | PR-6 | Aggressive Arbitrage Engine | P1 | engine Go baru + profil | S3 |
+| 7 | PR-7 | Bybit canary dan route expansion | P1 | `exchanges.yaml`, adapter Bybit | S5 |
+| 8 | PR-8 | Basis Convergence Engine | P2 | `route_builder.go`, `exit_policy.py` | S2 |
+| 9 | PR-9 | Dynamic capital allocation | P2 | `risk_manager.py` | — |
+| 10 | PR-10 | Performance dashboard dan auto-tuning (hanya dari PnL `verified`) | P2 | Telegram / dashboard | — |
 
 ---
 
-### 4.4 Arsitektur Sistem & Alur Data (*End-to-End Data Flow*)
+## 9. Arsitektur target
 
-```text
-[Exchange Public REST APIs (OKX / Bybit / MEXC)]
-       │
-       ▼ (1. Startup & Periodic Refresh tiap refresh_interval_sec)
-[Market Discovery (Adapter.FetchMarkets)]
-       │
-       ▼ (2. Filter active/trading, quote_assets=[USDT], markets=[spot, linear_perp], blocklist, optional allowlist)
-[Market Validation & Symbol Normalization]
-       │  (RawSymbol -> MarketDescriptor{BaseAsset, QuoteAsset, MarketType, CanonSymbol})
-       ▼ (3. Upsert ke Dynamic Market Registry & Evict Delisted Markets)
-[Cross-CEX Matching Engine (MarketRegistry)]
-       │  (Hitung irisan Perp-Perp >=2 CEX, Spot-Perp Same-CEX, & Spot-Perp Cross-CEX)
-       ▼ (4. Hasilkan Active Polling Universe per CEX — hanya market yang memiliki pasangan valid)
-[Dynamic Polling Scheduler (Bounded Worker Pool + Token-Bucket Rate Limiter)]
-       │  (Deduplicated per Exchange+CanonSymbol; Orderbook 750ms, Funding 30s / Fast 5s, Collateral 1800s)
-       ▼ (5. Simpan snapshot segar & bersihkan snapshot market yang delisted)
-[In-Memory StateStore (OrderBooks, Fundings, Collaterals)]
-       │
-       ▼ (6. Evaluasi per Tick: Staleness Gate -> Auto-Route Matrix -> Shared VWAP -> Multi-Profile Filter)
-[MatrixEvaluator (funding_carry_core & basis_convergence_fast)]
-       │
-       ▼ (7. Cooldown Deduplication + MinYieldDelta Spike Override)
-[SignalPublisher -> Redis (core:signals, core:dedup:*, meta:exchange:*, meta:rejection_stats)]
-```
-
-#### Contoh Transformasi Data End-to-End
-1. **Discovery Payload (OKX SWAP):** `{"instId":"BTC-USDT-SWAP","ctType":"linear","state":"live","settleCcy":"USDT","ctVal":"0.01"}`
-2. **Normalized `MarketDescriptor`:**
-   ```json
-   {
-     "exchange": "okx",
-     "raw_symbol": "BTC-USDT-SWAP",
-     "canon_symbol": "BTC/USDT:USDT",
-     "base_asset": "BTC",
-     "quote_asset": "USDT",
-     "market_type": "linear_perp",
-     "active": true,
-     "contract_multiplier": 0.01
-   }
-   ```
-3. **Cross-CEX Match Result for `BTC`:**
-   * `perp_perp_cross_cex`: `BTC/USDT:USDT` matched on `["bybit", "mexc", "okx"]`.
-   * `spot_perp_same_cex`: `BTC/USDT` + `BTC/USDT:USDT` matched on `["bybit", "okx"]`.
-4. **Polling Target Set:**
-   * `okx`: `["BTC/USDT", "BTC/USDT:USDT"]`
-   * `bybit`: `["BTC/USDT", "BTC/USDT:USDT"]`
-   * `mexc`: `["BTC/USDT:USDT"]` (Spot `BTC/USDT` pada MEXC tidak dipolling kecuali `enable_spot_perp_cross_cex: true` karena MEXC `unified_margin: false`).
-
----
-
-### 4.5 Referensi Konfigurasi Scanner (`configs/exchanges.yaml`)
-
-Operator tidak lagi diwajibkan menulis `symbol_allowlist`. Konfigurasi menggunakan blok `market_discovery`:
-
-```yaml
-exchanges:
-  okx:
-    enabled: true
-    base_url: "https://www.okx.com"
-    ws_url: "wss://ws.okx.com:8443/ws/v5/public"
-    spot_taker_fee: 0.0008
-    perp_taker_fee: 0.0005
-    rate_limit_rps: 15
-    max_retries: 3
-    circuit_breaker_threshold: 5
-    unified_margin: true
-    market_discovery:
-      enabled: true
-      markets:
-        - spot
-        - linear_perpetual
-      quote_assets:
-        - USDT
-      refresh_interval_sec: 300
-      blocklist: []
-    polling:
-      book_interval_ms: 750
-      funding_interval_sec: 30
-      funding_fast_interval_sec: 5
-      collateral_interval_sec: 1800
-      max_concurrent_polls: 8
-```
-
-* `market_discovery.enabled`: Mengaktifkan automatic discovery dari API CEX (default `true`).
-* `market_discovery.markets`: Filter tipe market yang diambil (`spot`, `linear_perpetual` / `linear_perp`).
-* `market_discovery.quote_assets`: Filter aset kuotasi/settlement (`USDT`).
-* `market_discovery.refresh_interval_sec`: Interval pembaruan katalog market berkala (detik).
-* `market_discovery.blocklist`: Daftar base asset atau simbol kanonik yang dikecualikan dari discovery.
-* `market_discovery.allowlist` / `symbol_allowlist`: Opsional; jika dikosongkan (`[]`), seluruh market aktif hasil discovery digunakan. Jika diisi, hanya berfungsi sebagai filter pembatas opsional.
-
----
-
-## 5. Kebutuhan Fungsional (Functional Requirements)
-
-| ID | Kebutuhan | Kriteria Penerimaan (*Acceptance Criteria*) |
-| :--- | :--- | :--- |
-| **FR-1** | **Modular CEX Adapter & Automatic Market Discovery** | Setiap adapter mengimplementasikan `FetchMarkets(ctx)` dari endpoint resmi CEX; scanner menemukan pair aktif secara otomatis tanpa memerlukan `symbol_allowlist` manual. |
-| **FR-2** | **Normalisasi Simbol Kanonik & Interval** | Simbol mentah dinormalisasi berdasarkan `(BaseAsset, QuoteAsset, MarketType)` ke `BASE/USDT` (Spot) dan `BASE/USDT:USDT` (Linear Perp) tanpa mencampur Spot dan Perp; `IntervalHours` divalidasi $> 0$. |
-| **FR-3** | **Dynamic Market Registry & Cross-CEX Matching** | `MarketRegistry` menyimpan katalog market aktif per CEX, mencocokkan irisan pair antar-CEX ($\ge 2$ CEX untuk cross-CEX), memfilter pair tunggal, serta menghapus pair delisting secara dinamis. |
-| **FR-4** | **Dynamic Bounded Polling** | Polling hanya memproses market yang lolos Cross-CEX/Same-CEX matching dengan batas konkurensi, rate limiting, deduplikasi task, dan isolasi error per CEX. |
-| **FR-5** | **Auto-Route Matrix & Multi-Profile Evaluation** | Kandidat rute दो arah (`CEX_A -> CEX_B` dan `CEX_B -> CEX_A`) dievaluasi di atas `MatrixEvaluator` V3.1 dengan pembagian cache VWAP untuk `funding_carry_core` dan `basis_convergence_fast`. |
-| **FR-6** | **Kontrak Sinyal & Deduplikasi Redis** | Sinyal membawa `schema_version: "3.1"`, `generated_at_ms`, dan `expires_at_ms`; sinyal identik ditahan selama `DedupCooldown` kecuali ada lonjakan `NetDailyYield` $\ge$ `MinYieldDelta`. |
-| **FR-7** | **Eksekusi 1:1 & Risk Watchdog** | *Executor* memvalidasi `expires_at_ms`, melacak order/fill/cancel per kaki, menangani *partial fill*, dan hanya menyatakan posisi `CLOSED` setelah kedua kaki diverifikasi flat di exchange. |
-
----
-
-## 6. Kebutuhan Non-Fungsional & Keamanan (Non-Functional Requirements)
-
-1. **Ritme Terpisah & Perlindungan *Rate Limit*:**
-   * *Market Discovery*: Startup + *periodic refresh* REST tiap `refresh_interval_sec` (`300 detik`).
-   * *Orderbook / Mark Price*: *Real-time* WebSocket (atau *fallback* REST `500–1.000 ms`) hanya pada *Active Polling Universe* hasil Cross-CEX Matching.
-   * *Funding Rate & Interval*: *Poll* REST tiap `15–60 detik` (dipercepat menjadi `5–10 detik` pada 2 menit terakhir menjelang jam *settlement*).
-   * *Collateral Ratio & Metadata*: *Poll* REST tiap `15–60 menit`.
-   * Setiap CEX dilindungi *token-bucket rate limiter* (maksimal 70%–80% dari batas resmi), *exponential backoff + jitter* saat HTTP `429`, serta *circuit breaker* untuk mengisolasi bursa yang bermasalah.
-2. **Kesegaran Data (*Staleness Gate*):**
-   * *Snapshot* yang melewati batas umur (`MaxBookAge` $\approx 2.500\text{ ms}$, `MaxFundingAge` $\approx 120\text{ s}$, `MaxCollateralAge` $\approx 2\text{ jam}$) otomatis dikecualikan dari evaluasi pada siklus tersebut.
-3. **Observabilitas & Audit:**
-   * *Structured JSON logging*, metrik kesehatan (*tick latency*, usia data per CEX, jumlah `429`, jumlah market aktif hasil matching, rasio sinyal lolos vs. alasan penolakan), dan notifikasi Telegram untuk anomali kritis.
-4. **Keamanan Dana & API Key:**
-   * Seluruh API *key* produksi **wajib menonaktifkan izin *Withdraw*** dan disimpan di luar repositori kode.
-   * Diterapkan batas *notional* per posisi, batas eksposur total, *kill-switch* global di Redis, serta *buffer* margin yang memadai di tiap akun.
-
----
-
-## 7. Struktur Repositori Target (`nafaz_arb` v3.1)
-
-```text
-nafaz_arb_v3_1/
-├── docs/
-│   ├── PRD_v3_1.md                 # Dokumen PRD & Spesifikasi Arsitektur v3.1
-│   └── IMPLEMENTATION_GAP_ANALYSIS_2026-11-24.md
-├── configs/
-│   ├── scanner.base.yaml           # Konfigurasi engine, freshness, & profil evaluasi
-│   └── exchanges.yaml              # Profil CEX, fee, rate-limit budget, & market_discovery
-├── scanner-go/
-│   ├── go.mod
-│   ├── cmd/scanner/main.go         # Entrypoint, continuous discovery, dynamic polling, & tick loop
-│   └── internal/
-│       ├── domain/types.go         # Model kanonik USDT, MarketDescriptor, & skema sinyal v3.1
-│       ├── adapter/
-│       │   ├── contract.go         # Interface ExchangeAdapter (termasuk FetchMarkets) & Registry
-│       │   ├── resilience/         # Rate limiter, backoff+jitter, & circuit breaker
-│       │   └── <cex>/              # Adapter terisolasi (okx, bybit, mexc, dll.)
-│       ├── engine/
-│       │   ├── market_registry.go  # Dynamic Market Registry & Cross-CEX Matching Engine
-│       │   ├── matrix_evaluator.go # StateStore, staleness gate, VWAP, & multi-profile evaluator
-│       │   └── route_builder.go    # Auto-Route Matrix generator
-│       └── sink/
-│           └── redis_pub.go        # Deduplikasi & publisher Redis (core:* & meta:*)
-└── executor-py/
-    ├── consumer.py                 # Validasi expires_at_ms & routing sinyal per profile_id
-    ├── execution.py                # Eksekusi 1:1 delta-neutral, partial-fill handler, & guardrail
-    └── watchdog.py                 # Rekonsiliasi posisi, pemantau margin/ADL, & alert Telegram
+```mermaid
+flowchart TD
+    A["Market Data & Opportunity Scanner<br/>Orderbook • Funding • Basis • Liquidity"]
+    A --> B1["Funding Carry"]
+    A --> B2["Aggressive Arbitrage"]
+    A --> B3["Basis Convergence"]
+    B1 --> C["Central Risk Manager<br/>Position sizing • Exposure • Kill switch • Capital allocation"]
+    B2 --> C
+    B3 --> C
+    C --> D["Execution & Unwind Engine<br/>Adaptive limit • IOC • Fill matching • Reconciliation"]
+    D --> E["Verified Net PnL & Performance Dashboard"]
 ```
 
 ---
 
-## 8. Pengujian & Kriteria Penerimaan (*Testing & Acceptance Criteria*)
+## 10. Rekomendasi keputusan
 
-Seluruh implementasi scanner wajib diverifikasi dengan automated test menggunakan mock exchange API yang mencakup 14 kriteria penerimaan berikut:
-1. **Automatic Discovery per Adapter:** `FetchMarkets` mengambil market aktif dari OKX, Bybit, dan MEXC tanpa daftar pair manual.
-2. **Normalisasi Simbol Lintas Format:** Format `BTCUSDT`, `BTC-USDT`, `BTC-USDT-SWAP`, `BTC_USDT` dinormalisasi secara deterministik ke `BASE/USDT` atau `BASE/USDT:USDT`.
-3. **Pemisahan Ketat Spot vs Perpetual:** Simbol Spot tidak pernah dinormalisasi atau dicocokkan sebagai Perpetual, dan sebaliknya.
-4. **Cross-CEX Pair Matching ($\ge 2$ CEX):** Pair yang tersedia pada $\ge 2$ CEX berhasil masuk ke *matched universe*.
-5. **Isolasi Pair Tunggal (Single-CEX Filtering):** Pair yang hanya tersedia di 1 CEX tidak menghasilkan rute cross-CEX dan tidak membebani polling cross-CEX.
-6. **Evaluasi Dua Arah (*Bidirectional Routes*):** Pair yang cocok pada CEX A dan CEX B dievaluasi untuk kedua arah (`CEX_A -> CEX_B` dan `CEX_B -> CEX_A`).
-7. **Penambahan Market Baru Secara Dinamis:** Listing baru pada siklus discovery berikutnya otomatis masuk ke registry dan dipolling tanpa restart.
-8. **Penghapusan Market Delisted (*Delisting Eviction*):** Market yang delisted/nonaktif dihapus dari registry, dihentikan polling-nya, dan dibersihkan dari `StateStore`.
-9. **Dukungan Blocklist & Optional Allowlist:** Aset pada `blocklist` dikecualikan; `allowlist` kosong berarti semua market aktif, atau menjadi filter opsional jika diisi.
-10. **Isolasi Kegagalan API (*Fault Isolation*):** Kegagalan HTTP/timeout pada satu CEX saat discovery atau polling tidak menghentikan scanner.
-11. **Kepatuhan Rate Limiting & Resilience:** HTTP 429 ditangani oleh rate limiter, retry backoff, dan circuit breaker.
-12. **Bebas Duplikasi Task Polling:** Dynamic polling menduplikasi target per `(Exchange, CanonSymbol)` tanpa goroutine ganda untuk market yang sama.
-13. **Konsistensi `MatrixEvaluator` V3.1:** Rumus VWAP, gross funding 24h, round-trip cost, breakeven days, net daily yield, staleness gate, dan collateral gate tetap konsisten.
-14. **Kompatibilitas Dry-Run Mode:** End-to-end pipeline dalam mode `--dry-run` tetap berjalan penuh tanpa ketergantungan Redis eksternal.
-
----
-
-## 9. Status Implementasi & Peta Jalan (*Implementation Status Matrix*)
-
-Untuk menjaga akurasi dokumentasi terhadap source code dan pengujian:
-
-| Komponen / Fitur | Status Saat Ini | Bukti Verifikasi / Catatan |
-| :--- | :--- | :--- |
-| **Model Matematika V3.1 (`ComputeVWAP`, `NormalizeGrossFunding24h`, `ComputeMetrics`)** | **Implemented** | `scanner-go/internal/engine/matrix_evaluator.go` & `matrix_evaluator_test.go` |
-| **Staleness Gate, Collateral Gate, & Multi-Profile VWAP Cache Sharing** | **Implemented** | `scanner-go/internal/engine/route_builder.go` & `matrix_evaluator_test.go` |
-| **Resilience Layer (Token-Bucket Rate Limiter, Backoff+Jitter, Circuit Breaker)** | **Implemented** | `scanner-go/internal/adapter/resilience/resilience.go` & `resilience_test.go` |
-| **Signal Deduplication & Redis Publisher (`core:signals`, `meta:*`)** | **Implemented** | `scanner-go/internal/sink/redis_pub.go` & `redis_pub_test.go` |
-| **Python Executor 1:1 Fail-Closed Balance, Verified Unwind & Risk Watchdog** | **Implemented** | `executor-py/execution.py`, `watchdog.py`, `test_executor_safety.py` |
-| **Automatic Market Discovery (`FetchMarkets` pada OKX, Bybit, MEXC)** | **Implemented** | `scanner-go/internal/adapter/*/discovery.go` & `okx_test.go`, `bybit_test.go`, `mexc_test.go` |
-| **Dynamic Market Registry & Automatic Cross-CEX Matching Engine** | **Implemented** | `scanner-go/internal/engine/market_registry.go` & `market_registry_test.go` |
-| **Dynamic Bounded Polling, Continuous Refresh & Delisting Cleanup** | **Implemented** | `scanner-go/cmd/scanner/main.go`, `matrix_evaluator.go`, & `main_test.go` |
-| **WebSocket Streaming Orderbook Ingestion & Redis Streams Durable Bus** | **Planned (Future Roadmap)** | Saat ini menggunakan REST polling terproteksi rate-limiter dan Redis Pub/Sub + KV dedup. |
-
-### Release Safety Gates
-Production release tetap mensyaratkan:
-- live balance dan order-state checks fail closed;
-- partial fills, cancel races, dan emergency unwinds direkonsiliasi terhadap state exchange;
-- posisi tidak boleh ditandai `CLOSED` sebelum kedua kaki terverifikasi flat;
-- seluruh unit test & integration test Go dan Python lulus (`go test ./...` & `pytest`).
+Jangan mulai dari menambah jumlah exchange atau menurunkan filter scanner. Mulai dari **PR-1 (PnL hardening)**, **PR-2 (dual-leg execution)**, dan **PR-3 (Central Risk Manager)**. Setelah ketiganya lolos Gate 1–2, bangun paper engine (Gate 3), lalu naikkan agresivitas scanner dan aktifkan tiga engine secara bertahap.
