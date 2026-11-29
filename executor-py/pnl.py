@@ -476,16 +476,59 @@ def _clear_funding_cache() -> None:
     _FUNDING_HISTORY_CACHE.clear()
 
 
-VALID_SETTLEMENT_TYPES_BY_EXCHANGE: Dict[str, set[str]] = {
-    "okx": {"8", "funding", "settlement", "fee", "rebate", "sub_1", "sub_2", "system_settlement"},
-    "mexc": {"funding", "settlement", "fee", "rebate", "interest"},
-    "bybit": {"settlement", "funding", "fee", "rebate"},
-}
-DEFAULT_VALID_SETTLEMENT_TYPES = {"funding", "settlement", "fee", "rebate", "interest"}
-
 DISALLOWED_LEDGER_TYPES = {
     "trade", "transfer", "deposit", "withdraw", "withdrawal", "liquidation", "delivery", "convert"
 }
+
+
+def resolve_canonical_settlement_type(
+    ex_name: str, item: Dict[str, Any], info: Dict[str, Any]
+) -> Optional[str]:
+    """
+    Exhaustively resolves the canonical settlement type ('funding' or 'settlement')
+    for a record returned by fetch_funding_history per exchange without loose substring matching.
+    Returns 'funding' or 'settlement' if verified, otherwise None.
+    """
+    ex = ex_name.lower().strip()
+    raw_item_type = item.get("type")
+    norm_item_type = str(raw_item_type).strip().lower() if raw_item_type is not None else None
+
+    # Explicit blacklist: reject non-settlement categories immediately
+    if norm_item_type and norm_item_type in DISALLOWED_LEDGER_TYPES:
+        return None
+
+    # If raw_item_type is explicitly provided, it MUST be an exact valid settlement type
+    if norm_item_type is not None:
+        if ex == "okx" and norm_item_type in ("8", "funding", "settlement"):
+            return "funding"
+        elif norm_item_type in ("funding", "settlement"):
+            return "funding"
+        else:
+            # Explicit unrecognized type (e.g. "not_funding_adjustment", "fee", "trade")
+            return None
+
+    # When raw_item_type is NOT explicitly provided in item:
+    # Verify from exchange payload info or contract endpoint
+    if ex == "okx":
+        okx_type = str(info.get("type", "")).strip()
+        if okx_type == "8" or not info:
+            return "funding"
+        return None
+
+    elif ex == "bybit":
+        bybit_exec_type = str(info.get("execType", "")).strip().lower()
+        if bybit_exec_type in ("funding", "settlement") or not info:
+            return "funding"
+        return None
+
+    elif ex == "mexc":
+        # MEXC fetch_funding_history endpoint exclusively queries contract funding settlements
+        return "funding"
+
+    else:
+        # Default / other: if no type and no info, assume funding from fetch_funding_history
+        return "funding"
+
 
 EXCHANGE_SETTLEMENT_TOLERANCE_MS: Dict[str, int] = {
     "okx": 600_000,     # 10 minutes (OKX settlements occur at :00:00 UTC, ledger bills appear within seconds)
@@ -576,8 +619,6 @@ def get_real_leg_funding(
             boundary_records: Dict[int, List[Dict[str, Any]]] = {b: [] for b in expected_boundaries}
             unmapped_records: List[float] = []
 
-            valid_types = VALID_SETTLEMENT_TYPES_BY_EXCHANGE.get(ex_name.lower(), DEFAULT_VALID_SETTLEMENT_TYPES)
-
             for item in history:
                 if not isinstance(item, dict):
                     continue
@@ -609,13 +650,13 @@ def get_real_leg_funding(
                 except (TypeError, ValueError):
                     continue
 
-                # Extract and normalize ledger type/subtype
-                raw_type = item.get("type") or info.get("type") or info.get("subType")
-                norm_type = str(raw_type).lower().strip() if raw_type is not None else None
-
-                # Exclude explicitly disallowed non-funding ledger categories (e.g. trades, transfers)
-                if norm_type and any(dis in norm_type for dis in DISALLOWED_LEDGER_TYPES):
-                    logger.debug("Skipping non-settlement ledger record %s (%s) on %s", item.get("id"), norm_type, ex_name)
+                # Resolve canonical settlement type strictly per exchange
+                canonical_type = resolve_canonical_settlement_type(ex_name, item, info)
+                if canonical_type is None:
+                    logger.debug(
+                        "Skipping non-settlement or unrecognized record %s on %s",
+                        item.get("id"), ex_name
+                    )
                     continue
 
                 # Extract explicit settlement cycle timestamp if provided
@@ -641,15 +682,20 @@ def get_real_leg_funding(
                         "id": str(rec_id) if rec_id is not None else None,
                         "timestamp": int_ts,
                         "amount": parsed_amt,
-                        "type": norm_type or "funding",
-                        "raw_type": raw_type,
+                        "type": canonical_type,
                     })
                 else:
                     unmapped_records.append(parsed_amt)
 
             if expected_count == 0:
-                # No scheduled settlements: confirmed 0.0 if empty, or total of unmapped records if exchange posted
-                res = sum(unmapped_records) if unmapped_records else 0.0
+                # Position holding window did not cross any scheduled settlement boundary.
+                # Funding is strictly 0.0. Stray unmapped records are never summed.
+                if unmapped_records:
+                    logger.debug(
+                        "Ignoring %d unmapped records for %s on %s when 0 settlements were expected",
+                        len(unmapped_records), symbol, ex_name
+                    )
+                res = 0.0
             else:
                 # Every expected boundary MUST have valid record(s) mapped to it
                 boundary_totals: Dict[int, float] = {}
@@ -659,102 +705,70 @@ def get_real_leg_funding(
                     if len(recs) == 0:
                         is_incomplete = True
                         break
-                    elif len(recs) == 1:
-                        # Validate the single record's type
-                        single_type = recs[0]["type"]
-                        if single_type and not (single_type in valid_types or any(vt in single_type for vt in valid_types)):
-                            logger.warning(
-                                "Unrecognized settlement type '%s' at boundary %s on %s (%s)",
-                                single_type, b_ts, ex_name, symbol
-                            )
-                            is_incomplete = True
-                            break
-                        boundary_totals[b_ts] = recs[0]["amount"]
-                    else:
-                        # Multiple records mapped to the same boundary!
-                        # Step 1: Detect transaction ID duplicates and conflicts
-                        seen_id_records: Dict[str, Dict[str, Any]] = {}
-                        deduped_recs = []
-                        conflict_detected = False
 
-                        for r in recs:
-                            rid = r["id"]
-                            if rid is not None:
-                                if rid in seen_id_records:
-                                    prev_r = seen_id_records[rid]
-                                    # If same ID but different amount or type -> CONFLICT (fail-closed!)
-                                    if abs(prev_r["amount"] - r["amount"]) >= 1e-8 or prev_r["type"] != r["type"]:
-                                        logger.warning(
-                                            "Transaction ID conflict for ID %s at boundary %s on %s (%s): %s vs %s",
-                                            rid, b_ts, ex_name, symbol, prev_r, r
-                                        )
-                                        conflict_detected = True
-                                        break
-                                    # Exact duplicate ID with same amount and type -> safe to skip pagination redelivery
-                                    continue
-                                seen_id_records[rid] = r
-                            deduped_recs.append(r)
+                    # Step 1: Detect transaction ID duplicates, conflicts, and unkeyed ambiguity
+                    seen_id_records: Dict[str, Dict[str, Any]] = {}
+                    seen_unkeyed_fps: set[tuple[int, float, str]] = set()
+                    unkeyed_recs: List[Dict[str, Any]] = []
+                    deduped_recs: List[Dict[str, Any]] = []
+                    conflict_detected = False
 
-                        if conflict_detected:
-                            is_incomplete = True
-                            break
-
-                        if len(deduped_recs) == 1:
-                            boundary_totals[b_ts] = deduped_recs[0]["amount"]
-                            continue
-
-                        # Step 2: Semantic evaluation of multiple distinct records
-                        # Group by ledger type (e.g. 'funding', 'rebate', 'fee')
-                        type_groups: Dict[str, List[Dict[str, Any]]] = {}
-                        for r in deduped_recs:
-                            t = r["type"]
-                            type_groups.setdefault(t, []).append(r)
-
-                        resolved_components: List[float] = []
-                        type_group_conflict = False
-
-                        for t, group in type_groups.items():
-                            if len(group) == 1:
-                                resolved_components.append(group[0]["amount"])
-                            else:
-                                # Multiple records for the exact same ledger type at this boundary:
-                                first_amt = group[0]["amount"]
-                                all_same_amt = all(abs(r["amount"] - first_amt) < 1e-8 for r in group)
-                                if all_same_amt:
-                                    # Duplicate emission of the same component (e.g. duplicate bills from pagination)
-                                    resolved_components.append(first_amt)
-                                else:
-                                    # Conflicting amounts for the same ledger type -> conflict!
+                    for r in recs:
+                        rid = r["id"]
+                        if rid is not None:
+                            if rid in seen_id_records:
+                                prev_r = seen_id_records[rid]
+                                # Same ID with conflicting amount or type -> CONFLICT (fail-closed!)
+                                if abs(prev_r["amount"] - r["amount"]) >= 1e-8 or prev_r["type"] != r["type"]:
                                     logger.warning(
-                                        "Conflicting records for type '%s' at boundary %s on %s (%s): %s",
-                                        t, b_ts, ex_name, symbol, [r["amount"] for r in group]
+                                        "Transaction ID conflict for ID %s at boundary %s on %s (%s): %s vs %s",
+                                        rid, b_ts, ex_name, symbol, prev_r, r
                                     )
-                                    type_group_conflict = True
+                                    conflict_detected = True
                                     break
+                                # Exact duplicate ID with same amount and type -> safe to skip pagination redelivery
+                                continue
+                            seen_id_records[rid] = r
+                            deduped_recs.append(r)
+                        else:
+                            # Unkeyed record (id is None)
+                            fp = (r["timestamp"], round(r["amount"], 8), r["type"])
+                            if fp in seen_unkeyed_fps:
+                                # Duplicate unkeyed broadcast -> safe to skip
+                                continue
+                            seen_unkeyed_fps.add(fp)
+                            unkeyed_recs.append(r)
 
-                        if type_group_conflict:
-                            is_incomplete = True
-                            break
+                    if conflict_detected:
+                        is_incomplete = True
+                        break
 
-                        # Step 3: Validate that all resolved component types are recognized settlement types
-                        all_types_valid = all(
-                            (t in valid_types or any(vt in t for vt in valid_types))
-                            for t in type_groups.keys()
+                    # If multiple unkeyed records have conflicting amounts without transaction ID proof,
+                    # we cannot verify they are distinct transactions -> fail-closed!
+                    if len(unkeyed_recs) > 1:
+                        logger.warning(
+                            "Ambiguous multiple unkeyed funding records for boundary %s on %s (%s): %s",
+                            b_ts, ex_name, symbol, [r["amount"] for r in unkeyed_recs]
                         )
-                        if not all_types_valid:
-                            logger.warning(
-                                "Unrecognized settlement types at boundary %s on %s (%s): %s",
-                                b_ts, ex_name, symbol, list(type_groups.keys())
-                            )
-                            is_incomplete = True
-                            break
+                        is_incomplete = True
+                        break
 
-                        boundary_totals[b_ts] = sum(resolved_components)
+                    deduped_recs.extend(unkeyed_recs)
+
+                    if len(deduped_recs) == 0:
+                        is_incomplete = True
+                        break
+
+                    # Step 2: Sum all verified distinct transactions for this boundary
+                    # (Distinct transaction IDs, e.g. multi-contract tranches or sub-components,
+                    # are preserved and summed to form the true settlement total)
+                    boundary_totals[b_ts] = sum(r["amount"] for r in deduped_recs)
 
                 if is_incomplete:
                     res = None
                 else:
                     res = sum(boundary_totals.values())
+
 
             if res is not None:
                 _set_funding_cache(cache_key, res, curr_ms)

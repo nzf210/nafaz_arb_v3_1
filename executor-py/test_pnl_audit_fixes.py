@@ -9,27 +9,25 @@ from pnl import (
 def test_get_real_leg_funding_filters_pre_and_post_trade_timestamps():
     mock_exchange = MagicMock()
     mock_exchange.has = {"fetchFundingHistory": True}
-    
-    # Opened at 10000 ms, closed at 20000 ms, current at 22000 ms
+
+    # Opened at 28,000,000 ms (07:46:40 UTC), closed at 29,000,000 ms (08:03:20 UTC), boundary at 28,800,000 (08:00 UTC)
     mock_exchange.fetch_funding_history.return_value = [
-        {"id": "1", "timestamp": 5000, "amount": 0.50},    # Before open -> MUST be ignored
-        {"id": "2", "timestamp": 12000, "amount": -0.05},  # During trade -> MUST be included
-        {"id": "3", "timestamp": 18000, "amount": 0.10},   # During trade -> MUST be included
-        {"id": "4", "timestamp": 25000, "amount": 0.20},   # After close -> MUST be ignored
+        {"id": "1", "timestamp": 25_000_000, "amount": 0.50},    # Before open -> MUST be ignored
+        {"id": "2", "timestamp": 28_800_000, "amount": -0.05},  # During trade -> MUST be included
+        {"id": "3", "timestamp": 28_800_010, "amount": 0.10},   # During trade -> MUST be included
+        {"id": "4", "timestamp": 35_000_000, "amount": 0.20},   # After close -> MUST be ignored
     ]
-    
+
     # Test during trade (no closed_at_ms)
     funding_open = get_real_leg_funding(
         mock_exchange,
         ex_name="mexc",
         symbol="BLUR/USDT:USDT",
-        opened_at_ms=10000,
-        curr_ms=22000,
+        opened_at_ms=28_000_000,
+        curr_ms=29_200_000,
         closed_at_ms=None
     )
     # Expected: -0.05 + 0.10 = 0.05 (id 2, 3)
-    # Note: id 4 timestamp 25000 is > curr_ms (22000), but even without closed_at_ms,
-    # timestamps < opened_at_ms (5000) are strictly ignored!
     assert funding_open == pytest.approx(0.05)
 
     # Test with closed_at_ms
@@ -37,9 +35,9 @@ def test_get_real_leg_funding_filters_pre_and_post_trade_timestamps():
         mock_exchange,
         ex_name="mexc",
         symbol="BLUR2/USDT:USDT",  # Different symbol to avoid cache
-        opened_at_ms=10000,
-        curr_ms=30000,
-        closed_at_ms=20000
+        opened_at_ms=28_000_000,
+        curr_ms=30_000_000,
+        closed_at_ms=29_000_000
     )
     # Expected: -0.05 + 0.10 = 0.05 (id 2, 3 only)
     assert funding_closed == pytest.approx(0.05)
@@ -48,18 +46,18 @@ def test_get_real_leg_funding_filters_pre_and_post_trade_timestamps():
 def test_calculate_position_funding():
     ex_a = MagicMock()
     ex_a.fetch_funding_history.return_value = [
-        {"id": "1", "timestamp": 1000, "amount": 1.00},   # Ignored (< 5000)
-        {"id": "2", "timestamp": 6000, "amount": -0.02},  # Included
+        {"id": "1", "timestamp": 25_000_000, "amount": 1.00},   # Ignored (< 28_000_000)
+        {"id": "2", "timestamp": 28_800_000, "amount": -0.02},  # Included (08:00 UTC boundary)
     ]
-    
+
     ex_b = MagicMock()
     ex_b.fetch_funding_history.return_value = [
-        {"id": "10", "timestamp": 2000, "amount": 2.00},  # Ignored (< 5000)
-        {"id": "20", "timestamp": 7000, "amount": 0.05},  # Included
+        {"id": "10", "timestamp": 25_000_000, "amount": 2.00},  # Ignored (< 28_000_000)
+        {"id": "20", "timestamp": 28_800_000, "amount": 0.05},  # Included (08:00 UTC boundary)
     ]
-    
+
     position = {
-        "opened_at_ms": 5000,
+        "opened_at_ms": 28_000_000,
         "qty": 10.0,
         "leg_a": {
             "exchange": "okx",
@@ -72,14 +70,14 @@ def test_calculate_position_funding():
             "side": "sell",
         },
     }
-    
+
     total, available = calculate_position_funding(
         position=position,
         exchanges={"okx": ex_a, "mexc": ex_b},
-        curr_ms=12000,
-        closed_at_ms=10000,
+        curr_ms=29_200_000,
+        closed_at_ms=29_000_000,
     )
-    
+
     assert available is True
     # -0.02 + 0.05 = 0.03
     assert total == pytest.approx(0.03)
@@ -245,16 +243,16 @@ def test_get_real_leg_funding_rejects_none_timestamp():
     mock_exchange.has = {"fetchFundingHistory": True}
     mock_exchange.fetch_funding_history.return_value = [
         {"id": "1", "timestamp": None, "amount": 0.50},    # None timestamp -> MUST be rejected
-        {"id": "2", "timestamp": 12000, "amount": -0.05},  # Valid timestamp -> MUST be included
+        {"id": "2", "timestamp": 28_800_000, "amount": -0.05},  # Valid timestamp -> MUST be included
     ]
 
     funding = get_real_leg_funding(
         mock_exchange,
         ex_name="bybit",
         symbol="ETH/USDT:USDT",
-        opened_at_ms=10000,
-        curr_ms=20000,
-        closed_at_ms=15000,
+        opened_at_ms=28_000_000,
+        curr_ms=29_500_000,
+        closed_at_ms=29_000_000,
     )
     assert funding == pytest.approx(-0.05)
 

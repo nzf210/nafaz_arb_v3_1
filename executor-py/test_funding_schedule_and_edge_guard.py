@@ -174,19 +174,17 @@ def test_get_real_leg_funding_deduplicates_duplicate_boundary_records():
     """
     If multiple records are returned for the same boundary:
     1. Identical ID duplicate (e.g. pagination overlap)
-    2. Different ID and slightly jittered timestamp (e.g. tx_1 at 28_800_000 and tx_2 at 28_800_050)
-       with the same settlement amount (0.10).
-    Deduplication must recognize both as duplicates of the 08:00 settlement,
-    so total is 0.10 + 0.15 = 0.25 (NOT 0.35 or 0.45!).
+    2. Identical unkeyed broadcast (id=None with same timestamp, amount, type).
+    Deduplication must recognize both as duplicates, so total is 0.10 + 0.15 = 0.25 (NOT 0.35 or 0.45!).
     """
     opened_ms = 25_200_000   # 07:00 UTC
     closed_ms = 59_400_000   # 16:30 UTC
     # 2 expected boundaries: 28,800,000 (08:00) and 57,600,000 (16:00)
     mock_client = MagicMock()
     mock_client.fetch_funding_history.return_value = [
-        {"id": "tx_1", "timestamp": 28_800_000, "amount": 0.10},
-        {"id": "tx_2", "timestamp": 28_800_050, "amount": 0.10},  # Different ID & timestamp, duplicate amount!
-        {"id": "tx_16h_1", "timestamp": 57_600_000, "amount": 0.15},
+        {"id": "tx_1", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
+        {"id": "tx_1", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},  # Duplicate pagination of exact same ID
+        {"id": "tx_16h_1", "timestamp": 57_600_000, "amount": 0.15, "type": "funding"},
     ]
     res = get_real_leg_funding(
         mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
@@ -194,10 +192,29 @@ def test_get_real_leg_funding_deduplicates_duplicate_boundary_records():
     assert res == pytest.approx(0.25)
 
 
+def test_get_real_leg_funding_sums_distinct_transactions_with_same_amount_and_type():
+    """
+    Two distinct transactions with different non-null IDs (tx_a and tx_b)
+    having the exact same amount (+0.10) and type ('funding')
+    must BOTH be preserved and summed to +0.20, NOT collapsed down to +0.10.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_a", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
+        {"id": "tx_b", "timestamp": 28_800_050, "amount": 0.10, "type": "funding"},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.20)
+
+
 def test_get_real_leg_funding_complementary_sub_records_summed():
     """
     If an exchange legitimately reports complementary sub-records for the same boundary
-    (e.g. gross funding payment + funding rebate/fee deduction with opposite signs or distinct types),
+    (e.g. gross funding payment + settlement deduction with opposite signs or distinct types),
     they are combined properly into the net settlement.
     """
     opened_ms = 25_200_000   # 07:00 UTC
@@ -206,7 +223,7 @@ def test_get_real_leg_funding_complementary_sub_records_summed():
     mock_client = MagicMock()
     mock_client.fetch_funding_history.return_value = [
         {"id": "tx_gross", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
-        {"id": "tx_fee", "timestamp": 28_800_005, "amount": -0.005, "type": "fee"},
+        {"id": "tx_fee", "timestamp": 28_800_005, "amount": -0.005, "type": "settlement"},
     ]
     res = get_real_leg_funding(
         mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
@@ -217,7 +234,7 @@ def test_get_real_leg_funding_complementary_sub_records_summed():
 def test_get_real_leg_funding_preserves_distinct_components_with_identical_amounts():
     """
     If multiple records on the same boundary have the same amount but represent distinct,
-    recognized settlement components (e.g. funding payment +0.10 and rebate +0.10),
+    recognized settlement components (e.g. funding payment +0.10 and settlement +0.10),
     they must BOTH be preserved and summed to +0.20, NOT erroneously deduplicated down to +0.10.
     """
     opened_ms = 25_200_000   # 07:00 UTC
@@ -225,7 +242,7 @@ def test_get_real_leg_funding_preserves_distinct_components_with_identical_amoun
     mock_client = MagicMock()
     mock_client.fetch_funding_history.return_value = [
         {"id": "tx_a", "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
-        {"id": "tx_b", "timestamp": 28_800_010, "amount": 0.10, "type": "rebate"},
+        {"id": "tx_b", "timestamp": 28_800_010, "amount": 0.10, "type": "settlement"},
     ]
     res = get_real_leg_funding(
         mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
@@ -289,7 +306,7 @@ def test_get_real_leg_funding_handles_numeric_string_timestamp():
 
 def test_get_real_leg_funding_ambiguous_conflicting_records_rejected():
     """
-    If an exchange returns multiple conflicting payments with different amounts and the same sign
+    If an exchange returns multiple unkeyed records (id=None) with different amounts
     for a single settlement boundary (unresolvable anomaly), it must fail-safe to None (estimated/incomplete)
     instead of guessing or creating fictitious PnL.
     """
@@ -298,13 +315,47 @@ def test_get_real_leg_funding_ambiguous_conflicting_records_rejected():
     # 1 expected boundary: 28,800,000 (08:00)
     mock_client = MagicMock()
     mock_client.fetch_funding_history.return_value = [
-        {"id": "tx_a", "timestamp": 28_800_000, "amount": 0.10},
-        {"id": "tx_b", "timestamp": 28_800_050, "amount": 0.25},  # Conflicting distinct payment!
+        {"id": None, "timestamp": 28_800_000, "amount": 0.10, "type": "funding"},
+        {"id": None, "timestamp": 28_800_050, "amount": 0.25, "type": "funding"},  # Conflicting unkeyed payment!
     ]
     res = get_real_leg_funding(
         mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
     )
     # Must fail-safe to None (incomplete/unverified)
+    assert res is None
+
+
+def test_get_real_leg_funding_zero_expected_settlements_strictly_zero():
+    """
+    When expected_count == 0 (holding window does not cross any scheduled boundary),
+    funding must be strictly 0.0 even if stray unmapped records are returned.
+    """
+    opened_ms = 30_000_000   # 08:20 UTC
+    closed_ms = 31_000_000   # 08:36 UTC
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_stray", "timestamp": 30_500_000, "amount": 0.15, "type": "funding"},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
+    assert res == pytest.approx(0.0)
+
+
+def test_get_real_leg_funding_rejects_substring_fake_types():
+    """
+    Records with fake substring types like 'not_funding_adjustment' must be rejected
+    and not treated as valid funding settlement.
+    """
+    opened_ms = 25_200_000   # 07:00 UTC
+    closed_ms = 32_400_000   # 09:00 UTC
+    mock_client = MagicMock()
+    mock_client.fetch_funding_history.return_value = [
+        {"id": "tx_fake", "timestamp": 28_800_000, "amount": 0.10, "type": "not_funding_adjustment"},
+    ]
+    res = get_real_leg_funding(
+        mock_client, "okx", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
+    )
     assert res is None
 
 
@@ -318,8 +369,8 @@ def test_get_real_leg_funding_excludes_unmapped_records():
     # 1 expected boundary: 28,800,000 (08:00)
     mock_client = MagicMock()
     mock_client.fetch_funding_history.return_value = [
-        {"id": "tx_stray", "timestamp": 14_400_000, "amount": 0.50},  # 04:00 stray record (outside window/tolerance)
-        {"id": "tx_8h", "timestamp": 28_800_000, "amount": 0.12},
+        {"id": "tx_stray", "timestamp": 14_400_000, "amount": 0.50, "type": "funding"},  # 04:00 stray record (outside window/tolerance)
+        {"id": "tx_8h", "timestamp": 28_800_000, "amount": 0.12, "type": "funding"},
     ]
     res = get_real_leg_funding(
         mock_client, "mexc", "BTC/USDT:USDT", opened_ms, closed_ms, closed_at_ms=closed_ms, interval_hours=8
