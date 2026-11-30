@@ -160,20 +160,42 @@ class ReconcileMixin:
         self, position: Dict[str, Any], unwind_result: Dict[str, Any], close_reason: str
     ) -> bool:
         """Persist realized PnL, close the position row, and notify Telegram."""
-        pnl = compute_realized_pnl(position, unwind_result)
+        now_ms = int(time.time() * 1000)
+        closed_at_ms = unwind_result.get("unwound_at_ms") or unwind_result.get("closed_at_ms") or now_ms
+        from pnl import calculate_position_funding
+
+        funding_res = calculate_position_funding(
+            position, exchanges=getattr(self, "exchanges", None), curr_ms=now_ms, closed_at_ms=closed_at_ms
+        )
+        if funding_res[0] is not None:
+            unwind_result["funding_usdt"] = funding_res[0]
+            unwind_result["funding_source"] = getattr(funding_res, "funding_source", "settlement")
+        elif "funding_usdt" not in unwind_result or unwind_result.get("funding_usdt") is None:
+            unwind_result["funding_usdt"] = None
+            unwind_result["funding_source"] = getattr(funding_res, "funding_source", "missing")
+
+        pnl = compute_realized_pnl(position, unwind_result, fallback_estimated_fees=True)
         unwind_result.update(
             {
                 "realized_pnl_usdt": pnl["realized_pnl_usdt"],
                 "realized_pnl_net_usdt": pnl["net_pnl_usdt"],
                 "fees_usdt": pnl["fees_usdt"],
+                "entry_fees_usdt": pnl.get("entry_fees_usdt"),
+                "exit_fees_usdt": pnl.get("exit_fees_usdt"),
+                "funding_usdt": pnl.get("funding_usdt"),
                 "pnl_status": pnl["pnl_status"],
                 "fee_status": pnl["fee_status"],
+                "fee_source_a": pnl.get("fee_source_a", "missing"),
+                "fee_source_b": pnl.get("fee_source_b", "missing"),
+                "funding_source": pnl.get("funding_source", unwind_result.get("funding_source", "missing")),
+                "unwind_cost_usdt": float(unwind_result.get("unwind_cost_usdt") or 0.0),
                 "pnl_legs": pnl["legs"],
                 "close_reason": close_reason,
             }
         )
         base_asset = position.get("base_asset", "UNKNOWN")
-        self.mark_position_closed(base_asset, pnl["realized_pnl_usdt"], close_reason)
+        recorded_pnl = pnl["net_pnl_usdt"] if pnl["net_pnl_usdt"] is not None else pnl["realized_pnl_usdt"]
+        self.mark_position_closed(base_asset, recorded_pnl, close_reason)
         if self.db_store is not None and hasattr(self.db_store, "record_closed_trade"):
             try:
                 self.db_store.record_closed_trade(position, unwind_result, pnl, close_reason)

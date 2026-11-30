@@ -3,11 +3,12 @@
 from decimal import Decimal, ROUND_CEILING, ROUND_DOWN
 import html
 import logging
+import math
 import time
 from typing import Any, Callable, Dict, Optional
 
 from execution_unwind import UnwindMixin
-from pnl import order_fee_usdt, resolve_fill_price
+from pnl import _convert_fee_to_usdt, order_fee_usdt, resolve_fill_price, get_taker_fee_rate
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,16 @@ DEFAULT_GUARDRAILS: Dict[str, Dict[str, float]] = {
 
 def _to_dec(val: Any) -> Decimal:
     return Decimal(str(val))
+
+
+def _is_valid_positive_number(val: Any) -> bool:
+    if val is None:
+        return False
+    try:
+        f = float(val)
+        return math.isfinite(f) and f > 0.0
+    except (TypeError, ValueError):
+        return False
 
 
 def round_price(price: float, tick_size: float, side: str = "buy") -> float:
@@ -227,7 +238,20 @@ class DeltaNeutralExecutor(UnwindMixin):
         return None
 
     def _fill_leg_b_with_retries(
-        self, ex_b: str, client_b: Any, sym_b: str, side_b: str, target_qty_b: float, price_b: float
+        self,
+        ex_b: str,
+        client_b: Any,
+        sym_b: str,
+        side_b: str,
+        target_qty_b: float,
+        price_b: float,
+        price_a: Optional[float] = None,
+        side_a: Optional[str] = None,
+        leg_a: Optional[Dict[str, Any]] = None,
+        leg_b: Optional[Dict[str, Any]] = None,
+        min_net_edge: float = 0.0,
+        slippage_buffer: float = 0.0005,
+        unwind_buffer: float = 0.0005,
     ) -> tuple[float, Optional[Dict[str, Any]], Optional[str]]:
         filled_b = 0.0
         order_b = None
@@ -236,6 +260,74 @@ class DeltaNeutralExecutor(UnwindMixin):
             remaining_b = float(_to_dec(target_qty_b) - _to_dec(filled_b))
             if remaining_b <= 0:
                 break
+
+            # Adaptive net-edge guard: before falling back to market order, verify executable net edge
+            if attempt > 0:
+                side_a_norm = str(side_a or "").strip().lower()
+                side_b_norm = str(side_b or "").strip().lower()
+                # Fail-Closed: validate order directions strictly to ("buy", "sell") and price_a to finite positive
+                if side_a_norm not in ("buy", "sell") or side_b_norm not in ("buy", "sell") or not _is_valid_positive_number(price_a):
+                    guard_err = f"aborted_market_retry_fail_closed: invalid comparison parameters (price_a={price_a}, side_a={side_a}, side_b={side_b})"
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
+
+                curr_b = None
+                try:
+                    if hasattr(client_b, "fetch_order_book"):
+                        ob = client_b.fetch_order_book(sym_b, limit=1)
+                        if side_b_norm == "buy" and ob.get("asks") and len(ob["asks"]) > 0:
+                            curr_b = ob["asks"][0][0]
+                        elif side_b_norm == "sell" and ob.get("bids") and len(ob["bids"]) > 0:
+                            curr_b = ob["bids"][0][0]
+                    if curr_b is None and hasattr(client_b, "fetch_ticker"):
+                        tk = client_b.fetch_ticker(sym_b)
+                        if isinstance(tk, dict):
+                            curr_b = tk.get("ask" if side_b_norm == "buy" else "bid") or tk.get("last")
+                except Exception as exc:
+                    logger.warning("Failed to check book for Leg B retry edge guard on %s (%s): %s", ex_b, sym_b, exc)
+
+                # Fail-Closed: if price cannot be verified or is non-finite / non-positive, abort market fallback
+                if not _is_valid_positive_number(curr_b):
+                    guard_err = f"aborted_market_retry_fail_closed: cannot verify book/ticker on {ex_b} for {sym_b} (curr_b={curr_b}, price_a={price_a})"
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
+
+                p_a = float(price_a)
+                p_b = float(curr_b)
+
+                # Gross executable spread:
+                # If Leg A bought at price_a, Leg B sells at curr_b: gross_spread = (curr_b - price_a) / price_a
+                # If Leg A sold at price_a, Leg B buys at curr_b: gross_spread = (price_a - curr_b) / price_a
+                gross_spread = (p_b - p_a) / p_a if side_a_norm == "buy" else (p_a - p_b) / p_a
+
+                # Dynamic cost calculation with fee uncertainty buffer when fee tier is not explicitly overridden:
+                fee_rate_a = get_taker_fee_rate(leg_a or {"exchange": "default"})
+                fee_rate_b = get_taker_fee_rate(leg_b or {"exchange": ex_b, "symbol": sym_b})
+                has_explicit_fees = bool(
+                    (leg_a and leg_a.get("taker_fee_rate") is not None) and
+                    (leg_b and leg_b.get("taker_fee_rate") is not None)
+                )
+                fee_uncertainty_buffer = 0.0 if has_explicit_fees else 0.0005
+                required_spread = 2.0 * (fee_rate_a + fee_rate_b) + slippage_buffer + unwind_buffer + fee_uncertainty_buffer + max(0.0, min_net_edge)
+                net_edge = gross_spread - required_spread
+
+                if not math.isfinite(gross_spread) or not math.isfinite(net_edge):
+                    guard_err = f"aborted_market_retry_fail_closed: non-finite edge calculation (gross_spread={gross_spread}, net_edge={net_edge})"
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d fail-closed on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
+
+                if net_edge < 0 or gross_spread < -0.005:
+                    guard_err = (
+                        f"aborted_market_retry_adverse_edge: net_edge={net_edge:+.4f} < 0 "
+                        f"(gross_spread={gross_spread:+.4f}, required={required_spread:+.4f}, price_a={p_a}, curr_b={p_b})"
+                    )
+                    last_error = f"{last_error} | {guard_err}" if last_error else guard_err
+                    logger.warning("Leg B attempt %d aborted on %s (%s): %s", attempt + 1, ex_b, sym_b, guard_err)
+                    break
+
             try:
                 ord_type = "limit" if attempt == 0 else "market"
                 ord_price = self._leg_b_order_price(ord_type, side_b, sym_b, price_b)
@@ -299,7 +391,20 @@ class DeltaNeutralExecutor(UnwindMixin):
             unwind_order = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
             return {"status": "EMERGENCY_UNWOUND", "signal_id": signal["signal_id"], "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a, "unwind_order": unwind_order}
 
-        filled_b, order_b, last_error = self._fill_leg_b_with_retries(leg_b["exchange"], client_b, sym_b, side_b, target_qty_b, price_b)
+        min_edge = float(signal.get("expected_net_edge") or signal.get("net_edge") or 0.0)
+        filled_b, order_b, last_error = self._fill_leg_b_with_retries(
+            leg_b["exchange"],
+            client_b,
+            sym_b,
+            side_b,
+            target_qty_b,
+            price_b,
+            price_a=price_a,
+            side_a=side_a,
+            leg_a=leg_a,
+            leg_b=leg_b,
+            min_net_edge=min_edge,
+        )
         unhedged_a = float(_to_dec(filled_a) - _to_dec(filled_b))
         if unhedged_a > 0:
             return self._handle_unhedged_leg_a(signal, client_a, sym_a, side_a, leg_a["exchange"], qty, filled_a, filled_b, unhedged_a, cancelled_unfilled_a, last_error)
@@ -307,14 +412,67 @@ class DeltaNeutralExecutor(UnwindMixin):
         status = "FILLED_1TO1" if filled_a == qty else "PARTIAL_FILLED_1TO1"
         average_a = resolve_fill_price(self.exchanges.get(leg_a["exchange"]), sym_a, order_a)
         average_b = resolve_fill_price(self.exchanges.get(leg_b["exchange"]), sym_b, order_b) if order_b else None
+
+        fee_a = order_fee_usdt(order_a)
+        if fee_a is None and hasattr(client_a, "fetch_my_trades"):
+            try:
+                order_id_a = order_a.get("id")
+                since_a = order_a.get("timestamp") or (int(time.time() * 1000) - 15_000)
+                trades_a = client_a.fetch_my_trades(sym_a, since=since_a)
+                match_trades_a = [t for t in trades_a if str(t.get("order")) == str(order_id_a)] if order_id_a else []
+                if match_trades_a:
+                    total_fee_a = 0.0
+                    all_conv_a = True
+                    for t in match_trades_a:
+                        fee_obj = t.get("fee")
+                        if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
+                            cost = float(fee_obj["cost"])
+                            curr = fee_obj.get("currency")
+                            t_price = float(t.get("price") or average_a or price_a or 0.0)
+                            converted = _convert_fee_to_usdt(cost, curr, t_price, sym_a)
+                            if converted is not None:
+                                total_fee_a += converted
+                            else:
+                                all_conv_a = False
+                    if all_conv_a:
+                        fee_a = total_fee_a
+            except Exception as exc:
+                logger.debug("Failed to backfill entry fee for leg_a: %s", exc)
+
+        fee_b = order_fee_usdt(order_b)
+        if fee_b is None and hasattr(client_b, "fetch_my_trades"):
+            try:
+                order_id_b = order_b.get("id") if order_b else None
+                since_b = (order_b.get("timestamp") if order_b else None) or (int(time.time() * 1000) - 15_000)
+                trades_b = client_b.fetch_my_trades(sym_b, since=since_b)
+                match_trades_b = [t for t in trades_b if str(t.get("order")) == str(order_id_b)] if order_id_b else []
+                if match_trades_b:
+                    total_fee_b = 0.0
+                    all_conv_b = True
+                    for t in match_trades_b:
+                        fee_obj = t.get("fee")
+                        if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
+                            cost = float(fee_obj["cost"])
+                            curr = fee_obj.get("currency")
+                            t_price = float(t.get("price") or average_b or price_b or 0.0)
+                            converted = _convert_fee_to_usdt(cost, curr, t_price, sym_b)
+                            if converted is not None:
+                                total_fee_b += converted
+                            else:
+                                all_conv_b = False
+                    if all_conv_b:
+                        fee_b = total_fee_b
+            except Exception as exc:
+                logger.debug("Failed to backfill entry fee for leg_b: %s", exc)
+
         if self.notifier:
             self.notifier(f"[EXEC] {status} {signal['base_asset']} qty={filled_a}")
         return {
             "status": status, "signal_id": signal["signal_id"], "base_asset": signal["base_asset"],
             "qty": filled_a, "qty_requested": qty, "qty_filled_a": filled_a, "qty_filled_b": filled_b,
             "price_a": price_a, "price_b": price_b,
-            "leg_a": {"exchange": leg_a["exchange"], "symbol": sym_a, "side": side_a, "price": price_a, "entry_avg_price": average_a, "qty": filled_a, "entry_fee_usdt": order_fee_usdt(order_a)},
-            "leg_b": {"exchange": leg_b["exchange"], "symbol": sym_b, "side": side_b, "price": price_b, "entry_avg_price": average_b, "qty": filled_b, "entry_fee_usdt": order_fee_usdt(order_b)},
+            "leg_a": {"exchange": leg_a["exchange"], "symbol": sym_a, "side": side_a, "price": price_a, "entry_avg_price": average_a, "qty": filled_a, "entry_fee_usdt": fee_a},
+            "leg_b": {"exchange": leg_b["exchange"], "symbol": sym_b, "side": side_b, "price": price_b, "entry_avg_price": average_b, "qty": filled_b, "entry_fee_usdt": fee_b},
             "cancelled_unfilled_a": cancelled_unfilled_a, "order_a": order_a, "order_b": order_b,
         }
 

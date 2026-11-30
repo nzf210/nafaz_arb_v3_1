@@ -156,6 +156,13 @@ def format_status(info: Dict[str, Any]) -> str:
     mode_tag = TEXT_SIMULASI if dry else TEXT_LIVE
     ks = "🛑 AKTIF (HALTED)" if info.get("kill_switch") else "🟢 NONAKTIF (NORMAL)"
     pos_count = info.get("open_positions_count", 0)
+    total_unrealized = info.get("total_unrealized_pnl_usdt")
+    if total_unrealized is not None:
+        icon = "🟢" if total_unrealized >= 0 else "🔴"
+        pos_line = f"• <b>Posisi Terbuka:</b> <code>{pos_count}</code> ({icon} <code>{total_unrealized:+.4f} {TEXT_USDT}</code>)\n"
+    else:
+        pos_line = f"• <b>Posisi Terbuka:</b> <code>{pos_count}</code>\n"
+
     cexs = info.get("cex_health", {})
     cex_lines = "\n".join(
         f"• <b>{c.upper()}</b>: <code>{status}</code>" for c, status in cexs.items()
@@ -165,7 +172,7 @@ def format_status(info: Dict[str, Any]) -> str:
         "⚡ <b>Status nafaz_arb v3.1</b>\n\n"
         f"• <b>Mode Trading:</b> <code>{mode_tag}</code>\n"
         f"• <b>Kill-Switch:</b> <b>{ks}</b>\n"
-        f"• <b>Posisi Terbuka:</b> <code>{pos_count}</code>\n"
+        f"{pos_line}"
         f"• <b>Canary Cap:</b> <code>${info.get('canary_cap', 0):.2f} {TEXT_USDT}</code>\n"
         f"• <b>Postgres DB:</b> <code>{'TERHUBUNG' if info.get('db_ok') else 'OFFLINE'}</code>\n"
         f"• <b>Alert Filter:</b> <code>{info.get('notif_summary', 'Normal')}</code>\n\n"
@@ -183,16 +190,59 @@ def _format_pos_item(i: int, pos: Dict[str, Any]) -> str:
     ex_b = html.escape(str(leg_b.get("exchange", ""))).upper()
     sym_a = html.escape(str(leg_a.get("symbol") or leg_a.get("raw_symbol", "")))
     sym_b = html.escape(str(leg_b.get("symbol") or leg_b.get("raw_symbol", "")))
-    pr_a = float(leg_a.get("price") or leg_a.get("vwap_price") or 0.0)
-    pr_b = float(leg_b.get("price") or leg_b.get("vwap_price") or 0.0)
-    act_a = html.escape(str(leg_a.get("action", "BUY"))).upper()
-    act_b = html.escape(str(leg_b.get("action", "SELL"))).upper()
+    pr_a = float(leg_a.get("entry_avg_price") or leg_a.get("price") or leg_a.get("vwap_price") or 0.0)
+    pr_b = float(leg_b.get("entry_avg_price") or leg_b.get("price") or leg_b.get("vwap_price") or 0.0)
+    act_a = html.escape(str(leg_a.get("action") or leg_a.get("side", "BUY"))).upper()
+    act_b = html.escape(str(leg_b.get("action") or leg_b.get("side", "SELL"))).upper()
+
+    marks = pos.get("marks") or {}
+    mark_a = marks.get("leg_a")
+    mark_b = marks.get("leg_b")
+    mark_a_str = f" (Mark: <code>{mark_a:.4f}</code>)" if mark_a is not None else ""
+    mark_b_str = f" (Mark: <code>{mark_b:.4f}</code>)" if mark_b is not None else ""
+
+    opened_at_ms = pos.get("opened_at_ms")
+    hold_str = ""
+    if opened_at_ms and opened_at_ms > 0:
+        elapsed_sec = max(0, int(time.time() - (opened_at_ms / 1000.0)))
+        days = elapsed_sec // 86400
+        hours = (elapsed_sec % 86400) // 3600
+        mins = (elapsed_sec % 3600) // 60
+        if days > 0:
+            hold_str = f"• Durasi: <code>{days}h {hours}j {mins}m</code>\n"
+        else:
+            hold_str = f"• Durasi: <code>{hours}j {mins}m</code>\n"
+
+    est = pos.get("pnl_estimate") or {}
+    pnl_lines = []
+    if est and est.get("net_pnl_usdt") is not None:
+        net_val = float(est["net_pnl_usdt"])
+        gross_val = float(est.get("gross_pnl_usdt") or 0.0)
+        fees_val = float(est.get("fees_usdt") or 0.0)
+        funding_val = float(est.get("funding_usdt") or 0.0)
+        status = est.get("data_status", "complete")
+
+        icon = "🟢" if net_val >= 0 else "🔴"
+        pnl_lines.append(
+            f"• <b>Estimasi Net PnL:</b> {icon} <b>{net_val:+.4f} {TEXT_USDT}</b> <i>({status})</i>\n"
+            f"  └ Gross: <code>{gross_val:+.4f}</code> | Fee: <code>{fees_val:.4f}</code> | Funding: <code>{funding_val:+.4f}</code>\n"
+        )
+    elif "net_pnl_usdt" in pos and pos["net_pnl_usdt"] is not None:
+        net_val = float(pos["net_pnl_usdt"])
+        icon = "🟢" if net_val >= 0 else "🔴"
+        pnl_lines.append(f"• <b>Estimasi Net PnL:</b> {icon} <b>{net_val:+.4f} {TEXT_USDT}</b>\n")
+    else:
+        pnl_lines.append(f"• <b>Estimasi Net PnL:</b> <i>Memuat harga...</i>\n")
+
+    pnl_block = "".join(pnl_lines)
 
     return (
         f"<b>[{i}] {asset}</b> ({pid})\n"
         f"• Kuantitas: <code>{qty:.6f} {asset}</code>\n"
-        f"• Kaki A: <b>{ex_a}</b> <code>{act_a}</code> {sym_a} @ {pr_a:.4f}\n"
-        f"• Kaki B: <b>{ex_b}</b> <code>{act_b}</code> {sym_b} @ {pr_b:.4f}\n"
+        f"{hold_str}"
+        f"• Kaki A: <b>{ex_a}</b> <code>{act_a}</code> {sym_a} @ {pr_a:.4f}{mark_a_str}\n"
+        f"• Kaki B: <b>{ex_b}</b> <code>{act_b}</code> {sym_b} @ {pr_b:.4f}{mark_b_str}\n"
+        f"{pnl_block}"
     )
 
 
@@ -203,8 +253,26 @@ def format_positions(positions: List[Dict[str, Any]]) -> str:
             "<i>Saat ini tidak ada posisi arbitrase yang terbuka (idle).</i>"
         )
     blocks = [_format_pos_item(i + 1, p) for i, p in enumerate(positions)]
+
+    total_net = 0.0
+    has_pnl = False
+    for p in positions:
+        est = p.get("pnl_estimate") or {}
+        if est.get("net_pnl_usdt") is not None:
+            total_net += float(est["net_pnl_usdt"])
+            has_pnl = True
+        elif "net_pnl_usdt" in p and p["net_pnl_usdt"] is not None:
+            total_net += float(p["net_pnl_usdt"])
+            has_pnl = True
+
+    header_extra = ""
+    if has_pnl:
+        icon = "🟢" if total_net >= 0 else "🔴"
+        header_extra = f"• <b>Total Floating Net:</b> {icon} <b>{total_net:+.4f} {TEXT_USDT}</b>\n\n"
+
     return (
-        f"💼 <b>Posisi Aktif Executor ({len(positions)} Posisi)</b>\n\n"
+        f"💼 <b>Posisi Aktif Executor ({len(positions)} Posisi)</b>\n"
+        f"{header_extra}"
         + SEPARATOR
         + SEPARATOR.join(blocks)
         + "\n<i>Tekan tombol di bawah untuk Tutup Paksa posisi tertentu.</i>"
@@ -231,13 +299,29 @@ def format_balance(exchanges_data: Dict[str, Dict[str, Any]], dry_run: bool) -> 
 
 def _format_pnl_value(trade: Dict[str, Any]) -> str:
     pnl = trade.get("realized_pnl_usdt")
-    if pnl is None:
-        return "<i>PnL tidak tersedia</i>"
     fees = float(trade.get("fees_usdt") or 0.0)
     net = trade.get("net_pnl_usdt")
-    net_txt = f"{float(net):+.4f}" if net is not None else "n/a"
-    fee_txt = f" | fee <code>{fees:.4f}</code>" if fees else ""
-    return f"PnL <b>{float(pnl):+.4f} {TEXT_USDT}</b> (net {net_txt}){fee_txt}"
+    pnl_status = str(trade.get("pnl_status") or "").lower()
+
+    status_tag = ""
+    if pnl_status == "verified":
+        status_tag = " [VERIFIED]"
+    elif pnl_status == "estimated":
+        status_tag = " [ESTIMATED]"
+    elif pnl_status in ("incomplete", "unavailable"):
+        status_tag = " [INCOMPLETE]"
+
+    if pnl is None and net is None:
+        return f"<i>PnL tidak tersedia</i>{status_tag}"
+    effective_net = float(net) if net is not None else (float(pnl) - fees if pnl is not None else 0.0)
+    icon = "🟢" if effective_net >= 0 else "🔴"
+    net_str = f"Net <b>{icon} {effective_net:+.4f} {TEXT_USDT}</b>{status_tag}"
+    gross_str = f"Gross: <code>{float(pnl):+.4f}</code>" if pnl is not None else ""
+    fee_str = f"Fee: <code>{fees:.4f}</code>" if fees > 0 else ""
+    details = " | ".join(s for s in (gross_str, fee_str) if s)
+    if details:
+        return f"{net_str} ({details})"
+    return net_str
 
 
 def format_history(trades: List[Dict[str, Any]], summary: Optional[Dict[str, Any]] = None) -> str:
@@ -270,16 +354,32 @@ def format_history(trades: List[Dict[str, Any]], summary: Optional[Dict[str, Any
 def format_pnl_summary(summary: Dict[str, Any], recent: Optional[List[Dict[str, Any]]] = None) -> str:
     if not summary:
         return "💵 <b>Ringkasan PnL</b>\n\n<i>Belum ada transaksi selesai tercatat.</i>"
+
+    verified_net = float(summary.get("verified_net_pnl_usdt", summary.get("net_pnl_usdt", 0.0)))
+    verified_gross = float(summary.get("verified_gross_pnl_usdt", summary.get("realized_pnl_usdt", 0.0)))
+    verified_fees = float(summary.get("verified_fees_usdt", summary.get("fees_usdt", 0.0)))
+    v_trades = int(summary.get("verified_trades", summary.get("trades", 0)))
+    v_wins = int(summary.get("verified_wins", summary.get("wins", 0)))
+    v_losses = int(summary.get("verified_losses", summary.get("losses", 0)))
+
+    est_trades = int(summary.get("estimated_trades", 0))
+    est_net = float(summary.get("estimated_net_pnl_usdt", 0.0))
+    inc_trades = int(summary.get("incomplete_trades", summary.get("unpriced_trades", 0)))
+
     lines = [
         "💵 <b>Ringkasan Realized PnL</b>\n",
-        f"• <b>Total Gross:</b> <b>{float(summary.get('realized_pnl_usdt', 0.0)):+.4f} {TEXT_USDT}</b>",
-        f"• <b>Total Fee:</b> <code>{float(summary.get('fees_usdt', 0.0)):.4f} {TEXT_USDT}</code>",
+        f"• <b>Net Verified:</b> <b>{verified_net:+.4f} {TEXT_USDT}</b>",
+        f"• <b>Total Gross:</b> <b>{verified_gross:+.4f} {TEXT_USDT}</b>",
+        f"• <b>Total Fee:</b> <code>{verified_fees:.4f} {TEXT_USDT}</code>",
         f"• <b>Net:</b> <b>{float(summary.get('net_pnl_usdt', 0.0)):+.4f} {TEXT_USDT}</b>",
         f"• <b>PnL 24 Jam:</b> <code>{float(summary.get('pnl_24h_usdt', 0.0)):+.4f} {TEXT_USDT}</code>\n",
-        f"• <b>Trade Selesai:</b> <code>{summary.get('trades', 0)}</code>",
-        f"• <b>Win/Loss:</b> <code>{summary.get('wins', 0)}/{summary.get('losses', 0)}</code>",
-        f"• <b>Tanpa Harga (n/a):</b> <code>{summary.get('unpriced_trades', 0)}</code>",
+        f"• <b>Trade Selesai:</b> <code>{summary.get('trades', 0)}</code> (Verified: <code>{v_trades}</code>, Est: <code>{est_trades}</code>, Inc: <code>{inc_trades}</code>)",
+        f"• <b>Win/Loss (Verified):</b> <code>{v_wins}/{v_losses}</code>",
     ]
+    if est_trades > 0:
+        lines.append(f"• <b>Estimasi Net ({est_trades} trade):</b> <code>{est_net:+.4f} {TEXT_USDT}</code>")
+    if inc_trades > 0:
+        lines.append(f"• <b>Data Tidak Lengkap:</b> <code>{inc_trades} trade</code>")
     if recent:
         lines.append("\n📜 <b>Terakhir:</b>")
         for tr in recent[:5]:
@@ -396,11 +496,19 @@ def format_risk_status(risk_data: Dict[str, Any]) -> str:
     return "\n".join(lines).strip()
 
 
-def format_settings(profiles: Dict[str, Any], global_dry: bool, canary_cap: float) -> str:
+def format_settings(
+    profiles: Dict[str, Any],
+    global_dry: bool,
+    canary_cap: float,
+    max_open_positions: int = 3,
+    max_leg_drawdown_pct: float = 0.60,
+) -> str:
     lines = [
         "⚙️ <b>Pengaturan Runtime nafaz_arb v3.1</b>\n",
         f"• <b>Global Default Dry-Run:</b> <code>{global_dry}</code>",
-        f"• <b>Default Canary Cap:</b> <code>${canary_cap:.2f} {TEXT_USDT}</code>\n",
+        f"• <b>Default Canary Cap:</b> <code>${canary_cap:.2f} {TEXT_USDT}</code>",
+        f"• <b>Max Open Positions:</b> <code>{max_open_positions} pasang</code>",
+        f"• <b>Max Leg Drawdown:</b> <code>{max_leg_drawdown_pct * 100:.1f}%</code>\n",
         "<b>Profil Sinyal Aktif:</b>",
     ]
     for pid, p in profiles.items():
@@ -412,6 +520,8 @@ def format_settings(profiles: Dict[str, Any], global_dry: bool, canary_cap: floa
         "\n📝 <b>Ubah Parameter via Command:</b>\n"
         "• <code>/set canary &lt;usd&gt;</code> (cth: /set canary 50)\n"
         "• <code>/set dryrun &lt;true|false&gt;</code>\n"
+        "• <code>/set max_positions &lt;n&gt;</code> (cth: /set max_positions 3)\n"
+        "• <code>/set max_drawdown &lt;pct&gt;</code> (cth: /set max_drawdown 60)\n"
         "• <code>/set profile &lt;id&gt; enable|disable</code>"
     )
     return "\n".join(lines).strip()
@@ -459,19 +569,31 @@ def format_position_opened_alert(signal: Dict[str, Any], result: Dict[str, Any])
 def format_position_closed_alert(unwind_result: Dict[str, Any], base_asset: str) -> str:
     status = unwind_result.get("status", "UNWOUND")
     asset = html.escape(base_asset).upper()
-    pnl = unwind_result.get("realized_pnl_usdt")
-    pnl_line = (
-        f"• PnL harga (gross, belum termasuk fee/funding): <b>{float(pnl):+.4f} USDT</b>\n"
-        if pnl is not None
-        else "• PnL harga: tidak tersedia (average fill masuk/keluar tidak tercatat)\n"
-    )
+    gross = unwind_result.get("realized_pnl_usdt")
+    net_pnl = unwind_result.get("realized_pnl_net_usdt")
+    fees = unwind_result.get("fees_usdt")
+    funding = unwind_result.get("funding_usdt")
+    pnl_lines = []
+    if net_pnl is not None:
+        icon = "🟢" if float(net_pnl) >= 0 else "🔴"
+        pnl_lines.append(f"• <b>Net PnL Bersih:</b> {icon} <b>{float(net_pnl):+.4f} USDT</b>")
+    if gross is not None:
+        pnl_lines.append(f"  └ PnL Harga (gross): <code>{float(gross):+.4f} USDT</code>")
+    if fees is not None:
+        pnl_lines.append(f"  └ Total Fee Bursa: <code>{float(fees):.4f} USDT</code>")
+    if funding is not None:
+        pnl_lines.append(f"  └ Settlement Funding: <code>{float(funding):+.4f} USDT</code>")
+    if not pnl_lines:
+        pnl_lines.append("• PnL: <i>tidak tersedia</i>")
+    pnl_block = "\n".join(pnl_lines) + "\n"
     close_reason = html.escape(str(unwind_result.get("close_reason") or ""))
     return (
         f"🎉 <b>POSISI SELESAI DITUTUP!</b>\n\n"
         f"• Aset: <b>{asset}</b>\n"
         f"• Status Unwind: <code>{status}</code>\n"
         f"• Flat Verifikasi: <code>{unwind_result.get('verified_flat', True)}</code>\n"
-        f"{pnl_line}"
+        f"{pnl_block}"
         f"• Alasan: <code>{close_reason}</code>\n\n"
         "<i>Ketik /history untuk melihat riwayat eksekusi.</i>"
     )
+

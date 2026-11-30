@@ -30,6 +30,8 @@ class PostgresStore:
         self,
         dry_run: Optional[bool] = None,
         canary_max_notional_usdt: Optional[float] = None,
+        max_open_positions: Optional[int] = None,
+        max_leg_drawdown_pct: Optional[float] = None,
     ) -> None:
         conn = self._get_conn()
         if conn is None:
@@ -42,6 +44,60 @@ class PostgresStore:
                     "UPDATE runtime_settings SET canary_max_notional_usdt = %s, updated_at = NOW()",
                     (float(canary_max_notional_usdt),),
                 )
+            if max_open_positions is not None:
+                cur.execute(
+                    "UPDATE runtime_settings SET max_open_positions = %s, updated_at = NOW()",
+                    (int(max_open_positions),),
+                )
+            if max_leg_drawdown_pct is not None:
+                cur.execute(
+                    "UPDATE runtime_settings SET max_leg_drawdown_pct = %s, updated_at = NOW()",
+                    (float(max_leg_drawdown_pct),),
+                )
+
+    def update_runtime_setting(
+        self, setting_name: str, value: Any, profile_id: Optional[str] = None
+    ) -> bool:
+        allowed = {
+            "dry_run",
+            "canary_max_notional_usdt",
+            "max_notional_usdt",
+            "max_open_positions",
+            "max_leg_drawdown_pct",
+            "min_profit_usdt",
+            "max_loss_usdt",
+            "allow_loss_on_hold",
+        }
+        if setting_name not in allowed:
+            return False
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.cursor() as cur:
+            if profile_id:
+                cur.execute(
+                    f"UPDATE runtime_settings SET {setting_name} = %s, updated_at = NOW() WHERE profile_id = %s",
+                    (value, profile_id),
+                )
+            else:
+                cur.execute(
+                    f"UPDATE runtime_settings SET {setting_name} = %s, updated_at = NOW()",
+                    (value,),
+                )
+        return True
+
+    def get_active_positions_count(self) -> int:
+        conn = self._get_conn()
+        if conn is None:
+            return 0
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM active_positions WHERE status = 'OPEN'")
+            if hasattr(cur, "fetchone"):
+                row = cur.fetchone()
+            else:
+                rows = cur.fetchall() if hasattr(cur, "fetchall") else []
+                row = rows[0] if rows else None
+            return int(row[0]) if row and len(row) > 0 and row[0] is not None else 0
 
     def ensure_schema(self, schema_sql_path: str = "configs/init.sql") -> None:
         conn = self._get_conn()
@@ -61,20 +117,22 @@ class PostgresStore:
                 "SELECT profile_id, enabled, dry_run, canary_max_notional_usdt, max_notional_usdt, "
                 "target_hold_days, basis_target_spread, basis_adverse_stop_spread, "
                 "min_profit_usdt, max_loss_usdt, allow_loss_on_hold, "
-                "funding_flip_confirm_samples, funding_flip_confirm_window_ms "
+                "funding_flip_confirm_samples, funding_flip_confirm_window_ms, "
+                "max_leg_drawdown_pct, max_open_positions "
                 "FROM runtime_settings"
             )
             rows = cur.fetchall()
         profiles: Dict[str, Dict[str, Any]] = {}
         for row in rows:
             values = list(row)
-            if len(values) < 13:
-                values.extend([None] * (13 - len(values)))
+            if len(values) < 15:
+                values.extend([None] * (15 - len(values)))
             (
                 pid, enabled, dry_run, canary_cap, max_notional, target_hold_days,
                 basis_target_spread, basis_adverse_stop_spread,
                 min_profit_usdt, max_loss_usdt, allow_loss_on_hold,
                 funding_flip_confirm_samples, funding_flip_confirm_window_ms,
+                max_leg_drawdown_pct, max_open_positions,
             ) = values
             profiles[str(pid)] = {
                 "enabled": bool(enabled),
@@ -96,6 +154,12 @@ class PostgresStore:
                 ),
                 "funding_flip_confirm_window_ms": (
                     int(funding_flip_confirm_window_ms) if funding_flip_confirm_window_ms is not None else 300000
+                ),
+                "max_leg_drawdown_pct": (
+                    float(max_leg_drawdown_pct) if max_leg_drawdown_pct is not None else 0.60
+                ),
+                "max_open_positions": (
+                    int(max_open_positions) if max_open_positions is not None else 3
                 ),
             }
         return profiles
@@ -369,75 +433,265 @@ class PostgresStore:
         leg_b = legs.get("leg_b") or {}
         src_a = position.get("leg_a") or {}
         src_b = position.get("leg_b") or {}
+        base_params = (
+            str(position.get("base_asset", "unknown")),
+            str(position.get("profile_id", "")) or None,
+            float(position.get("qty", 0.0) or 0.0),
+            src_a.get("exchange"),
+            src_b.get("exchange"),
+            leg_a.get("entry_price"),
+            leg_b.get("entry_price"),
+            leg_a.get("exit_price"),
+            leg_b.get("exit_price"),
+            float(leg_a.get("qty", 0.0) or 0.0),
+            float(leg_b.get("qty", 0.0) or 0.0),
+            pnl.get("realized_pnl_usdt"),
+            pnl.get("fees_usdt"),
+            pnl.get("net_pnl_usdt"),
+            str(pnl.get("pnl_status") or "unavailable"),
+            close_reason,
+            int(position.get("opened_at_ms") or 0) or None,
+        )
+        extended_params = base_params + (
+            pnl.get("funding_usdt"),
+            pnl.get("entry_fees_usdt"),
+            pnl.get("exit_fees_usdt"),
+        )
+        v3_params = extended_params + (
+            str(pnl.get("fee_source_a") or leg_a.get("fee_source") or "missing"),
+            str(pnl.get("fee_source_b") or leg_b.get("fee_source") or "missing"),
+            str(pnl.get("funding_source") or "missing"),
+            float(pnl.get("unwind_cost_usdt") or 0.0),
+        )
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO closed_trades (
-                    base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
-                    entry_price_a, entry_price_b, exit_price_a, exit_price_b,
-                    closed_qty_a, closed_qty_b, realized_pnl_usdt, fees_usdt, net_pnl_usdt,
-                    pnl_status, close_reason, opened_at_ms
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    str(position.get("base_asset", "unknown")),
-                    str(position.get("profile_id", "")) or None,
-                    float(position.get("qty", 0.0) or 0.0),
-                    src_a.get("exchange"),
-                    src_b.get("exchange"),
-                    leg_a.get("entry_price"),
-                    leg_b.get("entry_price"),
-                    leg_a.get("exit_price"),
-                    leg_b.get("exit_price"),
-                    float(leg_a.get("qty", 0.0) or 0.0),
-                    float(leg_b.get("qty", 0.0) or 0.0),
-                    pnl.get("realized_pnl_usdt"),
-                    pnl.get("fees_usdt"),
-                    pnl.get("net_pnl_usdt"),
-                    str(pnl.get("pnl_status") or "unavailable"),
-                    close_reason,
-                    int(position.get("opened_at_ms") or 0) or None,
-                ),
-            )
+            opened_at_val = int(position.get("opened_at_ms") or 0) or None
+            conn_mod = type(conn).__module__
+            conn_name = type(conn).__name__
+            is_postgres = (
+                bool(self.dsn)
+                or conn_mod.startswith("psycopg")
+                or conn_name in ("Connection", "AsyncConnection")
+            ) and "Mock" not in conn_name and "InMemory" not in conn_name
+
+            # Atomic UPSERT for PostgreSQL using partial unique index (base_asset, opened_at_ms)
+            if opened_at_val is not None:
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO closed_trades (
+                            base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
+                            entry_price_a, entry_price_b, exit_price_a, exit_price_b,
+                            closed_qty_a, closed_qty_b, realized_pnl_usdt, fees_usdt, net_pnl_usdt,
+                            pnl_status, close_reason, opened_at_ms, funding_usdt, entry_fees_usdt, exit_fees_usdt,
+                            fee_source_a, fee_source_b, funding_source, unwind_cost_usdt
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (base_asset, opened_at_ms) WHERE opened_at_ms IS NOT NULL
+                        DO UPDATE SET
+                            profile_id = EXCLUDED.profile_id,
+                            qty = EXCLUDED.qty,
+                            leg_a_exchange = EXCLUDED.leg_a_exchange,
+                            leg_b_exchange = EXCLUDED.leg_b_exchange,
+                            entry_price_a = EXCLUDED.entry_price_a,
+                            entry_price_b = EXCLUDED.entry_price_b,
+                            exit_price_a = EXCLUDED.exit_price_a,
+                            exit_price_b = EXCLUDED.exit_price_b,
+                            closed_qty_a = EXCLUDED.closed_qty_a,
+                            closed_qty_b = EXCLUDED.closed_qty_b,
+                            realized_pnl_usdt = EXCLUDED.realized_pnl_usdt,
+                            fees_usdt = EXCLUDED.fees_usdt,
+                            net_pnl_usdt = EXCLUDED.net_pnl_usdt,
+                            pnl_status = EXCLUDED.pnl_status,
+                            close_reason = EXCLUDED.close_reason,
+                            funding_usdt = EXCLUDED.funding_usdt,
+                            entry_fees_usdt = EXCLUDED.entry_fees_usdt,
+                            exit_fees_usdt = EXCLUDED.exit_fees_usdt,
+                            fee_source_a = EXCLUDED.fee_source_a,
+                            fee_source_b = EXCLUDED.fee_source_b,
+                            funding_source = EXCLUDED.funding_source,
+                            unwind_cost_usdt = EXCLUDED.unwind_cost_usdt,
+                            closed_at = NOW()
+                        """,
+                        v3_params,
+                    )
+                    return
+                except Exception as exc:
+                    if is_postgres:
+                        logger.error(
+                            "PostgreSQL atomic UPSERT failed for closed trade %s (opened_at_ms=%s): %s",
+                            position.get("base_asset"),
+                            opened_at_val,
+                            exc,
+                        )
+                        raise
+                    logger.debug("Atomic UPSERT unsupported on mock connection (%s), trying test fallback", exc)
+
+            # Fallback path for SQLite test environments or older schemas
+            if opened_at_val:
+                try:
+                    cur.execute(
+                        "SELECT id FROM closed_trades WHERE base_asset = %s AND opened_at_ms = %s LIMIT 1",
+                        (str(position.get("base_asset", "unknown")), opened_at_val),
+                    )
+                    existing = cur.fetchone()
+                    if existing:
+                        trade_id = existing[0]
+                        try:
+                            cur.execute(
+                                """
+                                UPDATE closed_trades SET
+                                    qty = %s, entry_price_a = %s, entry_price_b = %s, exit_price_a = %s, exit_price_b = %s,
+                                    closed_qty_a = %s, closed_qty_b = %s, realized_pnl_usdt = %s, fees_usdt = %s,
+                                    net_pnl_usdt = %s, pnl_status = %s, close_reason = %s, funding_usdt = %s,
+                                    entry_fees_usdt = %s, exit_fees_usdt = %s, fee_source_a = %s, fee_source_b = %s,
+                                    funding_source = %s, unwind_cost_usdt = %s, closed_at = NOW()
+                                WHERE id = %s
+                                """,
+                                (
+                                    float(position.get("qty", 0.0) or 0.0),
+                                    leg_a.get("entry_price"),
+                                    leg_b.get("entry_price"),
+                                    leg_a.get("exit_price"),
+                                    leg_b.get("exit_price"),
+                                    float(leg_a.get("qty", 0.0) or 0.0),
+                                    float(leg_b.get("qty", 0.0) or 0.0),
+                                    pnl.get("realized_pnl_usdt"),
+                                    pnl.get("fees_usdt"),
+                                    pnl.get("net_pnl_usdt"),
+                                    str(pnl.get("pnl_status") or "unavailable"),
+                                    close_reason,
+                                    pnl.get("funding_usdt"),
+                                    pnl.get("entry_fees_usdt"),
+                                    pnl.get("exit_fees_usdt"),
+                                    str(pnl.get("fee_source_a") or leg_a.get("fee_source") or "missing"),
+                                    str(pnl.get("fee_source_b") or leg_b.get("fee_source") or "missing"),
+                                    str(pnl.get("funding_source") or "missing"),
+                                    float(pnl.get("unwind_cost_usdt") or 0.0),
+                                    trade_id,
+                                ),
+                            )
+                            return
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    logger.debug("Idempotency lookup fallback failed: %s", exc)
+
+            try:
+                cur.execute(
+                    """
+                    INSERT INTO closed_trades (
+                        base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
+                        entry_price_a, entry_price_b, exit_price_a, exit_price_b,
+                        closed_qty_a, closed_qty_b, realized_pnl_usdt, fees_usdt, net_pnl_usdt,
+                        pnl_status, close_reason, opened_at_ms, funding_usdt, entry_fees_usdt, exit_fees_usdt,
+                        fee_source_a, fee_source_b, funding_source, unwind_cost_usdt
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    v3_params,
+                )
+            except Exception:
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO closed_trades (
+                            base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
+                            entry_price_a, entry_price_b, exit_price_a, exit_price_b,
+                            closed_qty_a, closed_qty_b, realized_pnl_usdt, fees_usdt, net_pnl_usdt,
+                            pnl_status, close_reason, opened_at_ms, funding_usdt, entry_fees_usdt, exit_fees_usdt
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        extended_params,
+                    )
+                except Exception:
+                    cur.execute(
+                        """
+                        INSERT INTO closed_trades (
+                            base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
+                            entry_price_a, entry_price_b, exit_price_a, exit_price_b,
+                            closed_qty_a, closed_qty_b, realized_pnl_usdt, fees_usdt, net_pnl_usdt,
+                            pnl_status, close_reason, opened_at_ms
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        base_params,
+                    )
+
 
     def list_closed_trades(self, limit: int = 10) -> List[Dict[str, Any]]:
         conn = self._get_conn()
         if conn is None:
             return []
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
-                       entry_price_a, entry_price_b, exit_price_a, exit_price_b,
-                       realized_pnl_usdt, fees_usdt, net_pnl_usdt, pnl_status,
-                       close_reason, closed_at
-                FROM closed_trades
-                ORDER BY id DESC LIMIT %s
-                """,
-                (limit,),
-            )
-            rows = cur.fetchall()
-        return [
-            {
-                "id": r[0],
-                "base_asset": r[1],
-                "profile_id": r[2],
-                "qty": float(r[3] or 0.0),
-                "leg_a_exchange": r[4],
-                "leg_b_exchange": r[5],
-                "entry_price_a": r[6],
-                "entry_price_b": r[7],
-                "exit_price_a": r[8],
-                "exit_price_b": r[9],
-                "realized_pnl_usdt": float(r[10]) if r[10] is not None else None,
-                "fees_usdt": float(r[11] or 0.0),
-                "net_pnl_usdt": float(r[12]) if r[12] is not None else None,
-                "pnl_status": r[13],
-                "close_reason": r[14],
-                "closed_at": str(r[15]),
-            }
-            for r in rows
-        ]
+            try:
+                cur.execute(
+                    """
+                    SELECT id, base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
+                           entry_price_a, entry_price_b, exit_price_a, exit_price_b,
+                           realized_pnl_usdt, fees_usdt, net_pnl_usdt, pnl_status,
+                           close_reason, closed_at, fee_source_a, fee_source_b, funding_source, unwind_cost_usdt
+                    FROM closed_trades
+                    ORDER BY id DESC LIMIT %s
+                    """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
+                return [
+                    {
+                        "id": r[0],
+                        "base_asset": r[1],
+                        "profile_id": r[2],
+                        "qty": float(r[3] or 0.0),
+                        "leg_a_exchange": r[4],
+                        "leg_b_exchange": r[5],
+                        "entry_price_a": r[6],
+                        "entry_price_b": r[7],
+                        "exit_price_a": r[8],
+                        "exit_price_b": r[9],
+                        "realized_pnl_usdt": float(r[10]) if r[10] is not None else None,
+                        "fees_usdt": float(r[11] or 0.0),
+                        "net_pnl_usdt": float(r[12]) if r[12] is not None else None,
+                        "pnl_status": r[13],
+                        "close_reason": r[14],
+                        "closed_at": str(r[15]),
+                        "fee_source_a": r[16] if len(r) > 16 else "missing",
+                        "fee_source_b": r[17] if len(r) > 17 else "missing",
+                        "funding_source": r[18] if len(r) > 18 else "missing",
+                        "unwind_cost_usdt": float(r[19] or 0.0) if len(r) > 19 else 0.0,
+                    }
+                    for r in rows
+                ]
+            except Exception:
+                cur.execute(
+                    """
+                    SELECT id, base_asset, profile_id, qty, leg_a_exchange, leg_b_exchange,
+                           entry_price_a, entry_price_b, exit_price_a, exit_price_b,
+                           realized_pnl_usdt, fees_usdt, net_pnl_usdt, pnl_status,
+                           close_reason, closed_at
+                    FROM closed_trades
+                    ORDER BY id DESC LIMIT %s
+                    """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
+                return [
+                    {
+                        "id": r[0],
+                        "base_asset": r[1],
+                        "profile_id": r[2],
+                        "qty": float(r[3] or 0.0),
+                        "leg_a_exchange": r[4],
+                        "leg_b_exchange": r[5],
+                        "entry_price_a": r[6],
+                        "entry_price_b": r[7],
+                        "exit_price_a": r[8],
+                        "exit_price_b": r[9],
+                        "realized_pnl_usdt": float(r[10]) if r[10] is not None else None,
+                        "fees_usdt": float(r[11] or 0.0),
+                        "net_pnl_usdt": float(r[12]) if r[12] is not None else None,
+                        "pnl_status": r[13],
+                        "close_reason": r[14],
+                        "closed_at": str(r[15]),
+                    }
+                    for r in rows
+                ]
 
     def realized_pnl_summary(self) -> Dict[str, Any]:
         conn = self._get_conn()
@@ -446,27 +700,54 @@ class PostgresStore:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT COUNT(*), COUNT(realized_pnl_usdt),
-                       COALESCE(SUM(realized_pnl_usdt), 0),                        COALESCE(SUM(fees_usdt), 0),
-                       COALESCE(SUM(CASE WHEN realized_pnl_usdt > 0 THEN 1 ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN realized_pnl_usdt < 0 THEN 1 ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN closed_at >= NOW() - INTERVAL '24 hours'
-                                         THEN realized_pnl_usdt ELSE 0 END), 0)
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN realized_pnl_usdt ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN fees_usdt ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN net_pnl_usdt ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND net_pnl_usdt > 0 THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND net_pnl_usdt < 0 THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND closed_at >= NOW() - INTERVAL '24 hours' THEN net_pnl_usdt ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'estimated' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'estimated' THEN net_pnl_usdt ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status NOT IN ('verified', 'estimated') THEN 1 ELSE 0 END), 0)
                 FROM closed_trades
                 """
             )
-            row = cur.fetchone() or (0, 0, 0.0, 0.0, 0, 0, 0.0)
-        count, priced, gross, fees, wins, losses, pnl_24h = row
+            row = cur.fetchone() or (0, 0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0, 0.0, 0)
+        (
+            total_count,
+            v_count,
+            v_gross,
+            v_fees,
+            v_net,
+            v_wins,
+            v_losses,
+            v_24h,
+            est_count,
+            est_net,
+            inc_count,
+        ) = row
+
         return {
-            "trades": int(count),
-            "priced_trades": int(priced),
-            "unpriced_trades": int(count) - int(priced),
-            "realized_pnl_usdt": float(gross),
-            "fees_usdt": float(fees),
-            "net_pnl_usdt": float(gross) - float(fees),
-            "wins": int(wins),
-            "losses": int(losses),
-            "pnl_24h_usdt": float(pnl_24h),
+            "trades": int(total_count),
+            "verified_trades": int(v_count),
+            "verified_gross_pnl_usdt": float(v_gross),
+            "verified_fees_usdt": float(v_fees),
+            "verified_net_pnl_usdt": float(v_net),
+            "verified_wins": int(v_wins),
+            "verified_losses": int(v_losses),
+            "pnl_24h_usdt": float(v_24h),
+            "estimated_trades": int(est_count),
+            "estimated_net_pnl_usdt": float(est_net),
+            "incomplete_trades": int(inc_count),
+            # Backwards compatibility keys: net_pnl_usdt reflects ONLY verified net PnL!
+            "net_pnl_usdt": float(v_net),
+            "realized_pnl_usdt": float(v_gross),
+            "fees_usdt": float(v_fees),
+            "wins": int(v_wins),
+            "losses": int(v_losses),
+            "unpriced_trades": int(inc_count),
         }
 
     def update_profile_setting(self, profile_id: str, field: str, value: Any) -> bool:

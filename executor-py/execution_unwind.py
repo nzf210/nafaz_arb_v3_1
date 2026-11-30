@@ -1,9 +1,19 @@
 """Per-leg close verification, flat-leg skipping, and realized PnL capture for unwind routes."""
 
 import logging
+import math
+import time
 from typing import Any, Dict, Optional
 
-from pnl import compute_realized_pnl, resolve_direction, resolve_fill_price
+
+from pnl import (
+    _convert_fee_to_usdt,
+    compute_realized_pnl,
+    resolve_direction,
+    resolve_fill_price,
+    _normalize_timestamp_ms,
+    _is_valid_timestamp_ms,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +155,28 @@ class UnwindMixin:
         order_a, verified_a, detail_a, closed_a = self._safe_close_leg(leg_a, sym_a, qty)
         order_b, verified_b, detail_b, closed_b = self._safe_close_leg(leg_b, sym_b, qty)
         verified = verified_a and verified_b
+        now_ms = int(time.time() * 1000)
+        # Only verified trade fill timestamps (lastTradeTimestamp) on BOTH legs count as actual_fill
+        fill_a = order_a.get("lastTradeTimestamp") if isinstance(order_a, dict) else None
+        fill_b = order_b.get("lastTradeTimestamp") if isinstance(order_b, dict) else None
+        valid_fill_a = _normalize_timestamp_ms(fill_a)
+        valid_fill_b = _normalize_timestamp_ms(fill_b)
+
+        # Fallback timestamps (e.g. order placement timestamp) for estimating unwind time
+        ts_a = order_a.get("timestamp") if isinstance(order_a, dict) else None
+        ts_b = order_b.get("timestamp") if isinstance(order_b, dict) else None
+        valid_ts_a = _normalize_timestamp_ms(ts_a)
+        valid_ts_b = _normalize_timestamp_ms(ts_b)
+
+        all_valid_ts = [t for t in (valid_fill_a, valid_fill_b, valid_ts_a, valid_ts_b) if t is not None]
+        unwound_at_ms = max(all_valid_ts) if all_valid_ts else now_ms
+
+        if valid_fill_a is not None and valid_fill_b is not None:
+            time_source = "actual_fill"
+            unwound_at_ms = max(valid_fill_a, valid_fill_b)
+        else:
+            time_source = "estimated"
+
         result: Dict[str, Any] = {
             "status": "UNWOUND_VERIFIED" if verified else "UNWIND_PENDING",
             "base_asset": position.get("base_asset"),
@@ -158,6 +190,9 @@ class UnwindMixin:
             "leg_b_detail": detail_b,
             "closed_qty_a": closed_a,
             "closed_qty_b": closed_b,
+            "unwound_at_ms": unwound_at_ms,
+            "closed_at_ms": unwound_at_ms,
+            "close_time_source": time_source,
         }
         if verified:
             self._refresh_close_prices(order_a, order_b, position)
@@ -168,14 +203,21 @@ class UnwindMixin:
         return result
 
     def _store_pnl(self, position: Dict[str, Any], result: Dict[str, Any]) -> None:
-        pnl = compute_realized_pnl(position, result)
+        pnl = compute_realized_pnl(position, result, fallback_estimated_fees=True)
         result.update(
             {
                 "realized_pnl_usdt": pnl["realized_pnl_usdt"],
                 "realized_pnl_net_usdt": pnl["net_pnl_usdt"],
                 "fees_usdt": pnl["fees_usdt"],
+                "entry_fees_usdt": pnl.get("entry_fees_usdt"),
+                "exit_fees_usdt": pnl.get("exit_fees_usdt"),
+                "funding_usdt": pnl.get("funding_usdt"),
                 "pnl_status": pnl["pnl_status"],
                 "fee_status": pnl["fee_status"],
+                "fee_source_a": pnl.get("fee_source_a", "missing"),
+                "fee_source_b": pnl.get("fee_source_b", "missing"),
+                "funding_source": pnl.get("funding_source", "missing"),
+                "unwind_cost_usdt": float(result.get("unwind_cost_usdt") or 0.0),
                 "pnl_legs": pnl["legs"],
             }
         )
@@ -186,17 +228,40 @@ class UnwindMixin:
         order_b: Optional[Dict[str, Any]],
         position: Dict[str, Any],
     ) -> None:
-        """Backfill missing average prices from fetch_order/ticker before PnL is persisted."""
+        """Backfill missing average prices and fees from fetch_order/ticker/trades before PnL is persisted."""
         for order, leg_key in ((order_a, "leg_a"), (order_b, "leg_b")):
             if not isinstance(order, dict) or order.get("status") == "already_flat":
-                continue
-            if order.get("average") or order.get("price"):
                 continue
             leg = position.get(leg_key) or {}
             symbol = leg.get("symbol") or leg.get("canon_symbol") or leg.get("raw_symbol")
             client = self.exchanges.get(leg.get("exchange") or "")
-            price = resolve_fill_price(client, symbol or "", order)
-            if price:
-                order["average"] = price
+            if not order.get("average") and not order.get("price"):
+                price = resolve_fill_price(client, symbol or "", order)
+                if price:
+                    order["average"] = price
+            if order.get("fee") is None and client and hasattr(client, "fetch_my_trades") and symbol:
+                try:
+                    order_id = order.get("id")
+                    since = order.get("timestamp") or (int(time.time() * 1000) - 15_000)
+                    trades = client.fetch_my_trades(symbol, since=since)
+                    match_trades = [t for t in trades if str(t.get("order")) == str(order_id)] if order_id else []
+                    if match_trades:
+                        total_fee = 0.0
+                        all_converted = True
+                        for t in match_trades:
+                            fee_obj = t.get("fee")
+                            if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
+                                cost = float(fee_obj["cost"])
+                                curr = fee_obj.get("currency")
+                                price = float(t.get("price") or order.get("average") or order.get("price") or 0.0)
+                                converted = _convert_fee_to_usdt(cost, curr, price, symbol)
+                                if converted is not None:
+                                    total_fee += converted
+                                else:
+                                    all_converted = False
+                        if all_converted:
+                            order["fee"] = {"currency": "USDT", "cost": total_fee}
+                except Exception as exc:
+                    logger.debug("Failed to backfill exit fee for %s: %s", symbol, exc)
 
     close_route = unwind_route
