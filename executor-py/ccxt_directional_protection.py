@@ -1,0 +1,116 @@
+"""CCXT adapter for normalized trigger-stop placement; unsupported features fail closed."""
+
+import math
+from typing import Any, Dict, Optional
+
+from directional_protection import NormalizedProtectiveOrder
+
+
+class CCXTTriggerProtectionAdapter:
+    def __init__(
+        self,
+        exchange: Any,
+        market_type: str,
+        extra_params: Optional[Dict[str, Any]] = None,
+        spot_margin: bool = False,
+    ):
+        if market_type not in ("spot", "linear_perpetual"):
+            raise ValueError("market_type must be spot or linear_perpetual")
+        if market_type == "spot" and spot_margin:
+            raise ValueError("spot-margin protection is not enabled; cash spot only")
+        self.exchange = exchange
+        self.market_type = market_type
+        self.extra_params = dict(extra_params or {})
+
+    def _supports(self, symbol: str, feature: str) -> bool:
+        checker = getattr(self.exchange, "feature_value", None)
+        if callable(checker):
+            try:
+                return checker(symbol, "createOrder", feature) is True
+            except Exception:
+                return False
+        return False
+
+    def _normalize(self, order: Dict[str, Any], symbol: str) -> NormalizedProtectiveOrder:
+        if not isinstance(order, dict):
+            raise ValueError("exchange returned a non-object order")
+        info = order.get("info") if isinstance(order.get("info"), dict) else {}
+        trigger = (
+            order.get("triggerPrice") or order.get("stopPrice")
+            or info.get("triggerPrice") or info.get("stopPrice")
+            or info.get("slTriggerPx")
+        )
+        amount = order.get("amount")
+        if amount is None:
+            amount = info.get("sz") or info.get("vol")
+        if amount is None or trigger is None:
+            raise ValueError("exchange order response lacks amount or trigger price")
+        quantity = float(amount)
+        if self.market_type == "linear_perpetual":
+            market = self.exchange.market(symbol)
+            contract_size = float(market.get("contractSize") or 0)
+            if contract_size <= 0:
+                raise ValueError("invalid contract size for protective order")
+            quantity *= contract_size
+        side = str(order.get("side") or info.get("side") or "").lower()
+        order_type = str(order.get("type") or info.get("ordType") or "").lower()
+        reduce_only = order.get("reduceOnly")
+        if reduce_only is None:
+            reduce_only = info.get("reduceOnly", False)
+        if self.market_type == "spot":
+            # Cash spot cannot open a short position; a sell stop is close-only.
+            reduce_only = side == "sell"
+        if trigger is None or not math.isfinite(float(trigger)) or not math.isfinite(quantity):
+            raise ValueError("non-finite exchange protective order values")
+        return NormalizedProtectiveOrder(
+            order_id=str(order.get("id") or info.get("algoId") or ""),
+            symbol=str(order.get("symbol") or symbol),
+            order_type="stop_market" if order_type in ("market", "conditional", "trigger") else order_type,
+            side=side,
+            quantity=quantity,
+            trigger_price=float(trigger),
+            reduce_only=bool(reduce_only),
+            status=str(order.get("status") or info.get("state") or "").lower(),
+        )
+
+    def place_stop_market(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        trigger_price: float,
+        reduce_only: bool,
+        client_order_id: str,
+    ) -> NormalizedProtectiveOrder:
+        if not math.isfinite(quantity) or quantity <= 0 or not math.isfinite(trigger_price) or trigger_price <= 0:
+            raise ValueError("protective quantity and trigger price must be finite and > 0")
+        if side not in ("buy", "sell"):
+            raise ValueError("protective side must be buy or sell")
+        if not self._supports(symbol, "triggerPrice"):
+            raise RuntimeError("exchange does not declare CCXT triggerPrice support for this market")
+        amount = quantity
+        if self.market_type == "linear_perpetual":
+            if not reduce_only or not self._supports(symbol, "reduceOnly"):
+                raise RuntimeError("linear perpetual protective stop requires reduceOnly support")
+            market = self.exchange.market(symbol)
+            contract_size = float(market.get("contractSize") or 0)
+            if contract_size <= 0:
+                raise RuntimeError("invalid contract size for linear perpetual market")
+            amount = quantity / contract_size
+        elif side != "sell":
+            raise RuntimeError("cash spot protective stop must be a sell order")
+        amount = float(self.exchange.amount_to_precision(symbol, amount))
+        params = dict(self.extra_params)
+        params.update({
+            "triggerPrice": trigger_price,
+            "triggerDirection": "descending" if side == "sell" else "ascending",
+            "clientOrderId": client_order_id,
+        })
+        if self.market_type == "linear_perpetual":
+            params["reduceOnly"] = True
+        order = self.exchange.create_order(symbol, "market", side, amount, None, params)
+        return self._normalize(order, symbol)
+
+    def fetch_stop_order(self, order_id: str, symbol: str) -> NormalizedProtectiveOrder:
+        order = self.exchange.fetch_order(order_id, symbol)
+        return self._normalize(order, symbol)
