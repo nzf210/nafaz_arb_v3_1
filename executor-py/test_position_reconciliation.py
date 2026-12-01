@@ -1,6 +1,8 @@
 """Tests for accurate CEX position drift reconciliation."""
 
 from watchdog import RiskWatchdog, TelegramNotifier
+from reconcile import ReconcileMixin
+from types import SimpleNamespace
 from telegram_formatters import format_risk_status
 
 
@@ -72,3 +74,20 @@ def test_position_api_failure_is_reported_as_unavailable_not_as_zero_drift():
     dashboard = format_risk_status(result)
     assert "Drift tidak dapat diverifikasi" in dashboard
     assert "okx" in dashboard
+
+
+
+def test_empty_redis_positions_cache_falls_back_to_database_positions():
+    expected = [{"base_asset": "ETH", "qty": 0.5}]
+
+    class EmptyRedis:
+        def get(self, key):
+            return "[]"
+
+    class ActivePositionStore:
+        def load_active_positions(self):
+            return expected
+
+    host = SimpleNamespace(redis=EmptyRedis(), db_store=ActivePositionStore())
+
+    assert ReconcileMixin._load_positions(host) == expected

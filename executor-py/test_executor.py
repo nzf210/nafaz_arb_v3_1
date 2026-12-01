@@ -497,3 +497,16 @@ def test_live_balance_check_ccxt_margin_adl_and_preflight():
     redis.ping = lambda: True
     assert run_preflight(redis, None, dry_run=True) is True
 
+
+
+
+def test_empty_redis_positions_cache_falls_back_to_database_count():
+    class ActivePositionStore:
+        def get_active_positions_count(self):
+            return 3
+
+    redis = MockRedis()
+    redis.set("core:positions", "[]")
+    consumer = SignalConsumer(redis, executor=None, db_store=ActivePositionStore())
+
+    assert consumer.get_open_positions_count() == 3

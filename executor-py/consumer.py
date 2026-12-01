@@ -233,7 +233,9 @@ class SignalConsumer:
         if raw:
             try:
                 positions = json.loads(raw)
-                return sum(1 for p in positions if float(p.get("qty", 0.0)) > 0)
+                # An empty Redis cache is not authoritative; fall back to durable storage.
+                if positions:
+                    return sum(1 for p in positions if float(p.get("qty", 0.0)) > 0)
             except Exception:
                 pass
         if self.db_store is not None and hasattr(self.db_store, "get_active_positions_count"):

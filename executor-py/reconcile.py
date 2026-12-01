@@ -26,7 +26,13 @@ class ReconcileMixin:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         if raw:
-            return json.loads(raw)
+            try:
+                positions = json.loads(raw)
+                # An empty Redis cache is not authoritative; fall back to durable storage.
+                if positions:
+                    return positions
+            except (TypeError, ValueError):
+                logger.warning("Invalid Redis positions cache; falling back to PostgreSQL")
         if self.db_store is not None and hasattr(self.db_store, "load_active_positions"):
             return self.db_store.load_active_positions()
         return []
