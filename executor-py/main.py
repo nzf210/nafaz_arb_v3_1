@@ -224,15 +224,15 @@ def main(argv: Optional[list[str]] = None) -> None:
     last_watchdog_ts = 0.0
     try:
         while True:
-        try:
-            msg = pubsub.get_message(timeout=1.0)
-            if msg and msg.get("data"):
-                res = consumer.process_signal(msg["data"])
-                logger.info("Signal processed: %s", res)
-        except Exception:
-            logger.exception("Signal processing failed; executor keeps running")
+            try:
+                msg = pubsub.get_message(timeout=1.0)
+                if msg and msg.get("data"):
+                    res = consumer.process_signal(msg["data"])
+                    logger.info("Signal processed: %s", res)
+            except Exception:
+                logger.exception("Signal processing failed; executor keeps running")
 
-        now = time.time()
+            now = time.time()
             if now - last_watchdog_ts >= watchdog_interval_sec:
                 for step_name, step in (
                     ("reconcile", watchdog.reconcile_positions),
@@ -250,7 +250,6 @@ def main(argv: Optional[list[str]] = None) -> None:
     finally:
         if directional_runtime is not None:
             directional_runtime.stop()
-
 
 if __name__ == "__main__":
     main()
