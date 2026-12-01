@@ -273,6 +273,21 @@ class DirectionalOrderExecutor:
                 position_id, "CANCELLED", "risk_or_allocation_budget_unavailable"
             )
 
+        if market_type == "spot":
+            try:
+                baseline = self.order_adapter.fetch_spot_base_balance(symbol)
+                self.db_store.update_directional_position(
+                    position_id, {"pre_entry_base_balance": baseline}
+                )
+            except Exception as exc:
+                self.position_manager.cancel_position(
+                    position_id, self.risk_manager,
+                    {"reason": f"spot_base_balance_snapshot_failed:{exc}"},
+                )
+                return DirectionalExecutionResult(
+                    position_id, "CANCELLED", f"spot_base_balance_snapshot_failed:{exc}"
+                )
+
         client_order_id = f"dir-{uuid.uuid4().hex[:24]}"
         try:
             order = self.order_adapter.place_entry(

@@ -134,6 +134,24 @@ class CCXTDirectionalOrderAdapter:
         result = self.exchange.fetch_order(order_id, symbol)
         return self._normalize(result, symbol, requested_quantity)
 
+    def fetch_spot_base_balance(self, symbol: str) -> float:
+        if self.market_type != "spot":
+            raise ValueError("base balance snapshot is only available for cash spot")
+        if not callable(getattr(self.exchange, "fetch_balance", None)):
+            raise RuntimeError("spot balance endpoint unavailable")
+        market = self.exchange.market(symbol)
+        base = market.get("base")
+        if not base:
+            raise RuntimeError("spot market base currency unavailable")
+        balance = self.exchange.fetch_balance()
+        total = balance.get("total", {}) if isinstance(balance, dict) else {}
+        if base not in total or total[base] is None:
+            raise RuntimeError(f"spot total balance missing for {base}")
+        value = float(total[base])
+        if not math.isfinite(value) or value < 0:
+            raise RuntimeError(f"invalid spot total balance for {base}")
+        return value
+
     def reduce_position(
         self, symbol: str, position_side: str, quantity: float
     ) -> NormalizedEntryOrder:
@@ -170,7 +188,10 @@ class CCXTDirectionalOrderAdapter:
                 normalized = self._normalize(final_order, symbol, quantity)
         return normalized
 
-    def close_position(self, symbol: str, position_side: str, quantity: float) -> tuple[Dict[str, Any], bool]:
+    def close_position(
+        self, symbol: str, position_side: str, quantity: float,
+        baseline_base_balance: Optional[float] = None,
+    ) -> tuple[Dict[str, Any], bool]:
         if not math.isfinite(quantity) or quantity <= 0:
             raise ValueError("close quantity must be finite and > 0")
         side = "sell" if position_side.upper() == "LONG" else "buy"
@@ -231,4 +252,8 @@ class CCXTDirectionalOrderAdapter:
         if base not in total or total[base] is None:
             return final_order, False
         remaining = float(total[base])
-        return final_order, remaining <= 1e-8
+        baseline = float(baseline_base_balance or 0.0)
+        if not math.isfinite(baseline) or baseline < 0 or remaining < baseline - 1e-8:
+            return final_order, False
+        bot_owned_remaining = max(0.0, remaining - baseline)
+        return final_order, bot_owned_remaining <= 1e-8

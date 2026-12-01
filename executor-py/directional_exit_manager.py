@@ -241,7 +241,8 @@ class DirectionalExitManager:
         current_position = self.position_manager._load_position(position["position_id"])
         try:
             order, flat = self.order_adapter.close_position(
-                current_position["symbol"], current_position["side"], quantity
+                current_position["symbol"], current_position["side"], quantity,
+                current_position.get("pre_entry_base_balance"),
             )
         except Exception as exc:
             self._halt(f"emergency_close_uncertain:{exc}")
@@ -600,7 +601,8 @@ class DirectionalExitManager:
             quantity = float(position["quantity"])
             try:
                 order, flat = self.order_adapter.close_position(
-                    position["symbol"], position["side"], quantity
+                    position["symbol"], position["side"], quantity,
+                    position.get("pre_entry_base_balance"),
                 )
             except Exception as exc:
                 self._mark_emergency(position_id, f"full_exit_failed:{exc}")

@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS directional_positions (
     risk_budget_usdt NUMERIC NOT NULL CHECK (risk_budget_usdt >= 0),
     reserved_risk_usdt NUMERIC NOT NULL DEFAULT 0 CHECK (reserved_risk_usdt >= 0),
     quantity NUMERIC NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+    pre_entry_base_balance NUMERIC,
     notional_usdt NUMERIC NOT NULL DEFAULT 0 CHECK (notional_usdt >= 0),
     realized_pnl_usdt NUMERIC,
     unrealized_pnl_usdt NUMERIC,
@@ -211,6 +212,7 @@ CREATE TABLE IF NOT EXISTS directional_positions (
     CHECK (parent_position_id IS NULL OR parent_position_id <> position_id)
 );
 
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS pre_entry_base_balance NUMERIC;
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS tp1_hit BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS last_exit_price NUMERIC;
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS entry_fee_usdt NUMERIC NOT NULL DEFAULT 0;
