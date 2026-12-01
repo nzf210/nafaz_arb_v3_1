@@ -203,6 +203,7 @@ class DirectionalPositionManager:
             PositionState.SIGNAL_VALIDATED.value,
             PositionState.RISK_APPROVED.value,
             PositionState.CLOSED.value,
+            PositionState.CANCELLED.value,
         }
         return [
             position for position in positions

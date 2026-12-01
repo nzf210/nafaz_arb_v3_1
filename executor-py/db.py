@@ -423,7 +423,7 @@ class PostgresStore:
             return []
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT * FROM directional_positions WHERE status <> 'CLOSED' ORDER BY created_at"
+                "SELECT * FROM directional_positions WHERE status NOT IN ('CLOSED', 'CANCELLED') ORDER BY created_at"
             )
             rows = cur.fetchall()
             columns = [column.name for column in cur.description]
