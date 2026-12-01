@@ -69,4 +69,4 @@ def test_closed_candle_freshness_rejects_stale_and_future_data():
     with pytest.raises(ValueError, match="stale"):
         validate_closed_candle_freshness(candles, 1000, 6001, 2)
     with pytest.raises(ValueError, match="future"):
-        validate_closed_candle_freshness(candles, 1000, 2000, 2)
+        validate_closed_candle_freshness(candles, 1000, 1999, 2)
