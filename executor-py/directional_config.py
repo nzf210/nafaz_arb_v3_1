@@ -1,0 +1,100 @@
+"""Fail-closed Directional Trading v1 configuration loader."""
+
+import math
+from pathlib import Path
+from typing import Any, Dict
+
+import yaml
+
+
+REQUIRED_NUMERIC = {
+    "regime.adx_sideways_max": (0, 100),
+    "regime.adx_weak_min": (0, 100),
+    "regime.adx_strong_min": (0, 100),
+    "regime.atr_pct_extreme_min": (0, None),
+    "entry.minimum_volume_ratio_15m": (0, None),
+    "stop.buffer_atr": (0, None),
+    "take_profit.minimum_net_reward_risk": (0, None),
+    "risk.risk_pct": (0, 1),
+    "risk.max_trade_risk_usdt": (0, None),
+    "risk.max_daily_loss_usdt": (0, None),
+    "risk.max_portfolio_risk_usdt": (0, None),
+    "execution_5m.body_threshold_pct": (0, None),
+    "execution_5m.volume_ratio_threshold": (0, None),
+    "execution_5m.max_chase_pct": (0, None),
+    "execution_5m.max_spread_pct": (0, None),
+    "execution_5m.max_slippage_pct": (0, None),
+    "execution_5m.min_depth_multiple": (0, None),
+    "execution_5m.market_urgency_threshold": (0, 1),
+    "execution_5m.tick_size": (0, None),
+}
+
+
+def _get_path(config: Dict[str, Any], path: str):
+    current = config
+    for key in path.split("."):
+        if not isinstance(current, dict) or key not in current:
+            raise ValueError(f"missing Directional Trading configuration: {path}")
+        current = current[key]
+    return current
+
+
+def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(config, dict):
+        raise ValueError("Directional Trading configuration must be a mapping")
+    if not config.get("enabled", False):
+        return config
+
+    symbols = config.get("symbols")
+    if not isinstance(symbols, list) or not symbols or any(not str(s).strip() for s in symbols):
+        raise ValueError("enabled Directional Trading requires a non-empty symbols list")
+    timeframes = config.get("timeframes") or {}
+    if timeframes != {
+        "regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"
+    }:
+        raise ValueError("Directional Trading timeframes must be 4h/1h/15m/5m")
+
+    exchanges = config.get("exchanges") or {}
+    if not exchanges.get("spot_long") or not exchanges.get("futures_short"):
+        raise ValueError("spot_long and futures_short exchanges must be configured")
+    if exchanges["spot_long"] == exchanges["futures_short"]:
+        # Same-venue use is allowed only if separately validated; do not assume it.
+        if not config.get("allow_same_exchange", False):
+            raise ValueError("same-exchange directional routing requires explicit allow_same_exchange")
+
+    for path, (minimum, maximum) in REQUIRED_NUMERIC.items():
+        value = _get_path(config, path)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"Directional Trading value must be finite numeric: {path}")
+        if value <= minimum or (maximum is not None and value > maximum):
+            raise ValueError(f"Directional Trading value outside allowed range: {path}")
+
+    if not (
+        config["regime"]["adx_sideways_max"]
+        < config["regime"]["adx_weak_min"]
+        <= config["regime"]["adx_strong_min"]
+    ):
+        raise ValueError("ADX thresholds must satisfy sideways < weak <= strong")
+    if config.get("risk", {}).get("total_allocation_usdt") != 50:
+        raise ValueError("combined directional allocation is fixed at USD 50")
+    indicators = config.get("indicators") or {}
+    for key in ("ema_fast_period", "ema_slow_period", "adx_period", "atr_period", "slope_lookback", "volume_lookback"):
+        value = indicators.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ValueError(f"invalid or missing indicator period: indicators.{key}")
+    if indicators["ema_fast_period"] >= indicators["ema_slow_period"]:
+        raise ValueError("EMA fast period must be below EMA slow period")
+    if indicators["adx_period"] < 2:
+        raise ValueError("ADX period must be >= 2")
+    return config
+
+
+def load_directional_config(path: str = "configs/directional_v1.yaml", enabled_override=None):
+    config_path = Path(path)
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Directional Trading config not found: {config_path}")
+    with config_path.open("r", encoding="utf-8") as handle:
+        config = yaml.safe_load(handle) or {}
+    if enabled_override is not None:
+        config["enabled"] = bool(enabled_override)
+    return validate_directional_config(config)

@@ -1,0 +1,60 @@
+import pytest
+
+from directional_config import load_directional_config, validate_directional_config
+
+
+def _valid_config():
+    return {
+        "enabled": True,
+        "symbols": ["BTC/USDT"],
+        "timeframes": {"regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"},
+        "exchanges": {"spot_long": "okx", "futures_short": "mexc"},
+        "regime": {
+            "adx_sideways_max": 15, "adx_weak_min": 20,
+            "adx_strong_min": 30, "atr_pct_extreme_min": 8,
+        },
+        "entry": {"minimum_volume_ratio_15m": 1.2},
+        "stop": {"buffer_atr": 0.5},
+        "take_profit": {"minimum_net_reward_risk": 1.2},
+        "risk": {
+            "risk_pct": 0.02, "max_trade_risk_usdt": 1,
+            "max_daily_loss_usdt": 2, "max_portfolio_risk_usdt": 3,
+            "total_allocation_usdt": 50,
+        },
+        "execution_5m": {
+            "body_threshold_pct": 0.5, "volume_ratio_threshold": 1.2,
+            "max_chase_pct": 0.5, "max_spread_pct": 0.2,
+            "max_slippage_pct": 0.1, "min_depth_multiple": 2,
+            "market_urgency_threshold": 0.8, "tick_size": 0.01,
+        },
+        "indicators": {
+            "ema_fast_period": 20, "ema_slow_period": 50,
+            "adx_period": 14, "atr_period": 14,
+            "slope_lookback": 5, "volume_lookback": 20,
+        },
+    }
+
+
+def test_disabled_config_does_not_enable_or_require_calibrated_thresholds():
+    config = validate_directional_config({"enabled": False})
+    assert config["enabled"] is False
+
+
+def test_enabled_config_requires_all_explicit_parameters():
+    with pytest.raises(ValueError, match="symbols"):
+        validate_directional_config({"enabled": True})
+
+
+def test_valid_enabled_config_is_accepted_and_fixed_allocation_enforced():
+    config = _valid_config()
+    assert validate_directional_config(config)["enabled"] is True
+    config["risk"]["total_allocation_usdt"] = 100
+    with pytest.raises(ValueError, match="USD 50"):
+        validate_directional_config(config)
+
+
+def test_config_loader_can_force_disable_without_thresholds(tmp_path):
+    path = tmp_path / "directional.yaml"
+    path.write_text("enabled: true\n", encoding="utf-8")
+    config = load_directional_config(str(path), enabled_override=False)
+    assert config["enabled"] is False

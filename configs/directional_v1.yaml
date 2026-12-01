@@ -1,0 +1,55 @@
+# Directional Trading v1 configuration template.
+# Keep enabled=false until all thresholds are calibrated with out-of-sample tests.
+enabled: false
+allow_same_exchange: false
+symbols: []
+
+timeframes:
+  regime: "4h"
+  structure: "1h"
+  entry: "15m"
+  execution: "5m"
+
+exchanges:
+  spot_long: null
+  futures_short: null
+
+indicators:
+  ema_fast_period: null
+  ema_slow_period: null
+  adx_period: null
+  atr_period: null
+  slope_lookback: null
+  volume_lookback: null
+
+regime:
+  adx_sideways_max: null
+  adx_weak_min: null
+  adx_strong_min: null
+  atr_pct_extreme_min: null
+
+entry:
+  minimum_volume_ratio_15m: null
+
+stop:
+  buffer_atr: null
+
+take_profit:
+  minimum_net_reward_risk: null
+
+risk:
+  risk_pct: null
+  max_trade_risk_usdt: null
+  max_daily_loss_usdt: null
+  max_portfolio_risk_usdt: null
+  total_allocation_usdt: 50
+
+execution_5m:
+  body_threshold_pct: null
+  volume_ratio_threshold: null
+  max_chase_pct: null
+  max_spread_pct: null
+  max_slippage_pct: null
+  min_depth_multiple: null
+  market_urgency_threshold: null
+  tick_size: null
