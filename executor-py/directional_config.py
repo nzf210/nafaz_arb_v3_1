@@ -119,6 +119,11 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     for route in equity_routes:
         if not isinstance(route, dict) or not route.get("exchange") or route.get("market_type") not in ("spot", "linear_perpetual"):
             raise ValueError("each equity route requires exchange and supported market_type")
+    balance_params = risk.get("balance_params") or {}
+    for route in equity_routes:
+        route_key = f"{route['exchange']}:{route['market_type']}"
+        if route_key not in balance_params or not isinstance(balance_params[route_key], dict):
+            raise ValueError(f"risk.balance_params must define explicit CCXT fetch_balance params for {route_key}")
     if config["exchanges"]["spot_long"] not in {r["exchange"] for r in equity_routes} and config["exchanges"]["futures_short"] not in {r["exchange"] for r in equity_routes}:
         raise ValueError("equity routes must include at least one configured strategy exchange")
     return config

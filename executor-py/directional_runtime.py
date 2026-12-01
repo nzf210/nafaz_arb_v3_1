@@ -24,7 +24,7 @@ from directional_recovery import DirectionalRecovery
 from directional_regime import RegimeThresholds
 from directional_risk import DirectionalRiskManager
 from directional_runner import DirectionalRunner, DirectionalRunnerConfig
-from directional_types import DirectionalAction
+from directional_regime import DirectionalAction
 from ccxt_directional_order_adapter import CCXTDirectionalOrderAdapter
 from ccxt_directional_protection import CCXTTriggerProtectionAdapter
 from ccxt_directional_state_provider import CCXTDirectionalExchangeStateProvider
@@ -61,7 +61,7 @@ class DirectionalRuntime:
     def start(self) -> None:
         report = self.recovery.recover()
         if not report.ready_for_new_entries:
-            logger.error("Directional recovery blocked new entries: %s", report.reason)
+            logger.error("Directional recovery blocked new entries: %s", report.issues)
         targets = (
             ("directional-entry-scan", self.runner.run_forever, self.scan_interval_seconds),
             ("directional-position-monitor", self.position_monitor.run_forever, self.position_monitor.interval_seconds),
@@ -266,7 +266,7 @@ def build_directional_runtime(
         db_store, redis_client, exchange_state_provider,
         quantity_tolerance=1e-8, stop_price_tolerance=1e-8,
     )
-    recovery = DirectionalRecovery(db_store, redis_client, reconciler)
+    recovery = DirectionalRecovery(reconciler, db_store)
     return DirectionalRuntime(
         runner, position_monitor, reconciler, recovery,
         scan_interval_seconds=float(cfg["runtime"]["scan_interval_seconds"]),

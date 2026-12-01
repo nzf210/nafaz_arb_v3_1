@@ -80,12 +80,20 @@ class DirectionalPositionMonitor:
                     pass
         return results
 
-    def run_forever(self) -> None:
-        while True:
-            started = self.clock()
+    def run_forever(
+        self, interval_seconds: float = None, stop_event=None, clock=None, sleeper=None
+    ) -> None:
+        interval = float(interval_seconds or self.interval_seconds)
+        now = clock or self.clock
+        sleep = sleeper or self.sleeper
+        while stop_event is None or not stop_event.is_set():
+            started = now()
             try:
                 self.scan_once()
             except Exception as exc:
                 self._halt(f"position_monitor_scan_failed:{exc}")
-            elapsed = max(0.0, self.clock() - started)
-            self.sleeper(max(0.0, self.interval_seconds - elapsed))
+            elapsed = max(0.0, now() - started)
+            if stop_event is None:
+                sleep(max(0.0, interval - elapsed))
+            else:
+                stop_event.wait(max(0.0, interval - elapsed))
