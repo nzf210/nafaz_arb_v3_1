@@ -153,28 +153,46 @@ class CCXTDirectionalOrderAdapter:
                 params.pop("tdMode", None)
             params.pop("reduceOnly", None)
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
+        order_id = order.get("id") if isinstance(order, dict) else None
+        if not order_id or not callable(getattr(self.exchange, "fetch_order", None)):
+            return order, False
+        try:
+            final_order = self.exchange.fetch_order(order_id, symbol)
+            normalized = self._normalize(final_order, symbol, quantity)
+        except Exception:
+            return order, False
+        if normalized.status != "closed" or normalized.filled_quantity + 1e-8 < quantity:
+            return final_order, False
+
         if self.market_type == "linear_perpetual":
             if not callable(getattr(self.exchange, "fetch_positions", None)):
-                return order, False
+                return final_order, False
             positions = self.exchange.fetch_positions([symbol])
             market = self.exchange.market(symbol)
             contract_size = float(market.get("contractSize") or 0)
             if contract_size <= 0:
-                return order, False
-            remaining = sum(
-                abs(float(item.get("contracts") or 0)) * contract_size
-                for item in positions
+                return final_order, False
+            matching = [
+                item for item in positions
                 if item.get("symbol") == symbol
                 and str(item.get("side") or "").lower() == position_side.lower()
+            ]
+            if any(item.get("contracts") is None for item in matching):
+                return final_order, False
+            remaining = sum(
+                abs(float(item["contracts"])) * contract_size for item in matching
             )
-            return order, remaining <= 1e-8
+            return final_order, remaining <= 1e-8
+
         if not callable(getattr(self.exchange, "fetch_balance", None)):
-            return order, False
+            return final_order, False
         market = self.exchange.market(symbol)
         base = market.get("base")
         if not base:
-            return order, False
+            return final_order, False
         balance = self.exchange.fetch_balance()
         total = balance.get("total", {}) if isinstance(balance, dict) else {}
-        remaining = float(total.get(base) or 0)
-        return order, remaining <= 1e-8
+        if base not in total or total[base] is None:
+            return final_order, False
+        remaining = float(total[base])
+        return final_order, remaining <= 1e-8
