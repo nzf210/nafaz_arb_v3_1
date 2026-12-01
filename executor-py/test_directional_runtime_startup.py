@@ -43,3 +43,138 @@ def test_directional_runtime_is_started_when_explicitly_enabled_live(monkeypatch
     result = main.start_directional_runtime(object(), object(), {"okx": object()}, False)
     assert result is runtime
     assert runtime.started is True
+
+
+def test_environment_parsers_and_preflight_paths(monkeypatch):
+    class GoodRedis:
+        def ping(self):
+            return True
+
+    class GoodDB:
+        def __init__(self):
+            self.schema_checked = False
+
+        def ensure_schema(self):
+            self.schema_checked = True
+
+        def load_profile_settings(self):
+            return {"default": {}}
+
+    monkeypatch.delenv("DRY_RUN", raising=False)
+    monkeypatch.delenv("CANARY_MAX_NOTIONAL_USDT", raising=False)
+    assert main._env_bool("DRY_RUN", True) is True
+    assert main._env_bool_optional("DRY_RUN") is None
+    assert main._env_float("CANARY_MAX_NOTIONAL_USDT", 20.0) == 20.0
+
+    db = GoodDB()
+    assert main.run_preflight(GoodRedis(), db, True) is True
+    assert db.schema_checked is True
+
+    class BrokenRedis:
+        def ping(self):
+            raise RuntimeError("redis unavailable")
+
+    monkeypatch.delenv("OKX_API_KEY", raising=False)
+    monkeypatch.delenv("BYBIT_API_KEY", raising=False)
+    monkeypatch.delenv("MEXC_API_KEY", raising=False)
+    assert main.run_preflight(BrokenRedis(), None, False) is False
+
+
+def test_build_ccxt_exchanges_uses_sandbox_and_skips_missing_credentials(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    created = []
+
+    class FakeClient:
+        def __init__(self, params):
+            self.params = params
+            self.sandbox = False
+            self.loaded = False
+            created.append(self)
+
+        def set_sandbox_mode(self, enabled):
+            self.sandbox = enabled
+
+        def load_markets(self):
+            self.loaded = True
+
+    fake_ccxt = SimpleNamespace(okx=FakeClient, bybit=FakeClient, mexc=FakeClient)
+    monkeypatch.setitem(sys.modules, "ccxt", fake_ccxt)
+    monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.setenv("OKX_API_KEY", "key")
+    monkeypatch.setenv("OKX_API_SECRET", "secret")
+    monkeypatch.setenv("OKX_PASSPHRASE", "pass")
+    monkeypatch.delenv("BYBIT_API_KEY", raising=False)
+    monkeypatch.delenv("BYBIT_API_SECRET", raising=False)
+    monkeypatch.setenv("MEXC_API_KEY", "mexc-key")
+    monkeypatch.setenv("MEXC_API_SECRET", "mexc-secret")
+
+    exchanges = main.build_ccxt_exchanges(load_markets=True)
+    assert set(exchanges) == {"okx", "mexc"}
+    assert len(created) == 2
+    assert all(client.sandbox and client.loaded for client in created)
+    assert all(client.params["enableRateLimit"] is True for client in created)
+
+
+def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
+    class FakePubsub:
+        def subscribe(self, channel):
+            self.channel = channel
+
+        def get_message(self, timeout):
+            raise KeyboardInterrupt()
+
+    class FakeRedis:
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            return cls()
+
+        def pubsub(self, **kwargs):
+            return FakePubsub()
+
+    class FakeRuntime:
+        def __init__(self):
+            self.started = True
+            self.stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    class FakeTelegram:
+        def __init__(self, **kwargs):
+            self.send = lambda message: None
+
+        def start(self):
+            return None
+
+    class FakeExecutor:
+        def __init__(self, **kwargs):
+            pass
+
+    class FakeConsumer:
+        def __init__(self, **kwargs):
+            pass
+
+        def process_signal(self, signal):
+            return None
+
+    class FakeWatchdog:
+        def __init__(self, **kwargs):
+            self.reconcile_positions = lambda: None
+            self.check_margin_ratios = lambda: None
+            self.check_adl_indicators = lambda: None
+            self.check_exit_conditions = lambda: None
+
+    runtime = FakeRuntime()
+    monkeypatch.setattr(main.redis.Redis, "from_url", FakeRedis.from_url)
+    monkeypatch.setattr(main, "PostgresStore", lambda dsn: None)
+    monkeypatch.setattr(main, "start_directional_runtime", lambda *a: runtime)
+    monkeypatch.setattr(main, "TelegramBot", FakeTelegram)
+    monkeypatch.setattr(main, "DeltaNeutralExecutor", FakeExecutor)
+    monkeypatch.setattr(main, "SignalConsumer", FakeConsumer)
+    monkeypatch.setattr(main, "RiskWatchdog", FakeWatchdog)
+    monkeypatch.setenv("DRY_RUN", "true")
+    monkeypatch.setenv("DATABASE_URL", "")
+    main.main([])
+    assert runtime.stopped is True
