@@ -34,6 +34,8 @@ class FakeExchange:
         self.orders.append(order)
         if order_type == "market" and side == "sell" and not params.get("reduceOnly", False):
             self.spot_total = max(0.0, self.spot_total - amount)
+        if order_type == "market" and params.get("reduceOnly", False):
+            self.position_qty = max(0.0, self.position_qty - amount * 0.001)
         return order
 
     def fetch_order(self, order_id, symbol):
@@ -45,7 +47,7 @@ class FakeExchange:
         return order
 
     def fetch_positions(self, symbols):
-        return [{"symbol": symbols[0], "side": "short", "contracts": 0}]
+        return [{"symbol": symbols[0], "side": "short", "contracts": self.position_qty / 0.001}]
 
     def fetch_balance(self):
         return {"total": {"BTC": self.spot_total}}

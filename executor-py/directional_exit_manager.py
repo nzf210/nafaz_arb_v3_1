@@ -250,13 +250,43 @@ class DirectionalExitManager:
                 position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
                 f"emergency_close_uncertain:{exc}", quantity,
             )
+        if flat and order is None:
+            try:
+                self._event(position["position_id"], "EMERGENCY_POSITION_ALREADY_FLAT", {
+                    "reason": reason, "pnl_status": "INCOMPLETE",
+                })
+                self._update(position["position_id"], {
+                    "quantity": 0.0, "pnl_status": "INCOMPLETE",
+                    "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
+                    "exit_reason": reason,
+                })
+                self.position_manager.close_position(
+                    position["position_id"], self.risk_manager,
+                    {"exit_reason": reason, "exchange_flat_verified": True, "pnl_status": "INCOMPLETE"},
+                )
+            except Exception as exc:
+                self._halt(f"already_flat_finalize_failed:{exc}")
+                return ExitExecutionResult(
+                    position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
+                    "exchange_flat_but_database_finalize_failed",
+                )
+            return ExitExecutionResult(
+                position["position_id"], "EMERGENCY_CLOSE", "CLOSED",
+                "exchange_already_flat_pnl_incomplete", quantity, 0.0,
+            )
         recorded = self._record_raw_order(position, order, "EMERGENCY_EXIT")
         if flat and recorded:
             raw_info = order.get("info") if isinstance(order.get("info"), dict) else {}
             average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")
             exit_price = float(average) if average not in (None, "") else None
-            if not self._record_pnl_event(
-                current_position, str(order.get("id") or ""), exit_price, quantity, order
+            filled_raw = float(order.get("filled") or 0.0)
+            filled_quantity = (
+                self.order_adapter._order_amount_to_base(position["symbol"], filled_raw)
+                if self.order_adapter.market_type == "linear_perpetual"
+                else filled_raw
+            )
+            if filled_quantity > 0 and not self._record_pnl_event(
+                current_position, str(order.get("id") or ""), exit_price, filled_quantity, order
             ):
                 self._halt("emergency_close_pnl_event_persistence_failed")
                 return ExitExecutionResult(
@@ -265,8 +295,10 @@ class DirectionalExitManager:
                     order_id=str(order.get("id") or ""),
                 )
             updates = self._finalize_pnl(
-                current_position, exit_price, quantity, order, reason, 0.0
-            )
+                current_position, exit_price, filled_quantity, order, reason, 0.0
+            ) if filled_quantity > 0 else {
+                "quantity": 0.0, "pnl_status": "INCOMPLETE", "exit_reason": reason,
+            }
             updates.update({
                 "protection_status": "NOT_REQUIRED",
                 "exchange_stop_order_id": None,
@@ -293,6 +325,19 @@ class DirectionalExitManager:
         return ExitExecutionResult(
             position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
             "emergency_close_not_verified_or_not_persisted", quantity,
+        )
+
+    def retry_emergency_exit(self, position_id: str) -> ExitExecutionResult:
+        position = self.position_manager._load_position(position_id)
+        if PositionState(position["status"]) != PositionState.EMERGENCY_EXIT:
+            return ExitExecutionResult(
+                position_id, "EMERGENCY_RECOVERY", str(position["status"]),
+                "position_is_not_in_emergency_exit",
+            )
+        quantity = float(position.get("quantity") or 0.0)
+        return self._emergency_close(
+            position, quantity if quantity > 0 else None,
+            "emergency_exit_recovery_retry",
         )
 
     def _record_pnl_event(

@@ -170,3 +170,12 @@ def test_thesis_invalidation_exits_and_unverified_close_keeps_emergency_state():
     assert result.status == "EMERGENCY_EXIT"
     assert store.position["status"] == "EMERGENCY_EXIT"
     assert redis.get("core:kill_switch") == "true"
+
+
+
+def test_emergency_exit_retry_closes_position_and_releases_budget():
+    manager, store, protection, redis = _manager(status="EMERGENCY_EXIT")
+    result = manager.retry_emergency_exit("p1")
+    assert result.status == "CLOSED"
+    assert store.position["status"] == "CLOSED"
+    assert store.position["quantity"] == 0

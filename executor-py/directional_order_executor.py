@@ -157,6 +157,31 @@ class DirectionalOrderExecutor:
                 quantity, entry_order_id, protection, False,
             )
         close_side = "sell" if position_side == "LONG" else "buy"
+        if flat and close_order is None:
+            try:
+                self.db_store.record_directional_event(
+                    position_id, "EMERGENCY_POSITION_ALREADY_FLAT",
+                    {"reason": "exchange_flat_verified", "pnl_status": "INCOMPLETE"},
+                )
+                self.db_store.update_directional_position(position_id, {
+                    "quantity": 0.0, "pnl_status": "INCOMPLETE",
+                    "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
+                })
+                self.position_manager.close_position(
+                    position_id, self.risk_manager,
+                    {"exit_reason": "emergency_position_already_flat", "pnl_status": "INCOMPLETE"},
+                )
+            except Exception as exc:
+                self._halt(f"already_flat_finalize_failed:{exc}")
+                return DirectionalExecutionResult(
+                    position_id, "CLOSED_RISK_RELEASE_PENDING",
+                    "exchange_flat_but_database_finalize_failed",
+                    quantity, entry_order_id, protection, True,
+                )
+            return DirectionalExecutionResult(
+                position_id, "CLOSED", "exchange_already_flat_pnl_incomplete",
+                quantity, entry_order_id, protection, True,
+            )
         recorded = self._record_close_order(
             position_id, exchange, symbol, close_side, quantity, close_order
         )

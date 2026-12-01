@@ -204,25 +204,57 @@ class CCXTDirectionalOrderAdapter:
             if callable(getattr(self.exchange, "cancel_order", None)):
                 self.exchange.cancel_order(order_id, symbol)
                 final_order = self.exchange.fetch_order(order_id, symbol)
-                normalized = self._normalize(final_order, symbol, quantity)
+                normalized = self._normalize(final_order, symbol, close_quantity)
         return normalized
 
+    def _perpetual_base_position_qty(self, symbol: str, position_side: str) -> float:
+        if not callable(getattr(self.exchange, "fetch_positions", None)):
+            raise RuntimeError("perpetual position endpoint unavailable")
+        positions = self.exchange.fetch_positions([symbol])
+        if not isinstance(positions, list):
+            raise RuntimeError("perpetual position response is invalid")
+        market = self.exchange.market(symbol)
+        contract_size = float(market.get("contractSize") or 0)
+        if not math.isfinite(contract_size) or contract_size <= 0:
+            raise RuntimeError("invalid contract size for perpetual position verification")
+        total = 0.0
+        for item in positions:
+            if item.get("symbol") != symbol:
+                continue
+            raw_side = str(item.get("side") or "").lower()
+            if raw_side not in ("long", "short"):
+                raise RuntimeError("perpetual position side is unavailable")
+            if raw_side != position_side.lower():
+                continue
+            contracts = item.get("contracts")
+            if contracts is None:
+                raise RuntimeError("perpetual position quantity is unavailable")
+            contracts = float(contracts)
+            if not math.isfinite(contracts) or contracts < 0:
+                raise RuntimeError("perpetual position quantity is invalid")
+            total += contracts * contract_size
+        return total
+
     def close_position(
-        self, symbol: str, position_side: str, quantity: float,
+        self, symbol: str, position_side: str, quantity: Optional[float],
         baseline_base_balance: Optional[float] = None,
-    ) -> tuple[Dict[str, Any], bool]:
-        if not math.isfinite(quantity) or quantity <= 0:
-            raise ValueError("close quantity must be finite and > 0")
+    ) -> tuple[Optional[Dict[str, Any]], bool]:
+        if quantity is not None and (not math.isfinite(quantity) or quantity < 0):
+            raise ValueError("close quantity must be finite and >= 0")
         side = "sell" if position_side.upper() == "LONG" else "buy"
         if self.market_type == "spot":
             owned_quantity = self._bot_owned_spot_balance(
                 symbol, baseline_base_balance
             )
-            if owned_quantity + 1e-8 < quantity:
-                raise RuntimeError(
-                    "bot-owned spot inventory is insufficient; refusing to sell pre-existing holdings"
-                )
-        amount = self._base_to_order_amount(symbol, quantity)
+            if owned_quantity <= 1e-8:
+                return None, True
+            close_quantity = min(quantity, owned_quantity) if quantity else owned_quantity
+        else:
+            actual_quantity = self._perpetual_base_position_qty(symbol, position_side)
+            if actual_quantity <= 1e-8:
+                return None, True
+            close_quantity = min(quantity, actual_quantity) if quantity else actual_quantity
+        amount = self._base_to_order_amount(symbol, close_quantity)
         params = dict(self.extra_params)
         if self.market_type == "linear_perpetual":
             params["reduceOnly"] = True
@@ -245,27 +277,14 @@ class CCXTDirectionalOrderAdapter:
             normalized = self._normalize(final_order, symbol, quantity)
         except Exception:
             return order, False
-        if normalized.status != "closed" or normalized.filled_quantity + 1e-8 < quantity:
+        if normalized.status != "closed" or normalized.filled_quantity + 1e-8 < close_quantity:
             return final_order, False
 
         if self.market_type == "linear_perpetual":
-            if not callable(getattr(self.exchange, "fetch_positions", None)):
+            try:
+                remaining = self._perpetual_base_position_qty(symbol, position_side)
+            except Exception:
                 return final_order, False
-            positions = self.exchange.fetch_positions([symbol])
-            market = self.exchange.market(symbol)
-            contract_size = float(market.get("contractSize") or 0)
-            if contract_size <= 0:
-                return final_order, False
-            matching = [
-                item for item in positions
-                if item.get("symbol") == symbol
-                and str(item.get("side") or "").lower() == position_side.lower()
-            ]
-            if any(item.get("contracts") is None for item in matching):
-                return final_order, False
-            remaining = sum(
-                abs(float(item["contracts"])) * contract_size for item in matching
-            )
             return final_order, remaining <= 1e-8
 
         if not callable(getattr(self.exchange, "fetch_balance", None)):
@@ -279,7 +298,7 @@ class CCXTDirectionalOrderAdapter:
         if base not in total or total[base] is None:
             return final_order, False
         remaining = float(total[base])
-        baseline = float(baseline_base_balance or 0.0)
+        baseline = float(baseline_base_balance)
         if not math.isfinite(baseline) or baseline < 0 or remaining < baseline - 1e-8:
             return final_order, False
         bot_owned_remaining = max(0.0, remaining - baseline)

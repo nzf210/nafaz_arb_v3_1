@@ -42,13 +42,29 @@ class DirectionalPositionMonitor:
             PositionState.PROTECTED.value,
             PositionState.PARTIAL_EXIT.value,
             PositionState.TRAILING.value,
+            PositionState.EMERGENCY_EXIT.value,
         }
         for position in positions:
-            if position.get("status") not in monitorable:
+            status = position.get("status")
+            if status not in monitorable:
                 continue
             key = (str(position["exchange"]), str(position["market_type"]))
             provider = self.market_data_providers.get(key)
             exit_manager = self.exit_managers.get((*key, str(position["symbol"]))) or self.exit_managers.get(key)
+            if status == PositionState.EMERGENCY_EXIT.value:
+                if exit_manager is None or not callable(getattr(exit_manager, "retry_emergency_exit", None)):
+                    reason = f"missing_emergency_recovery_dependency:{key}"
+                    self._halt(reason)
+                    self.db_store.record_directional_event(
+                        position["position_id"], "EMERGENCY_RECOVERY_UNAVAILABLE",
+                        {"reason": reason},
+                    )
+                    continue
+                try:
+                    results.append(exit_manager.retry_emergency_exit(position["position_id"]))
+                except Exception as exc:
+                    self._halt(f"emergency_recovery_failed:{exc}")
+                continue
             if provider is None or exit_manager is None:
                 reason = f"missing_exit_monitor_dependencies:{key}"
                 self._halt(reason)

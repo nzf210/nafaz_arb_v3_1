@@ -82,3 +82,22 @@ def test_monitor_ignores_positions_not_yet_protected():
     }])
     monitor = DirectionalPositionMonitor(store, {}, {}, FakeRedis())
     assert monitor.scan_once() == []
+
+
+
+def test_monitor_retries_emergency_exit_even_when_market_data_is_unavailable():
+    store = FakeStore([{
+        "position_id": "p4", "status": "EMERGENCY_EXIT",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+    }])
+    class EmergencyManager(FakeExitManager):
+        def retry_emergency_exit(self, position_id):
+            self.calls.append({"position_id": position_id, "retry": True})
+            return SimpleNamespace(status="CLOSED")
+    manager = EmergencyManager()
+    monitor = DirectionalPositionMonitor(
+        store, {}, {("okx", "spot"): manager}, FakeRedis(),
+    )
+    result = monitor.scan_once()
+    assert result[0].status == "CLOSED"
+    assert manager.calls == [{"position_id": "p4", "retry": True}]
