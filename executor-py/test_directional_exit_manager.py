@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from directional_exit_manager import DirectionalExitManager
+from directional_protection import NormalizedProtectiveOrder
 from directional_lifecycle import PositionState
 from directional_regime import MarketRegime
 
@@ -56,7 +57,7 @@ class FakeRisk:
 class FakeOrderAdapter:
     market_type = "spot"
 
-    def __init__(self, partial_fill=0.5, close_flat=True):
+    def __init__(self, partial_fill=1.0, close_flat=True):
         self.partial_fill = partial_fill
         self.close_flat = close_flat
 
@@ -86,17 +87,15 @@ class FakeProtection:
 
     def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
         self.calls.append(("place", quantity, trigger_price))
-        return SimpleNamespace(
-            order_id="stop-new", symbol=symbol, order_type="stop_market",
-            side=side, quantity=quantity, trigger_price=trigger_price,
-            reduce_only=reduce_only, status="open",
+        return NormalizedProtectiveOrder(
+            "stop-new", symbol, "stop_market", side, quantity,
+            trigger_price, reduce_only, "open",
         ) if self.place_ok else None
 
     def fetch_stop_order(self, order_id, symbol):
-        return SimpleNamespace(
-            order_id=order_id, symbol=symbol, order_type="stop_market",
-            side="sell", quantity=0.5, trigger_price=90,
-            reduce_only=True, status="open",
+        return NormalizedProtectiveOrder(
+            order_id, symbol, "stop_market", "sell", 0.5,
+            90, True, "open",
         )
 
 

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import math
+import time
 from typing import Any, Optional
 
 from directional_exit_policy import ExitAction, evaluate_directional_exit
@@ -60,7 +61,7 @@ class DirectionalExitManager:
         self.minimum_quantity = minimum_quantity
         self.tp1_fraction = tp1_fraction
         self.price_tolerance = price_tolerance
-        self.clock_ms = clock_ms or __import__("time").time_ns
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
 
     def _halt(self, reason: str) -> None:
         current = self.redis.get("core:kill_switch_reason")
@@ -89,7 +90,7 @@ class DirectionalExitManager:
             "order_type": order.order_type,
             "requested_qty": order.requested_quantity,
             "filled_qty": order.filled_quantity,
-            "reduce_only": self.order_adapter.market_type == "linear_perpetual",
+            "reduce_only": True,
             "trigger_price": None,
             "status": order.status,
             "raw_response": order.raw_response,
@@ -216,11 +217,31 @@ class DirectionalExitManager:
                 position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
                 f"emergency_close_uncertain:{exc}", quantity,
             )
-        if flat and self._record_raw_order(position, order, "EMERGENCY_EXIT"):
-            self.position_manager.close_position(
-                position["position_id"], self.risk_manager,
-                {"exit_reason": reason, "emergency_close_verified": True},
+        recorded = self._record_raw_order(position, order, "EMERGENCY_EXIT")
+        if flat and recorded:
+            raw_info = order.get("info") if isinstance(order.get("info"), dict) else {}
+            average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")
+            exit_price = float(average) if average not in (None, "") else None
+            updates = self._finalize_pnl(
+                position, exit_price, quantity, order, reason, 0.0
             )
+            updates.update({
+                "protection_status": "NOT_REQUIRED",
+                "exchange_stop_order_id": None,
+            })
+            try:
+                self._update(position["position_id"], updates)
+                self.position_manager.close_position(
+                    position["position_id"], self.risk_manager,
+                    {"exit_reason": reason, "emergency_close_verified": True},
+                )
+            except Exception as exc:
+                self._halt(f"emergency_close_database_finalize_failed:{exc}")
+                return ExitExecutionResult(
+                    position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
+                    "exchange_flat_but_database_finalize_failed", quantity,
+                    order_id=str(order.get("id") or ""),
+                )
             return ExitExecutionResult(
                 position["position_id"], "EMERGENCY_CLOSE", "CLOSED",
                 "emergency_close_verified", quantity, 0.0,
@@ -244,10 +265,10 @@ class DirectionalExitManager:
             "realized_pnl_usdt": realized,
             "exit_fee_usdt": exit_fees,
             "last_exit_price": exit_price,
-            "pnl_status": "INCOMPLETE" if not fee_known or True else "ESTIMATED",
+            "pnl_status": "INCOMPLETE",
             "quantity": remaining_quantity,
             "exit_reason": exit_reason if remaining_quantity <= 1e-10 else position.get("exit_reason"),
-            "closed_at_ms": self.clock_ms() // 1_000_000 if remaining_quantity <= 1e-10 else position.get("closed_at_ms"),
+            "closed_at_ms": self.clock_ms() if remaining_quantity <= 1e-10 else position.get("closed_at_ms"),
         }
 
     def process_update(
@@ -328,7 +349,18 @@ class DirectionalExitManager:
                     order.order_id, stop.order_id,
                 )
             if not self._record_normalized_order(position, order, "TP1"):
-                return self._emergency_close(position, remaining, "tp1_order_persistence_failed")
+                pnl_updates = self._finalize_pnl(
+                    position, order.average_price, filled, order.raw_response, "TP1", remaining
+                )
+                pnl_updates.update({
+                    "exchange_stop_order_id": None,
+                    "protection_status": "FAILED",
+                })
+                self._update(position_id, pnl_updates)
+                return self._emergency_close(
+                    {**position, "quantity": remaining}, remaining,
+                    "tp1_order_persistence_failed",
+                )
             exit_price = order.average_price
             pnl_updates = self._finalize_pnl(
                 position, exit_price, filled, order.raw_response, "TP1", remaining
@@ -339,6 +371,10 @@ class DirectionalExitManager:
                     position, remaining, float(position["current_sl"]), f"tp1-{position_id}-sl"
                 )
                 if stop is None:
+                    pnl_updates.update({
+                        "exchange_stop_order_id": None,
+                        "protection_status": "FAILED",
+                    })
                     self._update(position_id, pnl_updates)
                     return self._emergency_close(
                         {**position, "quantity": remaining}, remaining,
@@ -388,6 +424,10 @@ class DirectionalExitManager:
                 f"trail-{position_id}-{self.clock_ms()}",
             )
             if stop is None:
+                self._update(position_id, {
+                    "exchange_stop_order_id": None,
+                    "protection_status": "FAILED",
+                })
                 return self._emergency_close(
                     position, float(position["quantity"]), "trailing_stop_replacement_failed"
                 )
@@ -436,11 +476,13 @@ class DirectionalExitManager:
                     position_id, decision.action.value, "EMERGENCY_EXIT",
                     f"full_exit_failed:{exc}", quantity,
                 )
-            if not flat or not self._record_raw_order(position, order, "EXIT"):
+            recorded = self._record_raw_order(position, order, "EXIT")
+            if not flat or not recorded:
                 self._mark_emergency(position_id, "full_exit_not_verified_or_not_persisted")
                 return ExitExecutionResult(
                     position_id, decision.action.value, "EMERGENCY_EXIT",
                     "full_exit_not_verified_or_not_persisted", quantity,
+                    order_id=str(order.get("id") or ""),
                 )
             raw_info = order.get("info") if isinstance(order.get("info"), dict) else {}
             average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")

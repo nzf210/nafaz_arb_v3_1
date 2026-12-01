@@ -162,7 +162,13 @@ class CCXTDirectionalOrderAdapter:
         if not order_id or not callable(getattr(self.exchange, "fetch_order", None)):
             return self._normalize(order, symbol, quantity)
         final_order = self.exchange.fetch_order(order_id, symbol)
-        return self._normalize(final_order, symbol, quantity)
+        normalized = self._normalize(final_order, symbol, quantity)
+        if normalized.status not in ("closed", "canceled", "cancelled", "expired", "rejected"):
+            if callable(getattr(self.exchange, "cancel_order", None)):
+                self.exchange.cancel_order(order_id, symbol)
+                final_order = self.exchange.fetch_order(order_id, symbol)
+                normalized = self._normalize(final_order, symbol, quantity)
+        return normalized
 
     def close_position(self, symbol: str, position_side: str, quantity: float) -> tuple[Dict[str, Any], bool]:
         if not math.isfinite(quantity) or quantity <= 0:
