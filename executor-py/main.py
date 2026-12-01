@@ -14,6 +14,8 @@ from db import PostgresStore
 from execution import DeltaNeutralExecutor
 from telegram_bot import TelegramBot
 from watchdog import RiskWatchdog, TelegramNotifier
+from directional_config import load_directional_config
+from directional_runtime import build_directional_runtime
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -119,6 +121,33 @@ def run_preflight(redis_client: Any, db_store: Optional[PostgresStore], dry_run:
     return ok
 
 
+
+
+def start_directional_runtime(
+    redis_client: Any,
+    db_store: Optional[PostgresStore],
+    exchanges: Dict[str, Any],
+    dry_run: bool,
+):
+    """Start opt-in directional workers; never silently simulate live exchange execution."""
+    config_path = os.getenv("DIRECTIONAL_CONFIG_PATH", "configs/directional_v1.yaml")
+    enabled_override = _env_bool_optional("DIRECTIONAL_TRADING_ENABLED")
+    config = load_directional_config(config_path, enabled_override=enabled_override)
+    if not config.get("enabled"):
+        logger.info("Directional Trading is disabled")
+        return None
+    if dry_run:
+        raise RuntimeError(
+            "Directional Trading is enabled but DRY_RUN=true; refusing to start "
+            "a live-order runtime without explicit live-mode configuration"
+        )
+    if db_store is None:
+        raise RuntimeError("Directional Trading requires PostgreSQL persistence")
+    runtime = build_directional_runtime(config, db_store, redis_client, exchanges)
+    runtime.start()
+    logger.info("Directional Trading runtime started")
+    return runtime
+
 def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="nafaz_arb v3.1 Executor & Watchdog")
     parser.add_argument("--preflight", action="store_true", help="Run connectivity & readiness checks then exit")
@@ -148,6 +177,9 @@ def main(argv: Optional[list[str]] = None) -> None:
         )
 
     exchanges = {} if dry_run else build_ccxt_exchanges(load_markets=True)
+    directional_runtime = start_directional_runtime(
+        redis_client, db_store, exchanges, dry_run
+    )
     tg_bot = TelegramBot(
         dry_run=dry_run,
         redis_client=redis_client,
@@ -190,7 +222,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     )
 
     last_watchdog_ts = 0.0
-    while True:
+    try:
+        while True:
         try:
             msg = pubsub.get_message(timeout=1.0)
             if msg and msg.get("data"):
@@ -200,18 +233,23 @@ def main(argv: Optional[list[str]] = None) -> None:
             logger.exception("Signal processing failed; executor keeps running")
 
         now = time.time()
-        if now - last_watchdog_ts >= watchdog_interval_sec:
-            for step_name, step in (
-                ("reconcile", watchdog.reconcile_positions),
-                ("margin", watchdog.check_margin_ratios),
-                ("adl", watchdog.check_adl_indicators),
-                ("exits", watchdog.check_exit_conditions),
-            ):
-                try:
-                    step()
-                except Exception:
-                    logger.exception("Watchdog step failed: %s (loop continues)", step_name)
-            last_watchdog_ts = now
+            if now - last_watchdog_ts >= watchdog_interval_sec:
+                for step_name, step in (
+                    ("reconcile", watchdog.reconcile_positions),
+                    ("margin", watchdog.check_margin_ratios),
+                    ("adl", watchdog.check_adl_indicators),
+                    ("exits", watchdog.check_exit_conditions),
+                ):
+                    try:
+                        step()
+                    except Exception:
+                        logger.exception("Watchdog step failed: %s (loop continues)", step_name)
+                last_watchdog_ts = now
+    except KeyboardInterrupt:
+        logger.info("Shutdown requested")
+    finally:
+        if directional_runtime is not None:
+            directional_runtime.stop()
 
 
 if __name__ == "__main__":
