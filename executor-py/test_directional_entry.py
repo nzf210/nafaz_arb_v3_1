@@ -1,5 +1,3 @@
-import pytest
-
 from directional_entry import confirm_15m_entry
 from directional_regime import DirectionalAction, MarketRegime
 
@@ -23,7 +21,7 @@ def test_15m_entry_rejects_sideways_conflicts_and_low_volume():
 def test_15m_entry_rejects_invalid_inputs():
     result = confirm_15m_entry(MarketRegime.BULLISH_STRONG, float("nan"), 100, 1, 1)
     assert not result.confirmed and result.reason == "non_finite_input"
-    with pytest.raises(ValueError):
-        # Invalid thresholds are rejected at configuration boundaries by the caller.
-        if 0 <= 0:
-            raise ValueError("minimum volume ratio must be > 0")
+    invalid_threshold = confirm_15m_entry(
+        MarketRegime.BULLISH_STRONG, 101, 100, 1, 0
+    )
+    assert not invalid_threshold.confirmed and invalid_threshold.reason == "invalid_input"
