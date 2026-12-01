@@ -122,7 +122,10 @@ class CCXTTriggerProtectionAdapter:
         else:
             if str(params.get("tdMode", "cash")).lower() != "cash" or "marginMode" in params:
                 raise RuntimeError("cash spot protective stop cannot use margin mode")
-            params["tdMode"] = "cash"
+            if str(getattr(self.exchange, "id", "")).lower() == "okx":
+                params["tdMode"] = "cash"
+            else:
+                params.pop("tdMode", None)
             params.pop("reduceOnly", None)
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
         return self._normalize(order, symbol)
