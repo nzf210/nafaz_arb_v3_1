@@ -415,7 +415,7 @@ def test_postgres_store_integration_with_consumer_and_watchdog():
     # Duplicate open position on same base_asset is rejected
     dup_res = consumer.process_signal(sig)
     assert dup_res["status"] == "REJECTED"
-    assert dup_res["reason"] == "duplicate_signal"
+    assert dup_res["reason"] == "position_already_open"
 
     # Watchdog loads positions from Postgres fallback when Redis core:positions is cleared
     redis.delete("core:positions")
@@ -610,7 +610,9 @@ def test_signal_claim_is_atomic_and_redis_fallback_is_idempotent():
         db_store=store,
     )
     sig = make_valid_signal()
-    assert consumer._claim_signal_once(sig) is False
+    result = consumer.process_signal(sig)
+    assert result["status"] == "REJECTED"
+    assert result["reason"] == "duplicate_signal"
     assert store.calls == 1
     assert len(ex_okx.orders) == 0
 
