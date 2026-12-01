@@ -57,7 +57,9 @@ def test_execution_optimizer_fails_closed_when_market_data_is_unavailable():
 def test_execution_optimizer_rejects_stale_5m_candles():
     exchange = FakeExchange()
     optimizer = CCXTExecutionOptimizer(
-        exchange, URGENCY_CONFIG, EXECUTION_CONFIG,
+        exchange,
+        ExecutionUrgencyConfig(3, 0.2, 1.2, 1.0),
+        ExecutionConfig(0.5, 0.5, 2, 0.8, 0.1),
         max_candle_staleness_intervals=2,
         clock_ms=lambda: 100_000_000,
     )
