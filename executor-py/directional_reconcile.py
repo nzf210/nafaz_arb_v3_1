@@ -1,0 +1,135 @@
+"""Fail-closed reconciliation of durable directional positions and exchange state."""
+
+from dataclasses import dataclass
+import math
+from typing import Any, Dict, List, Protocol, Sequence
+
+from directional_protection import NormalizedProtectiveOrder, verify_protective_order
+
+
+@dataclass(frozen=True)
+class ExchangePosition:
+    symbol: str
+    side: str
+    quantity: float
+
+
+@dataclass(frozen=True)
+class ReconciliationIssue:
+    position_id: str
+    issue_type: str
+    details: str
+
+
+class DirectionalExchangeStateProvider(Protocol):
+    def fetch_positions(self, exchange: str, symbol: str) -> Sequence[ExchangePosition]: ...
+    def fetch_stop_order(
+        self, exchange: str, order_id: str, symbol: str
+    ) -> NormalizedProtectiveOrder: ...
+
+
+class DirectionalReconciler:
+    def __init__(
+        self,
+        db_store: Any,
+        redis_client: Any,
+        exchange_provider: DirectionalExchangeStateProvider,
+        quantity_tolerance: float = 1e-8,
+        stop_price_tolerance: float = 0.0,
+    ):
+        if not math.isfinite(quantity_tolerance) or quantity_tolerance < 0:
+            raise ValueError("quantity_tolerance must be finite and >= 0")
+        if not math.isfinite(stop_price_tolerance) or stop_price_tolerance < 0:
+            raise ValueError("stop_price_tolerance must be finite and >= 0")
+        self.db_store = db_store
+        self.redis = redis_client
+        self.exchange_provider = exchange_provider
+        self.quantity_tolerance = quantity_tolerance
+        self.stop_price_tolerance = stop_price_tolerance
+
+    def _halt_new_entries(self, reason: str) -> None:
+        self.redis.set("core:kill_switch", "true")
+        self.redis.set("core:kill_switch_reason", f"auto:directional_reconciliation:{reason}")
+
+    def _clear_own_halt(self) -> None:
+        reason = self.redis.get("core:kill_switch_reason")
+        if isinstance(reason, bytes):
+            reason = reason.decode("utf-8")
+        if str(reason or "").startswith("auto:directional_reconciliation:"):
+            self.redis.set("core:kill_switch", "false")
+            self.redis.set("core:kill_switch_reason", "")
+
+    def reconcile(self) -> List[ReconciliationIssue]:
+        issues: List[ReconciliationIssue] = []
+        positions = self.db_store.load_open_directional_positions()
+        for position in positions:
+            position_id = str(position["position_id"])
+            exchange = str(position["exchange"])
+            symbol = str(position["symbol"])
+            expected_side = str(position["side"]).upper()
+            expected_qty = float(position.get("quantity") or 0.0)
+            try:
+                exchange_positions = self.exchange_provider.fetch_positions(exchange, symbol)
+            except Exception as exc:
+                issues.append(ReconciliationIssue(position_id, "EXCHANGE_POSITION_UNAVAILABLE", str(exc)))
+                continue
+
+            actual_qty = sum(
+                float(item.quantity)
+                for item in exchange_positions
+                if item.symbol == symbol and item.side.upper() == expected_side
+            )
+            if not math.isfinite(actual_qty) or actual_qty < 0:
+                issues.append(ReconciliationIssue(position_id, "INVALID_EXCHANGE_QUANTITY", str(actual_qty)))
+                continue
+            if abs(actual_qty - expected_qty) > self.quantity_tolerance:
+                issues.append(ReconciliationIssue(
+                    position_id, "POSITION_QUANTITY_DRIFT",
+                    f"database={expected_qty}, exchange={actual_qty}",
+                ))
+
+            if expected_qty <= self.quantity_tolerance:
+                continue
+            status = str(position.get("status") or "")
+            protection_status = str(position.get("protection_status") or "")
+            if protection_status != "VERIFIED":
+                issues.append(ReconciliationIssue(
+                    position_id, "POSITION_NOT_PROTECTED",
+                    f"status={status}, protection_status={protection_status}",
+                ))
+                continue
+            order_id = position.get("exchange_stop_order_id")
+            stop_price = position.get("current_sl") or position.get("initial_sl")
+            if not order_id or stop_price is None:
+                issues.append(ReconciliationIssue(
+                    position_id, "PROTECTIVE_STOP_REFERENCE_MISSING", "missing order id or stop price",
+                ))
+                continue
+            try:
+                stop_order = self.exchange_provider.fetch_stop_order(exchange, str(order_id), symbol)
+                if stop_order.symbol != symbol:
+                    verified, reason = False, "protective_order_symbol_mismatch"
+                else:
+                    verified, reason = verify_protective_order(
+                        stop_order, expected_side, expected_qty,
+                        float(stop_price), self.stop_price_tolerance,
+                    )
+                if not verified:
+                    issues.append(ReconciliationIssue(position_id, "PROTECTIVE_STOP_INVALID", reason))
+            except Exception as exc:
+                issues.append(ReconciliationIssue(position_id, "PROTECTIVE_STOP_UNAVAILABLE", str(exc)))
+
+        if issues:
+            self._halt_new_entries(issues[0].issue_type)
+            for issue in issues:
+                self.db_store.update_directional_position(
+                    issue.position_id,
+                    {"status": "EMERGENCY_EXIT"},
+                )
+                self.db_store.record_directional_event(
+                    issue.position_id, "RECONCILIATION_ISSUE",
+                    {"issue_type": issue.issue_type, "details": issue.details},
+                )
+        else:
+            self._clear_own_halt()
+        return issues

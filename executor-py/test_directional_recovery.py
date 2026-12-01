@@ -1,0 +1,132 @@
+from directional_protection import NormalizedProtectiveOrder
+from directional_reconcile import (
+    DirectionalReconciler, ExchangePosition,
+)
+from directional_recovery import DirectionalRecovery
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def set(self, key, value):
+        self.values[key] = value
+        return True
+
+
+class FakeStore:
+    def __init__(self, position):
+        self.positions = [dict(position)]
+        self.events = []
+
+    def load_open_directional_positions(self):
+        return [p for p in self.positions if p["status"] != "CLOSED"]
+
+    def update_directional_position(self, position_id, updates):
+        for position in self.positions:
+            if position["position_id"] == position_id:
+                position.update(updates)
+                return True
+        return False
+
+    def record_directional_event(self, position_id, event_type, payload):
+        self.events.append((position_id, event_type, payload))
+        return True
+
+
+class FakeExchangeProvider:
+    def __init__(self, positions, stop_order=None, error=None):
+        self.positions = positions
+        self.stop_order = stop_order
+        self.error = error
+
+    def fetch_positions(self, exchange, symbol):
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.positions
+
+    def fetch_stop_order(self, exchange, order_id, symbol):
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.stop_order
+
+
+def _position():
+    return {
+        "position_id": "pos-1",
+        "exchange": "okx",
+        "symbol": "BTC/USDT",
+        "side": "LONG",
+        "status": "PROTECTED",
+        "quantity": 0.01,
+        "initial_sl": 49000,
+        "current_sl": 49000,
+        "exchange_stop_order_id": "stop-1",
+        "protection_status": "VERIFIED",
+    }
+
+
+def _stop():
+    return NormalizedProtectiveOrder(
+        "stop-1", "BTC/USDT", "stop_market", "sell", 0.01, 49000, True, "open"
+    )
+
+
+def test_directional_recovery_accepts_matching_position_and_verified_stop():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], _stop())
+    reconciler = DirectionalReconciler(store, redis, provider)
+    report = DirectionalRecovery(reconciler, store).recover()
+    assert report.ready_for_new_entries is True
+    assert report.open_positions_checked == 1
+    assert report.issues == []
+
+
+def test_directional_recovery_halts_entries_on_quantity_drift():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.005)], _stop())
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is False
+    assert report.issues[0].issue_type == "POSITION_QUANTITY_DRIFT"
+    assert redis.get("core:kill_switch") == "true"
+    assert store.positions[0]["status"] == "EMERGENCY_EXIT"
+
+
+def test_directional_recovery_halts_entries_if_exchange_state_is_unavailable():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    provider = FakeExchangeProvider([], error="exchange timeout")
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is False
+    assert report.issues[0].issue_type == "EXCHANGE_POSITION_UNAVAILABLE"
+    assert redis.get("core:kill_switch") == "true"
+
+
+def test_directional_recovery_halts_entries_if_stop_is_missing_or_wrong():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    wrong_stop = NormalizedProtectiveOrder(
+        "stop-1", "BTC/USDT", "stop_market", "buy", 0.01, 49000, True, "open"
+    )
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], wrong_stop)
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is False
+    assert report.issues[0].issue_type == "PROTECTIVE_STOP_INVALID"
+    assert store.positions[0]["status"] == "EMERGENCY_EXIT"
+
+
+def test_directional_recovery_does_not_clear_a_manual_kill_switch():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    redis.set("core:kill_switch_reason", "manual:operator")
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], _stop())
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is True
+    assert redis.get("core:kill_switch") == "true"
+    assert redis.get("core:kill_switch_reason") == "manual:operator"
