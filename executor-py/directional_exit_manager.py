@@ -80,21 +80,24 @@ class DirectionalExitManager:
             raise RuntimeError("directional exit position update could not be persisted")
 
     def _record_normalized_order(self, position: dict, order: Any, role: str) -> bool:
-        return self.db_store.upsert_directional_order({
-            "position_id": position["position_id"],
-            "exchange": position["exchange"],
-            "exchange_order_id": order.order_id,
-            "client_order_id": order.client_order_id or None,
-            "order_role": role,
-            "side": order.side,
-            "order_type": order.order_type,
-            "requested_qty": order.requested_quantity,
-            "filled_qty": order.filled_quantity,
-            "reduce_only": True,
-            "trigger_price": None,
-            "status": order.status,
-            "raw_response": order.raw_response,
-        })
+        try:
+            return self.db_store.upsert_directional_order({
+                "position_id": position["position_id"],
+                "exchange": position["exchange"],
+                "exchange_order_id": order.order_id,
+                "client_order_id": order.client_order_id or None,
+                "order_role": role,
+                "side": order.side,
+                "order_type": order.order_type,
+                "requested_qty": order.requested_quantity,
+                "filled_qty": order.filled_quantity,
+                "reduce_only": True,
+                "trigger_price": None,
+                "status": order.status,
+                "raw_response": order.raw_response,
+            })
+        except Exception:
+            return False
 
     def _record_raw_order(self, position: dict, order: dict, role: str) -> bool:
         if not isinstance(order, dict) or not order.get("id"):
@@ -104,21 +107,24 @@ class DirectionalExitManager:
         if self.order_adapter.market_type == "linear_perpetual":
             requested = self.order_adapter._order_amount_to_base(position["symbol"], requested)
             filled = self.order_adapter._order_amount_to_base(position["symbol"], filled)
-        return self.db_store.upsert_directional_order({
-            "position_id": position["position_id"],
-            "exchange": position["exchange"],
-            "exchange_order_id": str(order["id"]),
-            "client_order_id": order.get("clientOrderId"),
-            "order_role": role,
-            "side": str(order.get("side") or "").lower(),
-            "order_type": str(order.get("type") or "market").lower(),
-            "requested_qty": requested,
-            "filled_qty": filled,
-            "reduce_only": True,
-            "trigger_price": None,
-            "status": str(order.get("status") or "unknown").lower(),
-            "raw_response": order,
-        })
+        try:
+            return self.db_store.upsert_directional_order({
+                "position_id": position["position_id"],
+                "exchange": position["exchange"],
+                "exchange_order_id": str(order["id"]),
+                "client_order_id": order.get("clientOrderId"),
+                "order_role": role,
+                "side": str(order.get("side") or "").lower(),
+                "order_type": str(order.get("type") or "market").lower(),
+                "requested_qty": requested,
+                "filled_qty": filled,
+                "reduce_only": True,
+                "trigger_price": None,
+                "status": str(order.get("status") or "unknown").lower(),
+                "raw_response": order,
+            })
+        except Exception:
+            return False
 
     def _cancel_stop(self, position: dict) -> bool:
         order_id = position.get("exchange_stop_order_id")
@@ -138,6 +144,13 @@ class DirectionalExitManager:
             quantity, stop_price, client_id, self.price_tolerance,
         )
         if not result.protected or result.order is None:
+            if result.order is not None:
+                cancel = getattr(self.protection_adapter, "cancel_stop_order", None)
+                if callable(cancel):
+                    try:
+                        cancel(result.order.order_id, position["symbol"])
+                    except Exception:
+                        pass
             return None, result
         order = result.order
         if not self.db_store.upsert_directional_order({
@@ -339,9 +352,30 @@ class DirectionalExitManager:
                 )
             except Exception as exc:
                 return self._emergency_close(position, old_quantity, f"tp1_reduce_failed:{exc}")
-            if order.status not in ("closed", "canceled", "cancelled", "expired") or order.filled_quantity > decision.quantity + 1e-9:
-                return self._emergency_close(position, old_quantity, "tp1_reduce_fill_unverified")
+            if order.status not in ("closed", "canceled", "cancelled", "expired"):
+                self._mark_emergency(position_id, "tp1_reduce_order_remains_open")
+                self._update(position_id, {
+                    "exchange_stop_order_id": None,
+                    "protection_status": "FAILED",
+                })
+                return ExitExecutionResult(
+                    position_id, decision.action.value, "EMERGENCY_EXIT",
+                    "tp1_reduce_order_remains_open", float(order.filled_quantity),
+                    max(0.0, old_quantity - float(order.filled_quantity)), order.order_id,
+                )
             filled = float(order.filled_quantity)
+            if filled > old_quantity + 1e-9:
+                self._mark_emergency(position_id, "tp1_reduce_overfilled_position")
+                self._update(position_id, {
+                    "quantity": 0.0,
+                    "exchange_stop_order_id": None,
+                    "protection_status": "FAILED",
+                    "pnl_status": "INCOMPLETE",
+                })
+                return ExitExecutionResult(
+                    position_id, decision.action.value, "EMERGENCY_EXIT",
+                    "tp1_reduce_overfilled_position", filled, 0.0, order.order_id,
+                )
             remaining = max(0.0, old_quantity - filled)
             if filled <= 0:
                 stop, protection = self._place_stop(
