@@ -24,9 +24,17 @@ jobs:
         with:
           go-version: "1.22"
           cache-dependency-path: scanner-go/go.sum
-      - name: Run Go tests
+      - name: Run Go tests with coverage
         working-directory: scanner-go
-        run: go test ./...
+        run: go test ./... -coverprofile=coverage.out
+      - name: Upload Go coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: scanner-go/coverage.out
+          if-no-files-found: ignore
+          retention-days: 14
 
   python-tests:
     name: Python executor tests
@@ -37,9 +45,17 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test/runtime dependencies
-        run: python -m pip install --upgrade pytest ccxt redis pyyaml "psycopg[binary]"
-      - name: Run Python tests
+        run: python -m pip install --upgrade pytest pytest-cov ccxt redis pyyaml "psycopg[binary]"
+      - name: Run Python tests with line and branch coverage
         working-directory: executor-py
         env:
           PYTHONPATH: .
-        run: pytest -q
+        run: pytest -q --cov=. --cov-branch --cov-report=term-missing --cov-report=xml:coverage.xml
+      - name: Upload Python coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage
+          path: executor-py/coverage.xml
+          if-no-files-found: ignore
+          retention-days: 14
