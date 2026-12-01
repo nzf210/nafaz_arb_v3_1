@@ -68,10 +68,12 @@ class CCXTDirectionalMarketDataProvider:
         exchange: Any,
         regime_thresholds: RegimeThresholds,
         config: DirectionalMarketDataConfig,
+        cost_per_unit_provider=None,
     ):
         self.exchange = exchange
         self.regime_thresholds = regime_thresholds
         self.config = config
+        self.cost_per_unit_provider = cost_per_unit_provider
 
     def _fetch_closed(self, symbol: str, timeframe: str, limit: int):
         raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
@@ -135,7 +137,11 @@ class CCXTDirectionalMarketDataProvider:
                 atr_1h=atr_1h,
                 stop_buffer_atr=self.config.stop_buffer_atr,
                 structural_targets_1h=targets,
-                cost_per_unit_usdt=self.config.cost_per_unit_usdt,
+                cost_per_unit_usdt=(
+                    self.cost_per_unit_provider(symbol, close_15m)
+                    if self.cost_per_unit_provider is not None
+                    else self.config.cost_per_unit_usdt
+                ),
                 minimum_net_reward_risk=self.config.minimum_net_reward_risk,
             )
         except Exception as exc:

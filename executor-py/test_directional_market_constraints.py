@@ -33,6 +33,7 @@ def test_spot_market_constraints_use_exchange_precision_and_round_trip_costs():
     assert result.cost_per_unit_usdt == pytest.approx(0.4)
     assert result.base_quantity_step == pytest.approx(0.001)
     assert result.base_minimum_quantity == pytest.approx(0.001)
+    assert result.price_tick_size == pytest.approx(0.01)
 
 
 def test_linear_perpetual_requires_linear_swap_and_contract_size():

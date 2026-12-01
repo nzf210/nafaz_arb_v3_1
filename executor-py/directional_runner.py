@@ -26,6 +26,7 @@ class DirectionalMarketConstraints:
     minimum_notional_usdt: float
     base_quantity_step: float = None
     base_minimum_quantity: float = None
+    price_tick_size: float = None
 
 
 @dataclass(frozen=True)

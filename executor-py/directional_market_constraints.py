@@ -21,6 +21,14 @@ class CCXTMarketConstraintsProvider:
         self.max_slippage_pct = max_slippage_pct
         self.funding_buffer_pct = funding_buffer_pct
 
+    def cost_per_base_unit(
+        self, exchange_name: str, symbol: str, market_type: str, entry_price: float
+    ) -> float:
+        market_constraints = self.constraints(
+            exchange_name, symbol, market_type, entry_price
+        )
+        return market_constraints.cost_per_unit_usdt / market_constraints.contract_multiplier
+
     def constraints(
         self, exchange_name: str, symbol: str, market_type: str, entry_price: float
     ) -> DirectionalMarketConstraints:
@@ -47,20 +55,27 @@ class CCXTMarketConstraintsProvider:
         else:
             raise ValueError(f"unsupported market type: {market_type}")
 
-        precision_amount = (market.get("precision") or {}).get("amount")
-        if precision_amount is None:
-            raise RuntimeError(f"amount precision unavailable for {symbol}")
+        precision = market.get("precision") or {}
+        precision_amount = precision.get("amount")
+        precision_price = precision.get("price")
+        if precision_amount is None or precision_price is None:
+            raise RuntimeError(f"amount/price precision unavailable for {symbol}")
         precision_mode = getattr(exchange, "precisionMode", None)
         tick_size_mode = getattr(exchange, "TICK_SIZE", 4)
         decimal_places_mode = getattr(exchange, "DECIMAL_PLACES", 2)
         if precision_mode == tick_size_mode:
             quantity_step = float(precision_amount)
+            price_tick_size = float(precision_price)
         elif precision_mode == decimal_places_mode:
             quantity_step = 10 ** (-int(precision_amount))
+            price_tick_size = 10 ** (-int(precision_price))
         else:
             raise RuntimeError(f"unsupported CCXT amount precision mode for {symbol}")
-        if not math.isfinite(quantity_step) or quantity_step <= 0:
-            raise RuntimeError(f"invalid amount step for {symbol}")
+        if (
+            not math.isfinite(quantity_step) or quantity_step <= 0
+            or not math.isfinite(price_tick_size) or price_tick_size <= 0
+        ):
+            raise RuntimeError(f"invalid amount/price step for {symbol}")
 
         limits = market.get("limits") or {}
         amount_limits = limits.get("amount") or {}
@@ -82,4 +97,5 @@ class CCXTMarketConstraintsProvider:
             minimum_notional_usdt=minimum_notional,
             base_quantity_step=quantity_step * contract_multiplier,
             base_minimum_quantity=minimum_quantity * contract_multiplier,
+            price_tick_size=price_tick_size,
         )
