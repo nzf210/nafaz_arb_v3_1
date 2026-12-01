@@ -22,20 +22,31 @@ class ReconcileMixin:
     def _load_positions(self, provided: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         if provided is not None:
             return provided
+        redis_positions: List[Dict[str, Any]] = []
         raw = self.redis.get(REDIS_POSITIONS_KEY)
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         if raw:
             try:
-                positions = json.loads(raw)
-                # An empty Redis cache is not authoritative; fall back to durable storage.
-                if positions:
-                    return positions
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    redis_positions = parsed
             except (TypeError, ValueError):
-                logger.warning("Invalid Redis positions cache; falling back to PostgreSQL")
+                logger.warning("Invalid Redis positions cache; attempting PostgreSQL fallback")
         if self.db_store is not None and hasattr(self.db_store, "load_active_positions"):
-            return self.db_store.load_active_positions()
-        return []
+            try:
+                db_positions = self.db_store.load_active_positions()
+                if isinstance(db_positions, list):
+                    # Prefer durable rows and retain Redis-only rows conservatively.
+                    merged = {str(p.get("base_asset")): p for p in db_positions if p.get("base_asset")}
+                    for position in redis_positions:
+                        asset = str(position.get("base_asset") or "")
+                        if asset and asset not in merged:
+                            merged[asset] = position
+                    return list(merged.values())
+            except Exception as exc:
+                logger.warning("Failed to load PostgreSQL positions; using Redis cache: %s", exc)
+        return redis_positions
 
     def reconcile_positions(
         self, expected_positions: Optional[List[Dict[str, Any]]] = None

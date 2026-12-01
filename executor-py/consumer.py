@@ -242,20 +242,26 @@ class SignalConsumer:
         return False
 
     def get_open_positions_count(self) -> int:
+        redis_count = None
         raw = self.redis.get(REDIS_POSITIONS_KEY)
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         if raw:
             try:
                 positions = json.loads(raw)
-                # An empty Redis cache is not authoritative; fall back to durable storage.
-                if positions:
-                    return sum(1 for p in positions if float(p.get("qty", 0.0)) > 0)
+                if isinstance(positions, list):
+                    redis_count = sum(1 for p in positions if float(p.get("qty", 0.0)) > 0)
             except Exception:
-                pass
+                logger.warning("Invalid Redis positions cache while counting open positions")
+        db_count = None
         if self.db_store is not None and hasattr(self.db_store, "get_active_positions_count"):
-            return self.db_store.get_active_positions_count()
-        return 0
+            try:
+                db_count = self.db_store.get_active_positions_count()
+            except Exception as exc:
+                logger.warning("Failed to count PostgreSQL active positions: %s", exc)
+        # Conservative merge: a stale partial Redis cache must never hide durable open positions.
+        counts = [int(value) for value in (redis_count, db_count) if value is not None]
+        return max(counts) if counts else 0
 
     def _persist_outcome(self, signal: Dict[str, Any], result: Dict[str, Any], executed: bool) -> None:
         status = str(result.get("status", ""))

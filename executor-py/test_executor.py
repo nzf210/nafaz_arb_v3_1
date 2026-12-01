@@ -621,3 +621,16 @@ def test_signal_claim_is_atomic_and_redis_fallback_is_idempotent():
     store.result = None
     assert consumer._claim_signal_once(sig) is True
     assert consumer._claim_signal_once(sig) is False
+
+
+
+def test_open_position_count_uses_max_of_redis_and_database():
+    class ActivePositionStore:
+        def get_active_positions_count(self):
+            return 2
+
+    redis = MockRedis()
+    redis.set("core:positions", json.dumps([{"base_asset": "BTC", "qty": 0.01}]))
+    consumer = SignalConsumer(redis, executor=None, db_store=ActivePositionStore())
+
+    assert consumer.get_open_positions_count() == 2

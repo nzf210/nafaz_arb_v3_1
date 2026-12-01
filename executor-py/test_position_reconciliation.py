@@ -120,3 +120,21 @@ def test_position_drift_activates_auto_kill_switch_and_clears_after_recovery():
     assert recovered["status"] == "OK"
     assert redis.get("core:kill_switch") == "false"
     assert redis.get("core:kill_switch_reason") == ""
+
+
+
+def test_nonempty_redis_cache_does_not_hide_database_positions():
+    redis = Redis()
+    redis.values["core:positions"] = '[{"base_asset":"BTC","qty":0.01}]'
+    db_positions = [
+        {"base_asset": "BTC", "qty": 0.01},
+        {"base_asset": "ETH", "qty": 0.02},
+    ]
+    host = SimpleNamespace(
+        redis=redis,
+        db_store=SimpleNamespace(load_active_positions=lambda: db_positions),
+    )
+
+    positions = ReconcileMixin._load_positions(host)
+    assert {p["base_asset"] for p in positions} == {"BTC", "ETH"}
+    assert len(positions) == 2
