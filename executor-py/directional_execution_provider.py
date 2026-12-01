@@ -1,0 +1,51 @@
+"""CCXT-backed 5M urgency and order-book execution-plan provider."""
+
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from directional_execution import ExecutionConfig, ExecutionPlan, choose_execution_plan, execution_book_for_side
+from directional_execution_5m import ExecutionUrgency, ExecutionUrgencyConfig, calculate_5m_execution_urgency
+from directional_indicators import normalize_closed_ohlcv
+
+
+@dataclass(frozen=True)
+class ExecutionOptimizationResult:
+    plan: ExecutionPlan
+    urgency: Optional[ExecutionUrgency]
+
+
+class CCXTExecutionOptimizer:
+    def __init__(self, exchange: Any, urgency_config: ExecutionUrgencyConfig,
+                 execution_config: ExecutionConfig, orderbook_limit: int = 20,
+                 candle_limit_5m: int = 30):
+        if orderbook_limit < 1 or candle_limit_5m < urgency_config.volume_lookback + 2:
+            raise ValueError("execution market-data limits are insufficient")
+        self.exchange = exchange
+        self.urgency_config = urgency_config
+        self.execution_config = execution_config
+        self.orderbook_limit = orderbook_limit
+        self.candle_limit_5m = candle_limit_5m
+
+    def plan(self, symbol: str, side: str, quantity: float,
+             entry_reference_price: float) -> ExecutionOptimizationResult:
+        direction = side.strip().upper()
+        try:
+            raw = self.exchange.fetch_ohlcv(symbol, timeframe="5m", limit=self.candle_limit_5m)
+            closed = normalize_closed_ohlcv(raw)
+            urgency = calculate_5m_execution_urgency(
+                closed, direction, entry_reference_price, self.urgency_config
+            )
+            if not urgency.accepted:
+                return ExecutionOptimizationResult(
+                    ExecutionPlan(False, "NONE", direction, quantity, None, urgency.reason),
+                    urgency,
+                )
+            orderbook = self.exchange.fetch_order_book(symbol, self.orderbook_limit)
+            book = execution_book_for_side(orderbook, direction, quantity)
+            plan = choose_execution_plan(direction, quantity, book, self.execution_config, urgency.urgency)
+            return ExecutionOptimizationResult(plan, urgency)
+        except Exception as exc:
+            return ExecutionOptimizationResult(
+                ExecutionPlan(False, "NONE", direction, quantity, None, f"execution_data_unavailable:{exc}"),
+                None,
+            )
