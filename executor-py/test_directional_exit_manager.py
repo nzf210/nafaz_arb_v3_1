@@ -30,6 +30,10 @@ class FakeStore:
         self.orders = []
         self.events = []
         self.pnl_events = []
+        self.unresolved_orders = []
+
+    def load_unresolved_directional_entry_orders(self):
+        return list(self.unresolved_orders)
 
     def load_open_directional_positions(self):
         return [self.position] if self.position["status"] not in ("CLOSED", "CANCELLED") else []
@@ -179,3 +183,18 @@ def test_emergency_exit_retry_closes_position_and_releases_budget():
     assert result.status == "CLOSED"
     assert store.position["status"] == "CLOSED"
     assert store.position["quantity"] == 0
+
+
+def test_emergency_exit_retry_waits_for_unknown_entry_order_resolution():
+    manager, store, protection, redis = _manager(status="EMERGENCY_EXIT")
+    store.unresolved_orders = [{
+        "position_id": "p1", "client_order_id": "dir-unknown",
+        "status": "SUBMISSION_UNKNOWN",
+    }]
+    result = manager.retry_emergency_exit("p1")
+    assert result.status == "EMERGENCY_EXIT"
+    assert result.reason == "entry_submission_still_unresolved"
+    assert store.position["status"] == "EMERGENCY_EXIT"
+    assert store.position["quantity"] == 1.0
+    assert redis.get("core:kill_switch") == "true"
+    assert store.orders == []

@@ -334,6 +334,23 @@ class DirectionalExitManager:
                 position_id, "EMERGENCY_RECOVERY", str(position["status"]),
                 "position_is_not_in_emergency_exit",
             )
+        unresolved_loader = getattr(self.db_store, "load_unresolved_directional_entry_orders", None)
+        if callable(unresolved_loader):
+            unresolved = [
+                order for order in unresolved_loader()
+                if str(order.get("position_id")) == str(position_id)
+            ]
+            if unresolved:
+                reason = "entry_submission_still_unresolved"
+                self._halt(reason)
+                self._event(position_id, "EMERGENCY_RECOVERY_BLOCKED", {
+                    "reason": reason,
+                    "client_order_ids": [item.get("client_order_id") for item in unresolved],
+                })
+                return ExitExecutionResult(
+                    position_id, "EMERGENCY_RECOVERY", "EMERGENCY_EXIT", reason,
+                    float(position.get("quantity") or 0.0),
+                )
         quantity = float(position.get("quantity") or 0.0)
         return self._emergency_close(
             position, quantity if quantity > 0 else None,
