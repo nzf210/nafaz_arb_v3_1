@@ -207,6 +207,12 @@ class PostgresStore:
                     raise RuntimeError("directional risk group disappeared during reservation")
                 if abs(float(group[0]) - group_budget_usdt) > 1e-9:
                     raise ValueError("shared risk group budget cannot be changed during an active group")
+                cur.execute(
+                    "SELECT 1 FROM directional_risk_reservations WHERE position_id = %s",
+                    (str(position_id),),
+                )
+                if cur.fetchone() is not None:
+                    return False
                 if float(group[1]) + risk_amount_usdt > group_budget_usdt + 1e-9:
                     return False
 

@@ -40,6 +40,8 @@ def test_directional_budget_reservations_are_atomic_across_venues():
             results = list(pool.map(reserve, position_ids))
         assert results.count(True) == 5
         assert results.count(False) == 1
+        winner = position_ids[results.index(True)]
+        assert store.reserve_directional_budget(winner, group_id, 1.0, 0.2, 10.0) is False
         state = store.directional_budget_state(group_id)
         assert state["reserved_risk_usdt"] == pytest.approx(1.0)
         assert state["allocation_cap_usdt"] == pytest.approx(50.0)

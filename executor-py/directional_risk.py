@@ -59,3 +59,33 @@ def remaining_shared_risk_budget(
     if any(not math.isfinite(v) or v < 0 for v in reserved):
         raise ValueError("reserved child risks must be finite and >= 0")
     return max(0.0, group_budget_usdt - sum(reserved))
+
+
+
+class DirectionalRiskManager:
+    """Thin coordinator for atomic shared-risk and portfolio-allocation reservations."""
+
+    def __init__(self, db_store):
+        self.db_store = db_store
+
+    def reserve_position(
+        self,
+        position_id: str,
+        risk_group_id: str,
+        group_budget_usdt: float,
+        risk_amount_usdt: float,
+        notional_usdt: float,
+    ) -> bool:
+        return self.db_store.reserve_directional_budget(
+            position_id=position_id,
+            risk_group_id=risk_group_id,
+            group_budget_usdt=group_budget_usdt,
+            risk_amount_usdt=risk_amount_usdt,
+            notional_usdt=notional_usdt,
+        )
+
+    def release_position(self, position_id: str) -> bool:
+        return self.db_store.release_directional_budget(position_id)
+
+    def state(self, risk_group_id: str):
+        return self.db_store.directional_budget_state(risk_group_id)
