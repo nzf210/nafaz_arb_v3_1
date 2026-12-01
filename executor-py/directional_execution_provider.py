@@ -1,11 +1,12 @@
 """CCXT-backed 5M urgency and order-book execution-plan provider."""
 
 from dataclasses import dataclass
+import time
 from typing import Any, Optional
 
 from directional_execution import ExecutionConfig, ExecutionPlan, choose_execution_plan, execution_book_for_side
 from directional_execution_5m import ExecutionUrgency, ExecutionUrgencyConfig, calculate_5m_execution_urgency
-from directional_indicators import normalize_closed_ohlcv
+from directional_indicators import normalize_closed_ohlcv, validate_closed_candle_freshness
 
 
 @dataclass(frozen=True)
@@ -17,7 +18,9 @@ class ExecutionOptimizationResult:
 class CCXTExecutionOptimizer:
     def __init__(self, exchange: Any, urgency_config: ExecutionUrgencyConfig,
                  execution_config: ExecutionConfig, orderbook_limit: int = 20,
-                 candle_limit_5m: int = 30):
+                 candle_limit_5m: int = 30,
+                 max_candle_staleness_intervals: Optional[float] = None,
+                 clock_ms=None):
         if orderbook_limit < 1 or candle_limit_5m < urgency_config.volume_lookback + 2:
             raise ValueError("execution market-data limits are insufficient")
         self.exchange = exchange
@@ -25,6 +28,8 @@ class CCXTExecutionOptimizer:
         self.execution_config = execution_config
         self.orderbook_limit = orderbook_limit
         self.candle_limit_5m = candle_limit_5m
+        self.max_candle_staleness_intervals = max_candle_staleness_intervals
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
 
     def plan(self, symbol: str, side: str, quantity: float,
              entry_reference_price: float) -> ExecutionOptimizationResult:
@@ -32,6 +37,11 @@ class CCXTExecutionOptimizer:
         try:
             raw = self.exchange.fetch_ohlcv(symbol, timeframe="5m", limit=self.candle_limit_5m)
             closed = normalize_closed_ohlcv(raw)
+            if self.max_candle_staleness_intervals is not None:
+                validate_closed_candle_freshness(
+                    closed, 300_000, self.clock_ms(),
+                    self.max_candle_staleness_intervals,
+                )
             urgency = calculate_5m_execution_urgency(
                 closed, direction, entry_reference_price, self.urgency_config
             )

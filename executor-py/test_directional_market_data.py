@@ -86,3 +86,39 @@ def test_market_data_provider_monitor_fetches_regime_structure_and_ticker():
     assert snapshot.current_price == 110.0
     assert snapshot.atr_1h > 0
     assert snapshot.regime.value == "BULLISH_STRONG"
+
+
+
+def test_market_data_provider_rejects_stale_candles_and_tickers():
+    config = DirectionalMarketDataConfig(
+        ema_fast_period=5, ema_slow_period=10, adx_period=3, atr_period=3,
+        slope_lookback=2, volume_lookback=3, minimum_volume_ratio_15m=1,
+        stop_buffer_atr=0.5, cost_per_unit_usdt=0.1, minimum_net_reward_risk=0.1,
+        candle_limit_4h=100, candle_limit_1h=120, candle_limit_15m=120,
+        max_candle_staleness_intervals=2,
+    )
+    provider = CCXTDirectionalMarketDataProvider(
+        FakeExchange(), RegimeThresholds(10, 15, 25, 10), config,
+        clock_ms=lambda: 100_000_000,
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is None
+    assert "stale" in result.reason
+
+    class StaleTickerExchange(FakeExchange):
+        def fetch_ticker(self, symbol):
+            return {"last": 110.0, "timestamp": 0}
+
+    ticker_config = DirectionalMarketDataConfig(
+        ema_fast_period=5, ema_slow_period=10, adx_period=3, atr_period=3,
+        slope_lookback=2, volume_lookback=3, minimum_volume_ratio_15m=1,
+        stop_buffer_atr=0.5, cost_per_unit_usdt=0.1, minimum_net_reward_risk=0.1,
+        candle_limit_4h=100, candle_limit_1h=120, candle_limit_15m=120,
+        max_ticker_staleness_ms=30000,
+    )
+    ticker_provider = CCXTDirectionalMarketDataProvider(
+        StaleTickerExchange(), RegimeThresholds(10, 15, 25, 10), ticker_config,
+        clock_ms=lambda: 100_000,
+    )
+    with pytest.raises(ValueError, match="stale"):
+        ticker_provider.monitor("BTC/USDT")

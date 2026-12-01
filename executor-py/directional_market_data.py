@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass
 import math
+import time
 from typing import Any, Optional, Sequence
 
 from directional_engine import SignalEvaluation, evaluate_directional_signal
 from directional_indicators import (
     adx_series, atr_series, build_regime_metrics, build_structure_candles,
-    confirmed_swing_levels, normalize_closed_ohlcv, volume_ratio,
+    confirmed_swing_levels, normalize_closed_ohlcv, validate_closed_candle_freshness, volume_ratio,
 )
 from directional_regime import (
     DirectionalAction, RegimeThresholds, action_for_regime, classify_market_regime,
@@ -31,6 +32,8 @@ class DirectionalMarketDataConfig:
     candle_limit_15m: int = 120
     swing_left_bars: int = 2
     swing_right_bars: int = 2
+    max_candle_staleness_intervals: Optional[float] = None
+    max_ticker_staleness_ms: Optional[int] = None
 
     def __post_init__(self):
         if self.ema_fast_period < 1 or self.ema_slow_period <= self.ema_fast_period:
@@ -51,6 +54,13 @@ class DirectionalMarketDataConfig:
             raise ValueError("candle limits must be >= 10")
         if self.swing_left_bars < 1 or self.swing_right_bars < 1:
             raise ValueError("swing windows must be >= 1")
+        if self.max_candle_staleness_intervals is not None and (
+            not math.isfinite(self.max_candle_staleness_intervals)
+            or self.max_candle_staleness_intervals <= 0
+        ):
+            raise ValueError("max candle staleness intervals must be > 0")
+        if self.max_ticker_staleness_ms is not None and self.max_ticker_staleness_ms <= 0:
+            raise ValueError("max ticker staleness must be > 0")
 
 
 @dataclass(frozen=True)
@@ -69,15 +79,26 @@ class CCXTDirectionalMarketDataProvider:
         regime_thresholds: RegimeThresholds,
         config: DirectionalMarketDataConfig,
         cost_per_unit_provider=None,
+        clock_ms=None,
     ):
         self.exchange = exchange
         self.regime_thresholds = regime_thresholds
         self.config = config
         self.cost_per_unit_provider = cost_per_unit_provider
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
 
     def _fetch_closed(self, symbol: str, timeframe: str, limit: int):
         raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
-        return normalize_closed_ohlcv(raw)
+        candles = normalize_closed_ohlcv(raw)
+        if self.config.max_candle_staleness_intervals is not None:
+            timeframe_ms = {"4h": 14_400_000, "1h": 3_600_000, "15m": 900_000}.get(timeframe)
+            if timeframe_ms is None:
+                raise ValueError(f"unsupported freshness timeframe: {timeframe}")
+            validate_closed_candle_freshness(
+                candles, timeframe_ms, self.clock_ms(),
+                self.config.max_candle_staleness_intervals,
+            )
+        return candles
 
     def evaluate(self, symbol: str) -> SignalEvaluation:
         try:

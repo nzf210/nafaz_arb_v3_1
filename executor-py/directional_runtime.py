@@ -207,6 +207,7 @@ def build_directional_runtime(
             client, urgency, execution_config_for,
             orderbook_limit=int(indicators["orderbook_limit"]),
             candle_limit_5m=int(indicators["candle_limit_5m"]),
+            max_candle_staleness_intervals=float(indicators.get("max_candle_staleness_intervals", 2.0)),
         )
         runner_components[action] = {
             "market_data_provider": market_data_provider,

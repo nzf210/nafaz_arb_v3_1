@@ -59,3 +59,14 @@ def test_indicators_reject_insufficient_or_invalid_data():
         ema([1, float("nan"), 2], 2)
     with pytest.raises(ValueError):
         volume_ratio(closed, 50)
+
+
+
+def test_closed_candle_freshness_rejects_stale_and_future_data():
+    from directional_indicators import validate_closed_candle_freshness
+    candles = [(2000, 1, 2, 0.5, 1.5, 10)]
+    validate_closed_candle_freshness(candles, 1000, 4000, 2)
+    with pytest.raises(ValueError, match="stale"):
+        validate_closed_candle_freshness(candles, 1000, 6001, 2)
+    with pytest.raises(ValueError, match="future"):
+        validate_closed_candle_freshness(candles, 1000, 2000, 2)

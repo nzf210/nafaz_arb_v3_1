@@ -29,6 +29,9 @@ indicators:
   candle_limit_15m: null
   candle_limit_5m: null
   orderbook_limit: null
+  # Reject market data older than two full candle intervals or 30 seconds for tickers.
+  max_candle_staleness_intervals: 2.0
+  max_ticker_staleness_ms: 30000
 
 regime:
   adx_sideways_max: null

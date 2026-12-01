@@ -51,3 +51,16 @@ def test_execution_optimizer_fails_closed_when_market_data_is_unavailable():
     result = optimizer.plan("BTC/USDT", "BUY", 1, 100)
     assert not result.plan.accepted
     assert result.plan.reason.startswith("execution_data_unavailable")
+
+
+
+def test_execution_optimizer_rejects_stale_5m_candles():
+    exchange = FakeExchange()
+    optimizer = CCXTExecutionOptimizer(
+        exchange, URGENCY_CONFIG, EXECUTION_CONFIG,
+        max_candle_staleness_intervals=2,
+        clock_ms=lambda: 100_000_000,
+    )
+    result = optimizer.plan("BTC/USDT", "BUY", 0.01, 100)
+    assert not result.plan.accepted
+    assert "stale" in result.plan.reason

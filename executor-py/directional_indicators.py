@@ -198,3 +198,21 @@ def confirmed_swing_levels(
         if all(current.low < item.low for item in neighbors):
             lows.append(current.low)
     return highs, lows
+
+
+def validate_closed_candle_freshness(
+    candles: Sequence[OHLCV],
+    timeframe_ms: int,
+    now_ms: int,
+    max_stale_intervals: float = 2.0,
+) -> None:
+    if not candles or timeframe_ms <= 0 or max_stale_intervals <= 0:
+        raise ValueError("candle freshness inputs are invalid")
+    timestamp = candles[-1][0]
+    if not math.isfinite(float(timestamp)) or timestamp < 0:
+        raise ValueError("closed candle timestamp is invalid")
+    age_ms = int(now_ms) - (int(timestamp) + int(timeframe_ms))
+    if age_ms < -1000:
+        raise ValueError("closed candle timestamp is in the future")
+    if age_ms > int(timeframe_ms * max_stale_intervals):
+        raise ValueError("closed OHLCV data is stale")
