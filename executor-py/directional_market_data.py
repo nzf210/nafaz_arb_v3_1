@@ -196,6 +196,13 @@ class CCXTDirectionalMarketDataProvider:
         if atr_1h is None:
             raise ValueError("1H ATR warm-up is incomplete")
         ticker = self.exchange.fetch_ticker(symbol)
+        if self.config.max_ticker_staleness_ms is not None:
+            ticker_timestamp = ticker.get("timestamp")
+            if ticker_timestamp is None:
+                raise ValueError("ticker timestamp unavailable")
+            age_ms = self.clock_ms() - int(ticker_timestamp)
+            if age_ms < -1000 or age_ms > self.config.max_ticker_staleness_ms:
+                raise ValueError("ticker data is stale or from the future")
         current_price = ticker.get("last") or ticker.get("close")
         if current_price is None or not math.isfinite(float(current_price)) or float(current_price) <= 0:
             raise ValueError("current ticker price is unavailable or invalid")
