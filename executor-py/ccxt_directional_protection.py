@@ -31,6 +31,14 @@ class CCXTTriggerProtectionAdapter:
                 return False
         return False
 
+    @staticmethod
+    def _as_bool(value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value == 1
+        return str(value or "").strip().lower() in ("true", "1", "yes")
+
     def _normalize(self, order: Dict[str, Any], symbol: str) -> NormalizedProtectiveOrder:
         if not isinstance(order, dict):
             raise ValueError("exchange returned a non-object order")
@@ -57,6 +65,7 @@ class CCXTTriggerProtectionAdapter:
         reduce_only = order.get("reduceOnly")
         if reduce_only is None:
             reduce_only = info.get("reduceOnly", False)
+        reduce_only = self._as_bool(reduce_only)
         if self.market_type == "spot":
             # Cash spot cannot open a short position; a sell stop is close-only.
             reduce_only = side == "sell"
@@ -82,6 +91,8 @@ class CCXTTriggerProtectionAdapter:
         reduce_only: bool,
         client_order_id: str,
     ) -> NormalizedProtectiveOrder:
+        if not reduce_only:
+            raise ValueError("protective stop must be close-only")
         if not math.isfinite(quantity) or quantity <= 0 or not math.isfinite(trigger_price) or trigger_price <= 0:
             raise ValueError("protective quantity and trigger price must be finite and > 0")
         if side not in ("buy", "sell"):
@@ -108,6 +119,11 @@ class CCXTTriggerProtectionAdapter:
         })
         if self.market_type == "linear_perpetual":
             params["reduceOnly"] = True
+        else:
+            if str(params.get("tdMode", "cash")).lower() != "cash" or "marginMode" in params:
+                raise RuntimeError("cash spot protective stop cannot use margin mode")
+            params["tdMode"] = "cash"
+            params.pop("reduceOnly", None)
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
         return self._normalize(order, symbol)
 
