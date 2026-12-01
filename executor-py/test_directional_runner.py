@@ -1,0 +1,131 @@
+from types import SimpleNamespace
+
+import pytest
+
+from directional_regime import DirectionalAction
+from directional_runner import (
+    DirectionalMarketConstraints, DirectionalRiskSnapshot,
+    DirectionalRunner, DirectionalRunnerConfig,
+)
+from directional_targets import TargetPlan
+
+
+class FakeRedis:
+    def __init__(self, halted=False):
+        self.halted = halted
+
+    def get(self, key):
+        return "true" if self.halted else "false"
+
+
+class FakeMarketProvider:
+    def __init__(self, signal):
+        self.signal = signal
+        self.calls = []
+
+    def evaluate(self, symbol):
+        self.calls.append(symbol)
+        return SimpleNamespace(signal=self.signal)
+
+
+class FakeRiskProvider:
+    def snapshot(self, exchange, symbol):
+        return DirectionalRiskSnapshot(100, 2, 2, 50)
+
+
+class FakeConstraintsProvider:
+    def constraints(self, exchange, symbol, market_type):
+        return DirectionalMarketConstraints(0.1, 1, 0.001, 0.001, 5)
+
+
+class FakeOptimizer:
+    def __init__(self, accepted=True):
+        self.accepted = accepted
+        self.calls = []
+
+    def plan(self, symbol, side, quantity, entry_reference):
+        self.calls.append((symbol, side, quantity))
+        return SimpleNamespace(plan=SimpleNamespace(
+            accepted=self.accepted, side=side, order_type="MARKET",
+            limit_price=None, reason="test",
+        ))
+
+
+class FakeExecutor:
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(status="PROTECTED", symbol=kwargs["symbol"])
+
+
+def _signal(action=DirectionalAction.SPOT_LONG):
+    return SimpleNamespace(
+        action=action,
+        entry_price=100,
+        initial_stop=95,
+        targets=TargetPlan(108, 110, 1.5, 2),
+    )
+
+
+def _runner(signal, halted=False, accepted=True):
+    provider = FakeMarketProvider(signal)
+    spot_optimizer = FakeOptimizer(accepted)
+    perp_optimizer = FakeOptimizer(accepted)
+    spot_executor = FakeExecutor()
+    perp_executor = FakeExecutor()
+    common = {"market_data_provider": provider}
+    components = {
+        DirectionalAction.SPOT_LONG: {
+            **common, "exchange_name": "okx", "market_type": "spot",
+            "execution_optimizer": spot_optimizer, "order_executor": spot_executor,
+        },
+        DirectionalAction.FUTURES_SHORT: {
+            **common, "exchange_name": "mexc", "market_type": "linear_perpetual",
+            "execution_optimizer": perp_optimizer, "order_executor": perp_executor,
+        },
+    }
+    runner = DirectionalRunner(
+        ["BTC/USDT"], DirectionalRunnerConfig(0.02, 2),
+        components, FakeRiskProvider(), FakeConstraintsProvider(), FakeRedis(halted),
+    )
+    return runner, spot_optimizer, perp_optimizer, spot_executor, perp_executor, provider
+
+
+def test_runner_routes_spot_long_to_spot_exchange_and_sizer():
+    runner, spot_opt, perp_opt, spot_exec, perp_exec, provider = _runner(_signal())
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert spot_opt.calls[0][1] == "BUY"
+    assert spot_exec.calls[0]["exchange"] == "okx"
+    assert not perp_exec.calls
+    assert spot_exec.calls[0]["risk_amount_usdt"] <= 2
+
+
+def test_runner_routes_futures_short_to_perpetual_exchange():
+    runner, spot_opt, perp_opt, spot_exec, perp_exec, provider = _runner(
+        _signal(DirectionalAction.FUTURES_SHORT)
+    )
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert perp_opt.calls[0][1] == "SELL"
+    assert perp_exec.calls[0]["exchange"] == "mexc"
+    assert not spot_exec.calls
+
+
+def test_runner_stops_when_global_kill_switch_is_active_or_plan_rejected():
+    halted, *_ = _runner(_signal(), halted=True)
+    assert halted.scan_once() == []
+    rejected, spot_opt, _, spot_exec, _, _ = _runner(_signal(), accepted=False)
+    assert rejected.scan_once() == []
+    assert not spot_exec.calls
+
+
+def test_runner_requires_both_directional_routes():
+    with pytest.raises(ValueError):
+        DirectionalRunner(
+            ["BTC/USDT"], DirectionalRunnerConfig(0.02, 2),
+            {DirectionalAction.SPOT_LONG: {}},
+            FakeRiskProvider(), FakeConstraintsProvider(), FakeRedis(),
+        )
