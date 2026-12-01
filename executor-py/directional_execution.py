@@ -34,6 +34,56 @@ class ExecutionPlan:
     reason: str
 
 
+def execution_book_for_side(orderbook, side: str, quantity: float) -> ExecutionBook:
+    direction = side.strip().upper()
+    if direction not in ("BUY", "SELL"):
+        raise ValueError("execution side must be BUY or SELL")
+    if not math.isfinite(quantity) or quantity <= 0:
+        raise ValueError("execution quantity must be finite and > 0")
+    bids = orderbook.get("bids") if isinstance(orderbook, dict) else None
+    asks = orderbook.get("asks") if isinstance(orderbook, dict) else None
+    if not bids or not asks:
+        raise ValueError("order book requires non-empty bids and asks")
+    normalized_bids = [(float(level[0]), float(level[1])) for level in bids if len(level) >= 2]
+    normalized_asks = [(float(level[0]), float(level[1])) for level in asks if len(level) >= 2]
+    if not normalized_bids or not normalized_asks:
+        raise ValueError("order book levels are invalid")
+    if not all(math.isfinite(v) and v > 0 for level in normalized_bids + normalized_asks for v in level):
+        raise ValueError("order book levels must be finite and positive")
+    best_bid = max(price for price, _ in normalized_bids)
+    best_ask = min(price for price, _ in normalized_asks)
+    if best_bid >= best_ask:
+        raise ValueError("order book is crossed or locked")
+    bid_depth = sum(amount for _, amount in normalized_bids)
+    ask_depth = sum(amount for _, amount in normalized_asks)
+    levels = normalized_asks if direction == "BUY" else normalized_bids
+    remaining = quantity
+    quote_total = 0.0
+    filled = 0.0
+    for price, amount in levels:
+        take = min(remaining, amount)
+        quote_total += take * price
+        filled += take
+        remaining -= take
+        if remaining <= 1e-12:
+            break
+    if remaining > 1e-12:
+        raise ValueError("order book depth is insufficient to estimate requested quantity")
+    vwap = quote_total / filled
+    mid = (best_bid + best_ask) / 2
+    slippage_pct = (
+        (vwap - mid) / mid * 100 if direction == "BUY"
+        else (mid - vwap) / mid * 100
+    )
+    return ExecutionBook(
+        best_bid=best_bid,
+        best_ask=best_ask,
+        bid_depth=bid_depth,
+        ask_depth=ask_depth,
+        estimated_slippage_pct=max(0.0, slippage_pct),
+    )
+
+
 def choose_execution_plan(
     side: str,
     quantity: float,
