@@ -274,6 +274,25 @@ CREATE INDEX IF NOT EXISTS idx_directional_orders_position
 
 
 -- Atomic parent/child risk reservations and one shared directional allocation cap.
+CREATE TABLE IF NOT EXISTS directional_pnl_events (
+    exchange_order_id TEXT PRIMARY KEY,
+    position_id TEXT NOT NULL REFERENCES directional_positions(position_id) ON DELETE RESTRICT,
+    utc_date DATE NOT NULL,
+    gross_pnl_usdt NUMERIC NOT NULL,
+    fee_usdt NUMERIC NOT NULL DEFAULT 0,
+    funding_usdt NUMERIC NOT NULL DEFAULT 0,
+    net_pnl_usdt NUMERIC NOT NULL,
+    pnl_status TEXT NOT NULL DEFAULT 'INCOMPLETE'
+        CHECK (pnl_status IN ('VERIFIED', 'ESTIMATED', 'INCOMPLETE')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS directional_daily_pnl (
+    utc_date DATE PRIMARY KEY,
+    realized_pnl_usdt NUMERIC NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS directional_risk_groups (
     risk_group_id TEXT PRIMARY KEY,
     budget_usdt NUMERIC NOT NULL CHECK (budget_usdt > 0),

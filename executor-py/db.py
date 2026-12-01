@@ -319,6 +319,110 @@ class PostgresStore:
                 )
         return True
 
+    def directional_portfolio_state(self) -> Dict[str, float]:
+        conn = self._get_conn()
+        if conn is None:
+            return {}
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT cap_usdt, allocated_notional_usdt "
+                "FROM directional_portfolio_allocation WHERE singleton_id = 1"
+            )
+            row = cur.fetchone()
+        if row is None:
+            return {}
+        cap, allocated = float(row[0]), float(row[1])
+        return {
+            "allocation_cap_usdt": cap,
+            "allocated_notional_usdt": allocated,
+            "allocation_remaining_usdt": max(0.0, cap - allocated),
+        }
+
+    def directional_open_reserved_risk_usdt(self) -> Optional[float]:
+        conn = self._get_conn()
+        if conn is None:
+            return None
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COALESCE(SUM(reserved_risk_usdt), 0) "
+                "FROM directional_positions "
+                "WHERE status NOT IN ('CLOSED', 'CANCELLED')"
+            )
+            row = cur.fetchone()
+        return float(row[0]) if row else None
+
+    def record_directional_pnl_event(
+        self,
+        position_id: str,
+        exchange_order_id: str,
+        utc_date,
+        gross_pnl_usdt: float,
+        fee_usdt: float,
+        funding_usdt: float = 0.0,
+        pnl_status: str = "INCOMPLETE",
+    ) -> bool:
+        values = (gross_pnl_usdt, fee_usdt, funding_usdt)
+        if not exchange_order_id or not all(math.isfinite(float(v)) for v in values):
+            return False
+        if fee_usdt < 0 or pnl_status not in ("VERIFIED", "ESTIMATED", "INCOMPLETE"):
+            return False
+        net_pnl = float(gross_pnl_usdt) - float(fee_usdt) + float(funding_usdt)
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT position_id, utc_date, gross_pnl_usdt, fee_usdt, funding_usdt, net_pnl_usdt "
+                "FROM directional_pnl_events WHERE exchange_order_id = %s",
+                (str(exchange_order_id),),
+            )
+            existing = cur.fetchone()
+            if existing is not None:
+                return (
+                    str(existing[0]) == str(position_id)
+                    and existing[1] == utc_date
+                    and abs(float(existing[2]) - float(gross_pnl_usdt)) <= 1e-9
+                    and abs(float(existing[3]) - float(fee_usdt)) <= 1e-9
+                    and abs(float(existing[4]) - float(funding_usdt)) <= 1e-9
+                    and abs(float(existing[5]) - net_pnl) <= 1e-9
+                )
+            cur.execute(
+                """
+                INSERT INTO directional_pnl_events (
+                    exchange_order_id, position_id, utc_date, gross_pnl_usdt,
+                    fee_usdt, funding_usdt, net_pnl_usdt, pnl_status
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    str(exchange_order_id), str(position_id), utc_date,
+                    float(gross_pnl_usdt), float(fee_usdt), float(funding_usdt),
+                    net_pnl, pnl_status,
+                ),
+            )
+            cur.execute(
+                """
+                INSERT INTO directional_daily_pnl (utc_date, realized_pnl_usdt)
+                VALUES (%s, %s)
+                ON CONFLICT (utc_date) DO UPDATE SET
+                    realized_pnl_usdt = directional_daily_pnl.realized_pnl_usdt + EXCLUDED.realized_pnl_usdt,
+                    updated_at = NOW()
+                """,
+                (utc_date, net_pnl),
+            )
+        return True
+
+    def directional_daily_realized_pnl(self, utc_date) -> Optional[float]:
+        conn = self._get_conn()
+        if conn is None:
+            return None
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT realized_pnl_usdt FROM directional_daily_pnl WHERE utc_date = %s",
+                (utc_date,),
+            )
+            row = cur.fetchone()
+        return float(row[0]) if row else 0.0
+
     def directional_budget_state(self, risk_group_id: str) -> Dict[str, float]:
         conn = self._get_conn()
         if conn is None:
