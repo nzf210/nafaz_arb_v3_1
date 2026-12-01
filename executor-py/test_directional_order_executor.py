@@ -196,3 +196,67 @@ def test_directional_order_executor_emergency_closes_if_protection_fails():
     assert result.close_verified is True
     assert store.positions[result.position_id]["status"] == "CLOSED"
     assert risk.released == [result.position_id]
+
+
+
+def test_directional_order_executor_releases_reservations_for_confirmed_zero_fill():
+    order = NormalizedEntryOrder(
+        "entry-empty", "BTC/USDT", "buy", "market", 0.01, 0,
+        None, "canceled", "cid-empty", {"status": "canceled"},
+    )
+    executor, store, risk, adapter, redis = _executor(order=order)
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "CANCELLED"
+    assert risk.released == [result.position_id]
+    assert store.positions[result.position_id]["status"] == "CANCELLED"
+
+
+def test_directional_order_executor_emergency_closes_overfill():
+    order = NormalizedEntryOrder(
+        "entry-overfill", "BTC/USDT", "buy", "market", 0.02, 0.02,
+        50000, "closed", "cid-overfill", {"status": "closed"},
+    )
+    executor, store, risk, adapter, redis = _executor(order=order)
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "CLOSED"
+    assert result.close_verified
+    assert store.positions[result.position_id]["quantity"] == 0.02
+    assert risk.released == [result.position_id]
+
+
+def test_directional_order_executor_keeps_risk_reserved_when_emergency_close_is_unverified():
+    executor, store, risk, adapter, redis = _executor(protection=False, close_flat=False)
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "EMERGENCY_EXIT"
+    assert not result.close_verified
+    assert store.positions[result.position_id]["status"] == "EMERGENCY_EXIT"
+    assert not risk.released
+    assert redis.get("core:kill_switch") == "true"
+
+
+def test_directional_order_executor_persists_unknown_entry_submission_and_halts():
+    class TimeoutAdapter(FakeOrderAdapter):
+        def place_entry(self, symbol, side, quantity, plan, client_order_id):
+            raise RuntimeError("request timed out after submission")
+
+    store = FakeStore()
+    manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    risk = FakeRiskManager()
+    redis = FakeRedis()
+    executor = DirectionalOrderExecutor(
+        store, manager, risk, TimeoutAdapter(), FakeProtectionAdapter(), redis
+    )
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "EMERGENCY_EXIT"
+    assert store.positions[result.position_id]["status"] == "EMERGENCY_EXIT"
+    assert any(order["status"] == "SUBMISSION_UNKNOWN" for order in store.orders)
+    assert redis.get("core:kill_switch") == "true"
+    assert not risk.released
