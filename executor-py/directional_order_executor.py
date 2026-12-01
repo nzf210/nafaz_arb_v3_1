@@ -159,14 +159,16 @@ class DirectionalOrderExecutor:
         close_side = "sell" if position_side == "LONG" else "buy"
         if flat and close_order is None:
             try:
-                self.db_store.record_directional_event(
+                if not self.db_store.record_directional_event(
                     position_id, "EMERGENCY_POSITION_ALREADY_FLAT",
                     {"reason": "exchange_flat_verified", "pnl_status": "INCOMPLETE"},
-                )
-                self.db_store.update_directional_position(position_id, {
+                ):
+                    raise RuntimeError("already-flat event could not be persisted")
+                if not self.db_store.update_directional_position(position_id, {
                     "quantity": 0.0, "pnl_status": "INCOMPLETE",
                     "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
-                })
+                }):
+                    raise RuntimeError("already-flat position update could not be persisted")
                 self.position_manager.close_position(
                     position_id, self.risk_manager,
                     {"exit_reason": "emergency_position_already_flat", "pnl_status": "INCOMPLETE"},
