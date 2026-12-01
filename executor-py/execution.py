@@ -230,6 +230,11 @@ class DeltaNeutralExecutor(UnwindMixin):
                 cancelled_unfilled_a = True
             except Exception as exc:
                 logger.warning("Failed to cancel remaining leg_a order %s: %s", order_a_id, exc)
+            refreshed = self._refresh_order_after_cancel(client_a, order_a_id, sym_a)
+            if refreshed is not None:
+                order_a = refreshed
+                final_fill, _ = self._resolve_filled_base(client_a, sym_a, order_a, ord_amt_a, ct_size_a)
+                filled_a = max(filled_a, final_fill)
         return order_a, filled_a, cancelled_unfilled_a
 
     def _leg_b_order_price(self, ord_type: str, side_b: str, sym_b: str, price_b: float) -> Optional[float]:
@@ -338,6 +343,13 @@ class DeltaNeutralExecutor(UnwindMixin):
                     last_error = f"{ord_type} order status={order_status}, filled={step_fill}/{remaining_b}"
                 if step_fill < remaining_b and order_b.get("id"):
                     self._try_cancel(client_b, order_b["id"], sym_b)
+                    refreshed = self._refresh_order_after_cancel(client_b, order_b["id"], sym_b)
+                    if refreshed is not None:
+                        order_b = refreshed
+                        final_fill, _ = self._resolve_filled_base(
+                            client_b, sym_b, order_b, ord_amt_b, ct_size_b
+                        )
+                        step_fill = max(step_fill, final_fill)
                 filled_b = float(_to_dec(filled_b) + _to_dec(step_fill))
                 if filled_b >= target_qty_b:
                     break
@@ -345,6 +357,19 @@ class DeltaNeutralExecutor(UnwindMixin):
                 last_error = str(exc)
                 logger.warning("Leg B attempt %d on %s (%s) failed: %s", attempt + 1, ex_b, sym_b, exc)
         return filled_b, order_b, last_error
+
+    def _refresh_order_after_cancel(
+        self, client: Any, order_id: str, symbol: str
+    ) -> Optional[Dict[str, Any]]:
+        """Refresh exchange-reported final fill after cancel to capture cancel-race fills."""
+        if not order_id or not hasattr(client, "fetch_order"):
+            return None
+        try:
+            order = client.fetch_order(order_id, symbol)
+            return order if isinstance(order, dict) else None
+        except Exception as exc:
+            logger.warning("Failed to refresh cancelled order %s: %s", order_id, exc)
+            return None
 
     def _try_cancel(self, client: Any, order_id: str, symbol: str) -> None:
         try:
