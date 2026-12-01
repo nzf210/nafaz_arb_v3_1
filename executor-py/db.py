@@ -681,7 +681,12 @@ class PostgresStore:
             )
             rows = cur.fetchall()
         positions: List[Dict[str, Any]] = []
-        for base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms, status in rows:
+        for row in rows:
+            if len(row) == 7:
+                base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms, status = row
+            else:
+                base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms = row
+                status = "OPEN"
             positions.append(
                 {
                     "base_asset": base_asset,
