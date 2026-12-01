@@ -381,3 +381,44 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		t.Fatalf("expected 0 new rejections on unchanged round-robin snapshots, got %v", delta2)
 	}
 }
+
+
+
+func TestMatrixEvaluatorRejectsFutureDatedMarketData(t *testing.T) {
+	cfg := &domain.ScannerConfig{
+		Freshness: domain.FreshnessConfig{
+			MaxBookAgeMs:        2500,
+			MaxFundingAgeSec:    120,
+			MaxCollateralAgeSec: 7200,
+		},
+	}
+	evaluator := NewMatrixEvaluator(cfg, NewStateStore())
+	nowMs := int64(1_700_000_000_000)
+
+	book := &domain.OrderBookSnapshot{TimestampMs: nowMs + 1}
+	if evaluator.isBookFresh(book, nowMs) {
+		t.Fatal("future-dated order book must be rejected")
+	}
+	book.TimestampMs = nowMs
+	if !evaluator.isBookFresh(book, nowMs) {
+		t.Fatal("current order book should be fresh")
+	}
+
+	funding := &domain.FundingSnapshot{TimestampMs: nowMs + 1}
+	if evaluator.isFundingFresh(funding, nowMs) {
+		t.Fatal("future-dated funding snapshot must be rejected")
+	}
+	funding.TimestampMs = nowMs
+	if !evaluator.isFundingFresh(funding, nowMs) {
+		t.Fatal("current funding snapshot should be fresh")
+	}
+
+	collateral := &domain.CollateralSnapshot{TimestampMs: nowMs + 1}
+	if evaluator.isCollateralFresh(collateral, nowMs) {
+		t.Fatal("future-dated collateral snapshot must be rejected")
+	}
+	collateral.TimestampMs = nowMs
+	if !evaluator.isCollateralFresh(collateral, nowMs) {
+		t.Fatal("current collateral snapshot should be fresh")
+	}
+}

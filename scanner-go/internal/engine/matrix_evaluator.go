@@ -334,7 +334,7 @@ func (e *MatrixEvaluator) isBookFresh(book *domain.OrderBookSnapshot, nowMs int6
 		return false
 	}
 	age := nowMs - book.TimestampMs
-	return age <= e.cfg.Freshness.MaxBookAgeMs
+	return age >= 0 && age <= e.cfg.Freshness.MaxBookAgeMs
 }
 
 func (e *MatrixEvaluator) isFundingFresh(funding *domain.FundingSnapshot, nowMs int64) bool {
@@ -342,7 +342,7 @@ func (e *MatrixEvaluator) isFundingFresh(funding *domain.FundingSnapshot, nowMs 
 		return false
 	}
 	age := nowMs - funding.TimestampMs
-	return age <= e.cfg.Freshness.MaxFundingAgeSec*1000
+	return age >= 0 && age <= e.cfg.Freshness.MaxFundingAgeSec*1000
 }
 
 func (e *MatrixEvaluator) isCollateralFresh(col *domain.CollateralSnapshot, nowMs int64) bool {
@@ -350,7 +350,7 @@ func (e *MatrixEvaluator) isCollateralFresh(col *domain.CollateralSnapshot, nowM
 		return false
 	}
 	age := nowMs - col.TimestampMs
-	return age <= e.cfg.Freshness.MaxCollateralAgeSec*1000
+	return age >= 0 && age <= e.cfg.Freshness.MaxCollateralAgeSec*1000
 }
 
 type routeCandidate struct {
