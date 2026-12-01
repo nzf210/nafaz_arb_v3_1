@@ -584,6 +584,9 @@ class DeltaNeutralExecutor(UnwindMixin):
             ex_a, client_a, sym_a, side_a, unhedged_a,
             expected_remaining_qty=filled_b,
         )
+        if filled_a < qty - 1e-10 and not cancelled_unfilled_a:
+            unwind_verified = False
+            unwind_error = unwind_error or "leg_a_unfilled_remainder_not_confirmed_cancelled"
         if self.notifier:
             reason = html.escape((unwind_error or last_error or "order returned without full fill")[:250])
             self.notifier(
@@ -672,6 +675,9 @@ class DeltaNeutralExecutor(UnwindMixin):
             ex_b, client_b, sym_b, side_b, overfilled_b,
             expected_remaining_qty=filled_a,
         )
+        if filled_a < qty - 1e-10 and not cancelled_unfilled_a:
+            verified = False
+            unwind_error = unwind_error or "leg_a_unfilled_remainder_not_confirmed_cancelled"
         if self.notifier:
             reason = html.escape((unwind_error or last_error or "leg B overfilled")[:250])
             self.notifier(
