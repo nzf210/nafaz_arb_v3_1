@@ -1,3 +1,5 @@
+import pytest
+
 from directional_market_data import (
     CCXTDirectionalMarketDataProvider, DirectionalMarketDataConfig,
 )
