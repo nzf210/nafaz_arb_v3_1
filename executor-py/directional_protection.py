@@ -15,6 +15,8 @@ class NormalizedProtectiveOrder:
     trigger_price: float
     reduce_only: bool
     status: str
+    filled_quantity: float = 0.0
+    average_price: Optional[float] = None
 
 
 @dataclass(frozen=True)

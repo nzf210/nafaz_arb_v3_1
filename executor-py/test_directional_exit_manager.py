@@ -98,7 +98,7 @@ class FakeProtection:
         return self.last_order
 
 
-def _manager(status="PROTECTED", quantity=1.0, partial_fill=0.5, cancel_ok=True, place_ok=True, close_flat=True):
+def _manager(status="PROTECTED", quantity=1.0, partial_fill=1.0, cancel_ok=True, place_ok=True, close_flat=True):
     store = FakeStore(status, quantity)
     position_manager = __import__("directional_position_manager").DirectionalPositionManager(store)
     order_adapter = FakeOrderAdapter(partial_fill, close_flat)
