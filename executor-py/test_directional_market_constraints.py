@@ -31,6 +31,8 @@ def test_spot_market_constraints_use_exchange_precision_and_round_trip_costs():
     assert result.minimum_quantity == 0.001
     assert result.minimum_notional_usdt == 5
     assert result.cost_per_unit_usdt == pytest.approx(0.4)
+    assert result.base_quantity_step == pytest.approx(0.001)
+    assert result.base_minimum_quantity == pytest.approx(0.001)
 
 
 def test_linear_perpetual_requires_linear_swap_and_contract_size():
@@ -45,7 +47,9 @@ def test_linear_perpetual_requires_linear_swap_and_contract_size():
     result = provider.constraints("mexc", "BTC/USDT:USDT", "linear_perpetual", 100)
     assert result.contract_multiplier == 0.001
     assert result.quantity_step == 1
-    assert result.cost_per_unit_usdt == pytest.approx(0.22)
+    assert result.cost_per_unit_usdt == pytest.approx(0.00037)
+    assert result.base_quantity_step == pytest.approx(0.001)
+    assert result.base_minimum_quantity == pytest.approx(0.001)
 
 
 def test_unsupported_precision_mode_fails_closed():

@@ -25,7 +25,8 @@ def _valid_config():
             "body_threshold_pct": 0.5, "volume_ratio_threshold": 1.2,
             "max_chase_pct": 0.5, "max_spread_pct": 0.2,
             "max_slippage_pct": 0.1, "min_depth_multiple": 2,
-            "market_urgency_threshold": 0.8, "tick_size": 0.01,
+            "market_urgency_threshold": 0.8, "funding_buffer_pct": 0.05,
+            "tick_size": 0.01,
         },
         "indicators": {
             "ema_fast_period": 20, "ema_slow_period": 50,

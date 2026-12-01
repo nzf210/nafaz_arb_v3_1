@@ -53,4 +53,5 @@ execution_5m:
   max_slippage_pct: null
   min_depth_multiple: null
   market_urgency_threshold: null
+  funding_buffer_pct: null
   tick_size: null

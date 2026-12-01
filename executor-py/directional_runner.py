@@ -24,6 +24,8 @@ class DirectionalMarketConstraints:
     quantity_step: float
     minimum_quantity: float
     minimum_notional_usdt: float
+    base_quantity_step: float = None
+    base_minimum_quantity: float = None
 
 
 @dataclass(frozen=True)
@@ -103,7 +105,7 @@ class DirectionalRunner:
             market_type = component["market_type"]
             side = "BUY" if signal.action == DirectionalAction.SPOT_LONG else "SELL"
 
-            snapshot = self.risk_snapshot_provider.snapshot(exchange_name, route_symbol)
+            snapshot = self.risk_snapshot_provider.snapshot(exchange_name, route_symbol, market_type)
             budget = calculate_risk_budget(
                 snapshot.directional_equity_usdt,
                 self.config.risk_pct,
@@ -111,7 +113,9 @@ class DirectionalRunner:
                 snapshot.daily_remaining_usdt,
                 snapshot.portfolio_remaining_usdt,
             )
-            constraints = self.constraints_provider.constraints(exchange_name, route_symbol, market_type)
+            constraints = self.constraints_provider.constraints(
+                exchange_name, route_symbol, market_type, signal.entry_price
+            )
             size = size_directional_position(
                 entry_price=signal.entry_price,
                 stop_price=signal.initial_stop,
@@ -132,7 +136,7 @@ class DirectionalRunner:
                 signal=signal,
                 exchange=exchange_name,
                 symbol=route_symbol,
-                quantity=size.quantity,
+                quantity=size.quantity * constraints.contract_multiplier,
                 group_budget_usdt=budget.trade_risk_usdt,
                 risk_amount_usdt=size.estimated_risk_usdt,
                 notional_usdt=size.notional_usdt,

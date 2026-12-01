@@ -73,11 +73,13 @@ class CCXTMarketConstraintsProvider:
         if taker is None or not math.isfinite(float(taker)) or float(taker) < 0:
             raise RuntimeError(f"taker fee unavailable for {exchange_name}:{symbol}")
         round_trip_cost_pct = 2 * float(taker) + 2 * self.max_slippage_pct / 100 + funding_buffer_pct / 100
-        cost_per_unit = entry_price * round_trip_cost_pct
+        cost_per_unit = entry_price * contract_multiplier * round_trip_cost_pct
         return DirectionalMarketConstraints(
             cost_per_unit_usdt=cost_per_unit,
             contract_multiplier=contract_multiplier,
             quantity_step=quantity_step,
             minimum_quantity=minimum_quantity,
             minimum_notional_usdt=minimum_notional,
+            base_quantity_step=quantity_step * contract_multiplier,
+            base_minimum_quantity=minimum_quantity * contract_multiplier,
         )

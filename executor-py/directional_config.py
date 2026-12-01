@@ -26,6 +26,7 @@ REQUIRED_NUMERIC = {
     "execution_5m.max_slippage_pct": (0, None),
     "execution_5m.min_depth_multiple": (0, None),
     "execution_5m.market_urgency_threshold": (0, 1),
+    "execution_5m.funding_buffer_pct": (0, None),
     "execution_5m.tick_size": (0, None),
 }
 
