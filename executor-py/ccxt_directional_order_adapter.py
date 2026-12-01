@@ -101,16 +101,22 @@ class CCXTDirectionalOrderAdapter:
         params = dict(self.extra_params)
         params.pop("reduceOnly", None)
         params["clientOrderId"] = client_order_id
-        if self.market_type == "spot" and str(getattr(self.exchange, "id", "")).lower() == "okx":
-            if str(params.get("tdMode", "cash")).lower() != "cash":
+        if self.market_type == "spot":
+            if str(params.get("tdMode", "cash")).lower() != "cash" or "marginMode" in params:
                 raise ValueError("cash spot entry cannot use margin mode")
-            params["tdMode"] = "cash"
+            if str(getattr(self.exchange, "id", "")).lower() == "okx":
+                params["tdMode"] = "cash"
+            else:
+                params.pop("tdMode", None)
         if plan.order_type == "LIMIT":
             if plan.limit_price is None or plan.limit_price <= 0:
                 raise ValueError("limit execution plan requires a positive limit price")
             params["postOnly"] = True
+            limit_price = plan.limit_price
+            if callable(getattr(self.exchange, "price_to_precision", None)):
+                limit_price = float(self.exchange.price_to_precision(symbol, limit_price))
             order = self.exchange.create_order(
-                symbol, "limit", side.lower(), amount, plan.limit_price, params
+                symbol, "limit", side.lower(), amount, limit_price, params
             )
         elif plan.order_type == "MARKET":
             order = self.exchange.create_order(
@@ -139,12 +145,16 @@ class CCXTDirectionalOrderAdapter:
         else:
             if side != "sell":
                 raise ValueError("cash spot directional close must sell the long balance")
+            if str(params.get("tdMode", "cash")).lower() != "cash" or "marginMode" in params:
+                raise ValueError("cash spot close cannot use margin mode")
             if str(getattr(self.exchange, "id", "")).lower() == "okx":
                 params["tdMode"] = "cash"
+            else:
+                params.pop("tdMode", None)
             params.pop("reduceOnly", None)
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
         if self.market_type == "linear_perpetual":
-            if not hasattr(self.exchange, "fetch_positions"):
+            if not callable(getattr(self.exchange, "fetch_positions", None)):
                 return order, False
             positions = self.exchange.fetch_positions([symbol])
             market = self.exchange.market(symbol)
@@ -158,7 +168,7 @@ class CCXTDirectionalOrderAdapter:
                 and str(item.get("side") or "").lower() == position_side.lower()
             )
             return order, remaining <= 1e-8
-        if not hasattr(self.exchange, "fetch_balance"):
+        if not callable(getattr(self.exchange, "fetch_balance", None)):
             return order, False
         market = self.exchange.market(symbol)
         base = market.get("base")
