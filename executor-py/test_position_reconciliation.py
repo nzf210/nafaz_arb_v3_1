@@ -149,6 +149,10 @@ def test_emergency_position_is_flattened_not_leg_repaired():
             self.notifier = type("N", (), {"send": lambda self, message: None})()
             self.exchanges = {}
             self._position_alerts = {}
+            self.kill_switch_reasons = []
+
+        def activate_kill_switch(self, reason, auto=True):
+            self.kill_switch_reasons.append(reason)
 
         def _unwind(self, position):
             self.unwind_callback_calls.append(position)
@@ -175,6 +179,10 @@ def test_emergency_position_remains_drifted_if_flatten_is_not_verified():
         def __init__(self):
             self.dry_run = False
             self.unwind_callback = lambda position: {"status": "UNWIND_FAILED", "verified_flat": False}
+            self.kill_switch_reasons = []
+
+        def activate_kill_switch(self, reason, auto=True):
+            self.kill_switch_reasons.append(reason)
 
     host = EmergencyHost()
     position = {"base_asset": "BTC", "qty": 0.02, "status": "EMERGENCY"}
