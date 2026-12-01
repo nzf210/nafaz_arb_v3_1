@@ -11,6 +11,7 @@ CANDLES_1H = [
     Candle(110, 92, 100),
     Candle(108, 85, 95),
     Candle(103, 89, 97),
+    Candle(102, 90, 96),
 ]
 
 
