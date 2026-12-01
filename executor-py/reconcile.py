@@ -56,8 +56,10 @@ class ReconcileMixin:
 
         if drifts:
             status = "DRIFT_DETECTED"
+            self.activate_kill_switch("position_reconciliation_drift", auto=True)
         elif unavailable:
             status = "DATA_UNAVAILABLE"
+            self.activate_kill_switch("position_reconciliation_data_unavailable", auto=True)
         elif repaired:
             status = "REPAIRED"
         else:

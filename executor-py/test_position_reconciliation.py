@@ -7,8 +7,15 @@ from telegram_formatters import format_risk_status
 
 
 class Redis:
+    def __init__(self):
+        self.values = {}
+
     def get(self, key):
-        return None
+        return self.values.get(key)
+
+    def set(self, key, value, **kwargs):
+        self.values[key] = value
+        return True
 
 
 class PositionExchange:
@@ -91,3 +98,25 @@ def test_empty_redis_positions_cache_falls_back_to_database_positions():
     host = SimpleNamespace(redis=EmptyRedis(), db_store=ActivePositionStore())
 
     assert ReconcileMixin._load_positions(host) == expected
+
+
+def test_position_drift_activates_auto_kill_switch_and_clears_after_recovery():
+    redis = Redis()
+    okx = PositionExchange(positions=[])
+    mexc = PositionExchange(positions=[{"symbol": "BTC/USDT:USDT", "contracts": 0.02}])
+    watchdog = RiskWatchdog(
+        redis,
+        exchanges={"okx": okx, "mexc": mexc},
+        notifier=TelegramNotifier(dry_run=True),
+    )
+
+    drift = watchdog.reconcile_positions([_position()])
+    assert drift["status"] == "DRIFT_DETECTED"
+    assert redis.get("core:kill_switch") == "true"
+    assert redis.get("core:kill_switch_reason") == "auto:position_reconciliation_drift"
+
+    okx.positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.02}]
+    recovered = watchdog.reconcile_positions([_position()])
+    assert recovered["status"] == "OK"
+    assert redis.get("core:kill_switch") == "false"
+    assert redis.get("core:kill_switch_reason") == ""
