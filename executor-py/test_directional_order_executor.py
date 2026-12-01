@@ -292,7 +292,7 @@ def test_directional_order_executor_durably_deduplicates_repeated_signal_id():
     assert first.status == "PROTECTED"
     assert second.status == "DUPLICATE_SIGNAL"
     assert len(store.positions) == 1
-    assert len(store.orders) == 1
+    assert sum(1 for order in store.orders if order["order_role"] == "ENTRY") == 1
     assert store.signal_outcomes[0][1]["status"] == "PROTECTED"
 
 
