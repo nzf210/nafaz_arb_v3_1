@@ -1,0 +1,45 @@
+# Directional Trading v1 — Offline Backtest
+
+The offline backtester replays **already-validated signals** from the deterministic
+4H/1H/15M strategy pipeline. It does not generate signals from raw candles. The
+signal CSV must therefore be produced by a separate historical replay of the
+same strategy rules; do not manually cherry-pick profitable signals.
+
+## Input CSV
+
+`signals.csv` columns:
+
+- `timestamp_ms,symbol,side,market_type,entry_reference,initial_stop,tp1_price,tp2_price,contract_multiplier`
+- `side` is `LONG` or `SHORT`; market type is `spot` for LONG or
+  `linear_perpetual` for SHORT.
+- `timestamp_ms` is the close timestamp identity of the 15-minute signal candle.
+
+`bars.csv` columns:
+
+- `timestamp_ms,symbol,open,high,low,close,atr_1h,swing_low_1h,swing_high_1h,regime,funding_rate_pct`
+- `regime` must match a `MarketRegime` value (for example `BULLISH_STRONG`).
+- Funding is expressed as a percentage per bar; it is applied only to perpetual trades.
+
+## Run
+
+From `executor-py`:
+
+```bash
+python directional_backtest_cli.py \
+  --signals signals.csv --bars bars.csv \
+  --initial-equity-usdt 1000 --risk-pct 0.01 \
+  --max-trade-risk-usdt 1 --max-daily-loss-usdt 3 \
+  --allocation-cap-usdt 50 --output backtest-report.json
+```
+
+## Conservative assumptions and limitations
+
+- Entry is at the first forward bar's open with adverse slippage.
+- If stop and target are both touched within one OHLC bar, the stop is assumed first.
+- Fees are charged on entry and every exit fill; slippage is adverse on both sides.
+- Positive funding is credited to perpetual SHORT positions; negative funding is debited.
+- TP1 partial close, TP2, thesis invalidation and ATR-buffered trailing stops are replayed.
+- One trade is simulated at a time across the portfolio, so this is a conservative
+  sequential allocation model, not a full multi-position portfolio simulator.
+- The report is research evidence only. It does not prove live execution quality,
+  exchange-side stop behavior, or out-of-sample profitability.
