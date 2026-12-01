@@ -188,10 +188,19 @@ class DirectionalBacktester:
             if not all(math.isfinite(value) and value > 0 for value in numbers):
                 skipped.append((signal.symbol, "invalid_signal_prices"))
                 continue
-            if (side == "LONG" and signal.initial_stop >= signal.entry_reference) or (
-                side == "SHORT" and signal.initial_stop <= signal.entry_reference
+            if (side == "LONG" and (
+                signal.initial_stop >= signal.entry_reference or signal.tp1_price <= signal.entry_reference
+                or (signal.tp2_price is not None and signal.tp2_price <= signal.tp1_price)
+            )) or (side == "SHORT" and (
+                signal.initial_stop <= signal.entry_reference or signal.tp1_price >= signal.entry_reference
+                or (signal.tp2_price is not None and signal.tp2_price >= signal.tp1_price)
+            )):
+                skipped.append((signal.symbol, "invalid_initial_stop_or_target"))
+                continue
+            if signal.tp2_price is not None and (
+                not math.isfinite(signal.tp2_price) or signal.tp2_price <= 0
             ):
-                skipped.append((signal.symbol, "invalid_initial_stop"))
+                skipped.append((signal.symbol, "invalid_tp2"))
                 continue
 
             bars = [
@@ -199,6 +208,12 @@ class DirectionalBacktester:
                 if bar.timestamp_ms > signal.timestamp_ms
             ]
             bars = sorted(bars, key=lambda item: item.timestamp_ms)
+            if any(
+                bars[index].timestamp_ms <= bars[index - 1].timestamp_ms
+                for index in range(1, len(bars))
+            ):
+                skipped.append((signal.symbol, "non_monotonic_historical_timestamps"))
+                continue
             if not bars:
                 skipped.append((signal.symbol, "no_forward_bars"))
                 continue
@@ -327,10 +342,18 @@ class DirectionalBacktester:
                 elif trailing_active:
                     if side == "LONG" and bar.swing_low_1h is not None:
                         proposed = bar.swing_low_1h - bar.atr_1h * self.config.trailing_buffer_atr
-                        stop = max(stop, proposed)
+                        if proposed >= bar.close:
+                            close_part(remaining, bar.close)
+                            exit_reason = "trailing_stop_crossed_price"
+                        else:
+                            stop = tighten_trailing_stop(side, stop, proposed)
                     elif side == "SHORT" and bar.swing_high_1h is not None:
                         proposed = bar.swing_high_1h + bar.atr_1h * self.config.trailing_buffer_atr
-                        stop = min(stop, proposed)
+                        if proposed <= bar.close:
+                            close_part(remaining, bar.close)
+                            exit_reason = "trailing_stop_crossed_price"
+                        else:
+                            stop = tighten_trailing_stop(side, stop, proposed)
 
                 exit_timestamp = bar.timestamp_ms
                 if remaining <= 1e-12:
@@ -343,10 +366,18 @@ class DirectionalBacktester:
                     break
             if remaining > 1e-12:
                 close_part(remaining, bars[min(bars_held, len(bars)) - 1].close)
+                exit_reason = (
+                    "max_holding_bars"
+                    if bars_held >= self.config.max_holding_bars
+                    else "end_of_data"
+                )
 
             net = gross - fees + funding
             equity += net
-            daily_net[entry_day] = daily_net.get(entry_day, 0.0) + net
+            exit_day = datetime.fromtimestamp(
+                exit_timestamp / 1000, tz=timezone.utc
+            ).date().isoformat()
+            daily_net[exit_day] = daily_net.get(exit_day, 0.0) + net
             peak_equity = max(peak_equity, equity)
             if peak_equity > 0:
                 max_drawdown = max(max_drawdown, (peak_equity - equity) / peak_equity * 100.0)
