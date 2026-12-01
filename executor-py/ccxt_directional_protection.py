@@ -62,6 +62,18 @@ class CCXTTriggerProtectionAdapter:
             quantity *= contract_size
         side = str(order.get("side") or info.get("side") or "").lower()
         order_type = str(order.get("type") or info.get("ordType") or "").lower()
+        filled_raw = order.get("filled")
+        if filled_raw is None:
+            filled_raw = info.get("accFillSz") or info.get("dealVol") or 0
+        filled_quantity = float(filled_raw or 0)
+        average_raw = order.get("average") or info.get("avgPrice")
+        average_price = float(average_raw) if average_raw not in (None, "") else None
+        if self.market_type == "linear_perpetual":
+            market = self.exchange.market(symbol)
+            contract_size = float(market.get("contractSize") or 0)
+            if contract_size <= 0:
+                raise ValueError("invalid contract size for protective order fill")
+            filled_quantity *= contract_size
         reduce_only = order.get("reduceOnly")
         if reduce_only is None:
             reduce_only = info.get("reduceOnly", False)
@@ -80,6 +92,8 @@ class CCXTTriggerProtectionAdapter:
             trigger_price=float(trigger),
             reduce_only=bool(reduce_only),
             status=str(order.get("status") or info.get("state") or "").lower(),
+            filled_quantity=filled_quantity,
+            average_price=average_price,
         )
 
     def place_stop_market(

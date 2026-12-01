@@ -394,8 +394,9 @@ class PostgresStore:
             "tp2_price", "atr_1h_snapshot", "regime_4h_snapshot",
             "risk_budget_usdt", "reserved_risk_usdt", "quantity", "notional_usdt",
             "realized_pnl_usdt", "unrealized_pnl_usdt", "exchange_stop_order_id",
-            "protection_status", "trailing_active", "exit_reason", "opened_at_ms",
-            "closed_at_ms",
+            "protection_status", "trailing_active", "tp1_hit", "last_exit_price",
+            "entry_fee_usdt", "exit_fee_usdt", "funding_usdt", "pnl_status",
+            "exit_reason", "opened_at_ms", "closed_at_ms",
         }
         fields = [key for key in updates if key in allowed]
         if not fields:

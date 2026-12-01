@@ -196,6 +196,13 @@ CREATE TABLE IF NOT EXISTS directional_positions (
     protection_status TEXT NOT NULL DEFAULT 'PENDING'
         CHECK (protection_status IN ('PENDING', 'VERIFIED', 'FAILED', 'NOT_REQUIRED')),
     trailing_active BOOLEAN NOT NULL DEFAULT FALSE,
+    tp1_hit BOOLEAN NOT NULL DEFAULT FALSE,
+    last_exit_price NUMERIC,
+    entry_fee_usdt NUMERIC NOT NULL DEFAULT 0,
+    exit_fee_usdt NUMERIC NOT NULL DEFAULT 0,
+    funding_usdt NUMERIC NOT NULL DEFAULT 0,
+    pnl_status TEXT NOT NULL DEFAULT 'INCOMPLETE'
+        CHECK (pnl_status IN ('VERIFIED', 'ESTIMATED', 'INCOMPLETE')),
     exit_reason TEXT,
     opened_at_ms BIGINT,
     closed_at_ms BIGINT,
@@ -204,6 +211,12 @@ CREATE TABLE IF NOT EXISTS directional_positions (
     CHECK (parent_position_id IS NULL OR parent_position_id <> position_id)
 );
 
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS tp1_hit BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS last_exit_price NUMERIC;
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS entry_fee_usdt NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS exit_fee_usdt NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS funding_usdt NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS pnl_status TEXT NOT NULL DEFAULT 'INCOMPLETE';
 ALTER TABLE directional_positions
     DROP CONSTRAINT IF EXISTS directional_positions_status_check;
 ALTER TABLE directional_positions
