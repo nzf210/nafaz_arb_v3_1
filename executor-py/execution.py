@@ -594,8 +594,16 @@ class DeltaNeutralExecutor(UnwindMixin):
             order = self._emergency_unwind(exchange, client, symbol, original_side, qty)
             order_amount, contract_size = self._to_order_amount(exchange, symbol, qty)
             filled, status = self._resolve_filled_base(client, symbol, order, order_amount, contract_size)
-            verified = filled + 1e-12 >= qty
-            return order, filled, status, verified, None
+            if filled + 1e-12 < qty:
+                return order, filled, f"{status};close_fill_incomplete", False, None
+            actual_qty, issue = self._exchange_leg_qty(
+                {"exchange": exchange, "symbol": symbol}, symbol
+            )
+            if actual_qty is None:
+                return order, filled, f"{status};position_unverified", False, issue or "exchange position unavailable"
+            if actual_qty > 1e-10:
+                return order, filled, f"{status};residual_position={actual_qty}", False, None
+            return order, filled, f"{status};exchange_flat", True, None
         except Exception as exc:
             logger.exception("Emergency unwind failed on %s (%s)", exchange, symbol)
             return None, 0.0, "unwind_error", False, str(exc)
