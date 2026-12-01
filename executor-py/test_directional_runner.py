@@ -75,20 +75,25 @@ def _runner(signal, halted=False, accepted=True):
     perp_optimizer = FakeOptimizer(accepted)
     spot_executor = FakeExecutor()
     perp_executor = FakeExecutor()
-    common = {"market_data_provider": provider}
+    spot_provider = FakeMarketProvider(signal)
+    perp_provider = FakeMarketProvider(signal)
     components = {
         DirectionalAction.SPOT_LONG: {
-            **common, "exchange_name": "okx", "market_type": "spot",
+            "market_data_provider": spot_provider, "exchange_name": "okx", "market_type": "spot",
             "execution_optimizer": spot_optimizer, "order_executor": spot_executor,
         },
         DirectionalAction.FUTURES_SHORT: {
-            **common, "exchange_name": "mexc", "market_type": "linear_perpetual",
+            "market_data_provider": perp_provider, "exchange_name": "mexc", "market_type": "linear_perpetual",
             "execution_optimizer": perp_optimizer, "order_executor": perp_executor,
         },
     }
     runner = DirectionalRunner(
         ["BTC/USDT"], DirectionalRunnerConfig(0.02, 2),
         components, FakeRiskProvider(), FakeConstraintsProvider(), FakeRedis(halted),
+        symbol_routes={"BTC/USDT": {
+            DirectionalAction.SPOT_LONG: "BTC/USDT",
+            DirectionalAction.FUTURES_SHORT: "BTC/USDT:USDT",
+        }},
     )
     return runner, spot_optimizer, perp_optimizer, spot_executor, perp_executor, provider
 
@@ -111,6 +116,7 @@ def test_runner_routes_futures_short_to_perpetual_exchange():
     assert len(results) == 1
     assert perp_opt.calls[0][1] == "SELL"
     assert perp_exec.calls[0]["exchange"] == "mexc"
+    assert perp_exec.calls[0]["symbol"] == "BTC/USDT:USDT"
     assert not spot_exec.calls
 
 

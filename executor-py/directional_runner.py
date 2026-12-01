@@ -49,6 +49,7 @@ class DirectionalRunner:
         risk_snapshot_provider: Any,
         constraints_provider: Any,
         redis_client: Any,
+        symbol_routes: Mapping[str, Mapping[DirectionalAction, str]] = None,
     ):
         self.symbols = tuple(dict.fromkeys(str(s).strip() for s in symbols if str(s).strip()))
         if not self.symbols:
@@ -58,6 +59,7 @@ class DirectionalRunner:
         self.risk_snapshot_provider = risk_snapshot_provider
         self.constraints_provider = constraints_provider
         self.redis = redis_client
+        self.symbol_routes = dict(symbol_routes or {})
         for action in (DirectionalAction.SPOT_LONG, DirectionalAction.FUTURES_SHORT):
             if action not in self.components:
                 raise ValueError(f"missing execution components for {action.value}")
@@ -73,21 +75,35 @@ class DirectionalRunner:
             return []
         results = []
         for symbol in self.symbols:
-            # The regime provider is shared: strategy direction comes from 4H/1H/15M,
-            # never from the 5M execution optimizer.
-            spot_provider = self.components[DirectionalAction.SPOT_LONG]["market_data_provider"]
-            evaluation = spot_provider.evaluate(symbol)
-            signal = evaluation.signal
+            routes = self.symbol_routes.get(symbol, {})
+            spot_symbol = routes.get(DirectionalAction.SPOT_LONG, symbol)
+            spot_component = self.components[DirectionalAction.SPOT_LONG]
+            # The 4H/1H/15M signal is evaluated from the corresponding market;
+            # 5M is used only by the execution optimizer.
+            spot_evaluation = spot_component["market_data_provider"].evaluate(spot_symbol)
+            signal = spot_evaluation.signal
             if signal is None or signal.action == DirectionalAction.NO_ENTRY:
                 continue
-            if signal.action not in (DirectionalAction.SPOT_LONG, DirectionalAction.FUTURES_SHORT):
+            if signal.action == DirectionalAction.SPOT_LONG:
+                component = spot_component
+                route_symbol = spot_symbol
+            elif signal.action == DirectionalAction.FUTURES_SHORT:
+                component = self.components[DirectionalAction.FUTURES_SHORT]
+                route_symbol = routes.get(DirectionalAction.FUTURES_SHORT, symbol)
+                futures_evaluation = component["market_data_provider"].evaluate(route_symbol)
+                if (
+                    futures_evaluation.signal is None
+                    or futures_evaluation.signal.action != DirectionalAction.FUTURES_SHORT
+                ):
+                    continue
+                signal = futures_evaluation.signal
+            else:
                 continue
-            component = self.components[signal.action]
             exchange_name = component["exchange_name"]
             market_type = component["market_type"]
             side = "BUY" if signal.action == DirectionalAction.SPOT_LONG else "SELL"
 
-            snapshot = self.risk_snapshot_provider.snapshot(exchange_name, symbol)
+            snapshot = self.risk_snapshot_provider.snapshot(exchange_name, route_symbol)
             budget = calculate_risk_budget(
                 snapshot.directional_equity_usdt,
                 self.config.risk_pct,
@@ -95,7 +111,7 @@ class DirectionalRunner:
                 snapshot.daily_remaining_usdt,
                 snapshot.portfolio_remaining_usdt,
             )
-            constraints = self.constraints_provider.constraints(exchange_name, symbol, market_type)
+            constraints = self.constraints_provider.constraints(exchange_name, route_symbol, market_type)
             size = size_directional_position(
                 entry_price=signal.entry_price,
                 stop_price=signal.initial_stop,
@@ -108,14 +124,14 @@ class DirectionalRunner:
                 remaining_allocation_usdt=snapshot.remaining_allocation_usdt,
             )
             execution = component["execution_optimizer"].plan(
-                symbol, side, size.quantity, signal.entry_price
+                route_symbol, side, size.quantity, signal.entry_price
             )
             if not execution.plan.accepted:
                 continue
             result = component["order_executor"].execute(
                 signal=signal,
                 exchange=exchange_name,
-                symbol=symbol,
+                symbol=route_symbol,
                 quantity=size.quantity,
                 group_budget_usdt=budget.trade_risk_usdt,
                 risk_amount_usdt=size.estimated_risk_usdt,
