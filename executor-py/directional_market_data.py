@@ -1,0 +1,127 @@
+"""CCXT OHLCV provider for closed 4H/1H/15M directional signal inputs."""
+
+from dataclasses import dataclass
+import math
+from typing import Any, Sequence
+
+from directional_engine import SignalEvaluation, evaluate_directional_signal
+from directional_indicators import (
+    adx_series, atr_series, build_regime_metrics, build_structure_candles,
+    confirmed_swing_levels, normalize_closed_ohlcv, volume_ratio,
+)
+from directional_regime import (
+    DirectionalAction, RegimeThresholds, action_for_regime, classify_market_regime,
+)
+
+
+@dataclass(frozen=True)
+class DirectionalMarketDataConfig:
+    ema_fast_period: int
+    ema_slow_period: int
+    adx_period: int
+    atr_period: int
+    slope_lookback: int
+    volume_lookback: int
+    minimum_volume_ratio_15m: float
+    stop_buffer_atr: float
+    cost_per_unit_usdt: float
+    minimum_net_reward_risk: float
+    candle_limit_4h: int = 120
+    candle_limit_1h: int = 120
+    candle_limit_15m: int = 120
+    swing_left_bars: int = 2
+    swing_right_bars: int = 2
+
+    def __post_init__(self):
+        if self.ema_fast_period < 1 or self.ema_slow_period <= self.ema_fast_period:
+            raise ValueError("EMA periods must satisfy 1 <= fast < slow")
+        if self.adx_period < 2 or self.atr_period < 1 or self.slope_lookback < 1:
+            raise ValueError("indicator periods must be positive")
+        if self.volume_lookback < 1 or self.minimum_volume_ratio_15m <= 0:
+            raise ValueError("volume confirmation configuration is invalid")
+        if self.stop_buffer_atr <= 0 or self.cost_per_unit_usdt < 0 or self.minimum_net_reward_risk <= 0:
+            raise ValueError("stop, cost, or reward/risk configuration is invalid")
+        if min(self.candle_limit_4h, self.candle_limit_1h, self.candle_limit_15m) < 10:
+            raise ValueError("candle limits must be >= 10")
+        if self.swing_left_bars < 1 or self.swing_right_bars < 1:
+            raise ValueError("swing windows must be >= 1")
+
+
+class CCXTDirectionalMarketDataProvider:
+    def __init__(
+        self,
+        exchange: Any,
+        regime_thresholds: RegimeThresholds,
+        config: DirectionalMarketDataConfig,
+    ):
+        self.exchange = exchange
+        self.regime_thresholds = regime_thresholds
+        self.config = config
+
+    def _fetch_closed(self, symbol: str, timeframe: str, limit: int):
+        raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
+        return normalize_closed_ohlcv(raw)
+
+    def evaluate(self, symbol: str) -> SignalEvaluation:
+        try:
+            candles_4h = self._fetch_closed(symbol, "4h", self.config.candle_limit_4h)
+            metrics_4h = build_regime_metrics(
+                candles_4h,
+                self.config.ema_fast_period,
+                self.config.ema_slow_period,
+                self.config.adx_period,
+                self.config.atr_period,
+                self.config.slope_lookback,
+            )
+            regime = classify_market_regime(metrics_4h, self.regime_thresholds)
+            action = action_for_regime(regime)
+            if action == DirectionalAction.NO_ENTRY:
+                return SignalEvaluation(None, f"regime_blocks_entry:{regime.value}")
+
+            candles_1h = self._fetch_closed(symbol, "1h", self.config.candle_limit_1h)
+            structure_1h = build_structure_candles(candles_1h)
+            highs_1h, lows_1h = confirmed_swing_levels(
+                structure_1h, self.config.swing_left_bars, self.config.swing_right_bars
+            )
+            atr_1h_values = atr_series(
+                [c[2] for c in candles_1h],
+                [c[3] for c in candles_1h],
+                [c[4] for c in candles_1h],
+                self.config.atr_period,
+            )
+            atr_1h = atr_1h_values[-1]
+            if atr_1h is None:
+                return SignalEvaluation(None, "1h_atr_warmup_incomplete")
+
+            candles_15m = self._fetch_closed(symbol, "15m", self.config.candle_limit_15m)
+            structure_15m = build_structure_candles(candles_15m)
+            highs_15m, lows_15m = confirmed_swing_levels(
+                structure_15m, self.config.swing_left_bars, self.config.swing_right_bars
+            )
+            trigger = (highs_15m[-1] if highs_15m else None) if action == DirectionalAction.SPOT_LONG else (lows_15m[-1] if lows_15m else None)
+            if trigger is None:
+                return SignalEvaluation(None, "15m_structure_trigger_unavailable")
+
+            close_15m = candles_15m[-1][4]
+            volume_ratio_15m = volume_ratio(candles_15m, self.config.volume_lookback)
+            targets = (
+                [level for level in highs_1h if level > close_15m]
+                if action == DirectionalAction.SPOT_LONG
+                else [level for level in lows_1h if level < close_15m]
+            )
+            return evaluate_directional_signal(
+                regime_metrics_4h=metrics_4h,
+                regime_thresholds=self.regime_thresholds,
+                candles_1h=structure_1h,
+                close_15m=close_15m,
+                trigger_level_15m=trigger,
+                volume_ratio_15m=volume_ratio_15m,
+                minimum_volume_ratio_15m=self.config.minimum_volume_ratio_15m,
+                atr_1h=atr_1h,
+                stop_buffer_atr=self.config.stop_buffer_atr,
+                structural_targets_1h=targets,
+                cost_per_unit_usdt=self.config.cost_per_unit_usdt,
+                minimum_net_reward_risk=self.config.minimum_net_reward_risk,
+            )
+        except Exception as exc:
+            return SignalEvaluation(None, f"market_data_unavailable_or_invalid:{exc}")
