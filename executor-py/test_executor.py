@@ -364,6 +364,8 @@ def test_postgres_store_integration_with_consumer_and_watchdog():
                 else:
                     self.conn.claimed_signals.add(signal_id)
                     self.conn.fetchone_result = (signal_id,)
+            elif "SELECT COUNT(*) FROM active_positions" in q:
+                self.conn.fetchone_result = (len(self.conn.active_positions),)
             if "INSERT INTO active_positions" in q and params:
                 self.conn.active_positions = [tuple(params)]
             elif "UPDATE active_positions" in q and "status = 'CLOSED'" in q:
