@@ -166,3 +166,27 @@ def test_position_manager_reserves_shared_risk_before_entry_pending():
     assert started is True
     assert store.positions["pos-1"]["status"] == "ENTRY_PENDING"
     assert risk_manager.reservations[0]["risk_group_id"] == "pos-1"
+
+
+
+def test_position_manager_releases_shared_budget_only_after_closed_state():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    position = _position()
+    position["status"] = PositionState.EXIT_PENDING.value
+    position["protection_status"] = "VERIFIED"
+    manager.create_position(position)
+
+    class FakeRiskManager:
+        def __init__(self):
+            self.released = []
+
+        def release_position(self, position_id):
+            self.released.append(position_id)
+            return True
+
+    risk_manager = FakeRiskManager()
+    state = manager.close_position("pos-1", risk_manager, {"exit_reason": "stop"})
+    assert state == PositionState.CLOSED
+    assert store.positions["pos-1"]["status"] == "CLOSED"
+    assert risk_manager.released == ["pos-1"]

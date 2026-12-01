@@ -100,6 +100,21 @@ class DirectionalPositionManager:
             raise
         return True
 
+    def close_position(
+        self,
+        position_id: str,
+        risk_manager: Any,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> PositionState:
+        position = self._load_position(position_id)
+        current = PositionState(position["status"])
+        if current not in (PositionState.EXIT_PENDING, PositionState.EMERGENCY_EXIT):
+            raise ValueError("position must be exiting before it can be closed")
+        closed = self.transition(position_id, PositionState.CLOSED, payload)
+        if not risk_manager.release_position(position_id):
+            raise RuntimeError("closed position risk/allocation reservation could not be released")
+        return closed
+
     def protect_position(
         self,
         position_id: str,
