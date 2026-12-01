@@ -88,6 +88,8 @@ def place_and_verify_protective_stop(
         current = adapter.fetch_stop_order(placed.order_id, symbol)
         if not isinstance(current, NormalizedProtectiveOrder):
             return ProtectionResult(False, placed, "fetch_response_unverifiable", emergency_exit_required=True)
+        if current.symbol != symbol:
+            return ProtectionResult(False, current, "protective_order_symbol_mismatch", emergency_exit_required=True)
         verified, reason = verify_protective_order(
             current, position_side, quantity, trigger_price, price_tolerance
         )

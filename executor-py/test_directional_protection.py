@@ -103,3 +103,37 @@ def test_position_manager_rejects_protection_outside_protection_pending():
         manager.protect_position(
             "pos-1", FakeProtectionAdapter(None), 0.01, 49000, "client-stop"
         )
+
+
+
+def test_position_manager_rejects_hedge_child_without_shared_spot_parent():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    child = _position()
+    child.update({
+        "position_id": "child-1",
+        "risk_group_id": "different-group",
+        "strategy_type": "FUTURES_SHORT",
+        "exchange": "mexc",
+        "market_type": "linear_perpetual",
+        "symbol": "BTC/USDT:USDT",
+        "side": "SHORT",
+        "parent_position_id": "missing-parent",
+    })
+    with pytest.raises(KeyError):
+        manager.create_position(child)
+
+
+def test_position_manager_rejects_protection_for_wrong_symbol():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    manager.create_position(_position())
+    wrong_symbol = NormalizedProtectiveOrder(
+        "stop-3", "ETH/USDT", "stop_market", "sell", 0.01, 49000, True, "open"
+    )
+    result = manager.protect_position(
+        "pos-1", FakeProtectionAdapter(wrong_symbol), 0.01, 49000, "client-stop-3"
+    )
+    assert not result.protected
+    assert result.reason == "protective_order_symbol_mismatch"
+    assert store.positions["pos-1"]["status"] == "EMERGENCY_EXIT"

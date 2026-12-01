@@ -20,6 +20,23 @@ class DirectionalPositionManager:
         missing = [field for field in required if field not in position]
         if missing:
             raise ValueError(f"missing directional position fields: {', '.join(missing)}")
+        strategy = str(position["strategy_type"])
+        side = str(position["side"]).upper()
+        if strategy == "SPOT_LONG" and side != "LONG":
+            raise ValueError("SPOT_LONG positions must have side LONG")
+        if strategy == "FUTURES_SHORT" and side != "SHORT":
+            raise ValueError("FUTURES_SHORT positions must have side SHORT")
+        parent_id = position.get("parent_position_id")
+        if parent_id:
+            parent = self._load_position(str(parent_id))
+            if (
+                parent.get("strategy_type") != "SPOT_LONG"
+                or strategy != "FUTURES_SHORT"
+                or str(parent.get("risk_group_id")) != str(position["risk_group_id"])
+            ):
+                raise ValueError("hedge child must be FUTURES_SHORT and share its SPOT_LONG parent's risk group")
+        elif str(position["risk_group_id"]) != str(position["position_id"]):
+            raise ValueError("standalone directional positions must own their risk group")
         if not self.db_store.create_directional_position(position):
             raise RuntimeError("directional position could not be persisted")
         if not self.db_store.record_directional_event(
@@ -120,12 +137,14 @@ class DirectionalPositionManager:
 
     def unprotected_open_positions(self) -> List[Dict[str, Any]]:
         positions = self.db_store.load_open_directional_positions()
+        pre_entry = {
+            PositionState.SCANNING.value,
+            PositionState.SIGNAL_VALIDATED.value,
+            PositionState.RISK_APPROVED.value,
+            PositionState.CLOSED.value,
+        }
         return [
             position for position in positions
-            if position.get("status") in (
-                PositionState.POSITION_OPEN.value,
-                PositionState.PROTECTION_PENDING.value,
-                PositionState.EMERGENCY_EXIT.value,
-            )
+            if position.get("status") not in pre_entry
             and position.get("protection_status") != "VERIFIED"
         ]
