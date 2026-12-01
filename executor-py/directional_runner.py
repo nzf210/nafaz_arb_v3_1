@@ -161,6 +161,13 @@ class DirectionalRunner:
             )
             if not execution.plan.accepted:
                 continue
+            signal_timestamp = getattr(signal, "signal_timestamp_ms", None)
+            signal_id = None
+            if signal_timestamp is not None:
+                signal_id = (
+                    f"directional_v1:{exchange_name}:{market_type}:{route_symbol}:"
+                    f"{signal.action.value}:{int(signal_timestamp)}"
+                )
             result = component["order_executor"].execute(
                 signal=signal,
                 exchange=exchange_name,
@@ -170,6 +177,7 @@ class DirectionalRunner:
                 risk_amount_usdt=size.estimated_risk_usdt,
                 notional_usdt=size.notional_usdt,
                 execution_plan=execution.plan,
+                signal_id=signal_id,
             )
             results.append(result)
             if self._entries_halted():

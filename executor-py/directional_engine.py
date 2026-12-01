@@ -23,6 +23,7 @@ class DirectionalSignalDraft:
     atr_1h_snapshot: float
     swing_high_1h: Optional[float]
     swing_low_1h: Optional[float]
+    signal_timestamp_ms: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,7 @@ def evaluate_directional_signal(
     structural_targets_1h: Sequence[float],
     cost_per_unit_usdt: float,
     minimum_net_reward_risk: float,
+    signal_timestamp_ms: Optional[int] = None,
 ) -> SignalEvaluation:
     regime = classify_market_regime(regime_metrics_4h, regime_thresholds)
     if regime in (
@@ -87,6 +89,7 @@ def evaluate_directional_signal(
             atr_1h_snapshot=atr_1h,
             swing_high_1h=structure.swing_high,
             swing_low_1h=structure.swing_low,
+            signal_timestamp_ms=signal_timestamp_ms,
         ),
         "signal_validated",
     )

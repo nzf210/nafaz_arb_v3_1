@@ -143,6 +143,7 @@ class CCXTDirectionalMarketDataProvider:
                     else self.config.cost_per_unit_usdt
                 ),
                 minimum_net_reward_risk=self.config.minimum_net_reward_risk,
+                signal_timestamp_ms=int(candles_15m[-1][0]),
             )
         except Exception as exc:
             return SignalEvaluation(None, f"market_data_unavailable_or_invalid:{exc}")

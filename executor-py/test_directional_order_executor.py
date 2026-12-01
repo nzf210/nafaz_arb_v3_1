@@ -25,6 +25,19 @@ class FakeStore:
         self.positions = {}
         self.orders = []
         self.events = []
+        self.claimed_signals = set()
+        self.signal_outcomes = []
+
+    def claim_signal(self, signal):
+        signal_id = signal["signal_id"]
+        if signal_id in self.claimed_signals:
+            return False
+        self.claimed_signals.add(signal_id)
+        return True
+
+    def record_signal_outcome(self, signal, result):
+        self.signal_outcomes.append((signal["signal_id"], result))
+        return True
 
     def create_directional_position(self, position):
         self.positions[position["position_id"]] = dict(position)
@@ -263,3 +276,33 @@ def test_directional_order_executor_persists_unknown_entry_submission_and_halts(
     assert any(order["status"] == "SUBMISSION_UNKNOWN" for order in store.orders)
     assert redis.get("core:kill_switch") == "true"
     assert not risk.released
+
+
+
+def test_directional_order_executor_durably_deduplicates_repeated_signal_id():
+    executor, store, risk, adapter, redis = _executor()
+    first = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan(),
+        signal_id="directional_v1:okx:spot:BTC/USDT:SPOT_LONG:12345",
+    )
+    second = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan(),
+        signal_id="directional_v1:okx:spot:BTC/USDT:SPOT_LONG:12345",
+    )
+    assert first.status == "PROTECTED"
+    assert second.status == "DUPLICATE_SIGNAL"
+    assert len(store.positions) == 1
+    assert len(store.orders) == 1
+    assert store.signal_outcomes[0][1]["status"] == "PROTECTED"
+
+
+def test_directional_order_executor_halts_if_durable_signal_claim_is_unavailable():
+    executor, store, risk, adapter, redis = _executor()
+    store.claim_signal = lambda signal: None
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan(),
+        signal_id="directional_v1:okx:spot:BTC/USDT:SPOT_LONG:999",
+    )
+    assert result.status == "HALTED"
+    assert redis.get("core:kill_switch") == "true"
+    assert store.positions == {}

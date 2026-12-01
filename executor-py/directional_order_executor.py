@@ -238,6 +238,77 @@ class DirectionalOrderExecutor:
         execution_plan: Any,
         parent_position_id: Optional[str] = None,
         price_tolerance: float = 0.0,
+        signal_id: Optional[str] = None,
+    ) -> DirectionalExecutionResult:
+        signal_payload = None
+        if signal_id is not None:
+            if not str(signal_id).strip():
+                raise ValueError("directional signal_id must be non-empty")
+            strategy_type = (
+                "SPOT_LONG" if signal.action == DirectionalAction.SPOT_LONG
+                else "FUTURES_SHORT"
+            )
+            signal_payload = {
+                "signal_id": str(signal_id),
+                "profile_id": "directional_v1",
+                "route_type": self.order_adapter.market_type,
+                "base_asset": str(symbol).split("/")[0],
+                "target_notional_usdt": float(notional_usdt),
+                "strategy_type": strategy_type,
+                "exchange": str(exchange),
+                "symbol": str(symbol),
+            }
+            claim = self.db_store.claim_signal(signal_payload)
+            if claim is None:
+                self._halt("directional_signal_idempotency_unavailable")
+                return DirectionalExecutionResult(
+                    "", "HALTED", "durable_signal_idempotency_unavailable"
+                )
+            if not claim:
+                return DirectionalExecutionResult(
+                    "", "DUPLICATE_SIGNAL", "signal_already_claimed"
+                )
+        try:
+            result = self._execute_once(
+                signal, exchange, symbol, quantity, group_budget_usdt,
+                risk_amount_usdt, notional_usdt, execution_plan,
+                parent_position_id, price_tolerance,
+            )
+        except Exception as exc:
+            if signal_payload is not None:
+                try:
+                    self.db_store.record_signal_outcome(
+                        signal_payload, {"status": "ERROR", "reason": str(exc)}
+                    )
+                except Exception:
+                    self._halt("directional_signal_error_outcome_persistence_failed")
+            raise
+        if signal_payload is not None:
+            try:
+                self.db_store.record_signal_outcome(
+                    signal_payload,
+                    {
+                        "status": result.status,
+                        "reason": result.reason,
+                        "effective_notional_usdt": float(notional_usdt),
+                    },
+                )
+            except Exception:
+                self._halt("directional_signal_outcome_persistence_failed")
+        return result
+
+    def _execute_once(
+        self,
+        signal: Any,
+        exchange: str,
+        symbol: str,
+        quantity: float,
+        group_budget_usdt: float,
+        risk_amount_usdt: float,
+        notional_usdt: float,
+        execution_plan: Any,
+        parent_position_id: Optional[str] = None,
+        price_tolerance: float = 0.0,
     ) -> DirectionalExecutionResult:
         if signal.action == DirectionalAction.SPOT_LONG:
             strategy_type, position_side, order_side, market_type = "SPOT_LONG", "LONG", "buy", "spot"

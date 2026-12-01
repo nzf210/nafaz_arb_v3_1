@@ -15,6 +15,7 @@ def test_directional_parent_child_positions_events_and_orders_persist():
     root_id = f"dir-parent-{uuid.uuid4()}"
     child_id = f"dir-child-{uuid.uuid4()}"
     cancelled_id = f"dir-cancelled-{uuid.uuid4()}"
+    signal_id = f"directional-v1-{uuid.uuid4()}"
     risk_group_id = root_id
 
     parent = {
@@ -50,6 +51,21 @@ def test_directional_parent_child_positions_events_and_orders_persist():
     }
 
     try:
+        assert store.claim_signal({
+            "signal_id": signal_id, "profile_id": "directional_v1",
+            "route_type": "spot", "base_asset": "BTC",
+            "target_notional_usdt": 50, "symbol": "BTC/USDT",
+        }) is True
+        assert store.claim_signal({
+            "signal_id": signal_id, "profile_id": "directional_v1",
+            "route_type": "spot", "base_asset": "BTC",
+            "target_notional_usdt": 50, "symbol": "BTC/USDT",
+        }) is False
+        store.record_signal_outcome(
+            {"signal_id": signal_id, "profile_id": "directional_v1",
+             "route_type": "spot", "base_asset": "BTC", "target_notional_usdt": 50},
+            {"status": "PROTECTED", "reason": "test", "effective_notional_usdt": 50},
+        )
         assert store.create_directional_position(parent) is True
         assert store.create_directional_position(child) is True
         assert store.create_directional_position({
@@ -100,3 +116,4 @@ def test_directional_parent_child_positions_events_and_orders_persist():
                 cur.execute("DELETE FROM directional_positions WHERE position_id = %s", (child_id,))
                 cur.execute("DELETE FROM directional_positions WHERE position_id = %s", (root_id,))
                 cur.execute("DELETE FROM directional_positions WHERE position_id = %s", (cancelled_id,))
+                cur.execute("DELETE FROM signal_audit WHERE signal_id = %s", (signal_id,))
