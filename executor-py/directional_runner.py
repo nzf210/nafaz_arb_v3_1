@@ -67,6 +67,14 @@ class DirectionalRunner:
             if action not in self.components:
                 raise ValueError(f"missing execution components for {action.value}")
 
+    def _halt(self, reason: str) -> None:
+        current = self.redis.get("core:kill_switch_reason")
+        if isinstance(current, bytes):
+            current = current.decode("utf-8")
+        if not current or str(current).startswith("auto:directional_runner:"):
+            self.redis.set("core:kill_switch_reason", f"auto:directional_runner:{reason}")
+        self.redis.set("core:kill_switch", "true")
+
     def _entries_halted(self) -> bool:
         value = self.redis.get("core:kill_switch")
         if isinstance(value, bytes):
@@ -84,8 +92,7 @@ class DirectionalRunner:
             try:
                 self.scan_once()
             except Exception as exc:
-                self.redis.set("core:kill_switch", "true")
-                self.redis.set("core:kill_switch_reason", f"auto:directional_runner:{exc}")
+                self._halt(str(exc))
             elapsed = max(0.0, now() - started)
             sleep(max(0.0, interval_seconds - elapsed))
 
