@@ -164,6 +164,156 @@ class PostgresStore:
             }
         return profiles
 
+    def create_directional_position(self, position: Dict[str, Any]) -> bool:
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO directional_positions (
+                    position_id, parent_position_id, risk_group_id, strategy_type,
+                    exchange, market_type, symbol, side, status, entry_price,
+                    initial_sl, current_sl, tp1_price, tp2_price, atr_1h_snapshot,
+                    regime_4h_snapshot, risk_budget_usdt, reserved_risk_usdt,
+                    quantity, notional_usdt, opened_at_ms
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s
+                )
+                """,
+                (
+                    str(position["position_id"]),
+                    position.get("parent_position_id"),
+                    str(position["risk_group_id"]),
+                    str(position["strategy_type"]),
+                    str(position["exchange"]),
+                    str(position["market_type"]),
+                    str(position["symbol"]),
+                    str(position["side"]),
+                    str(position["status"]),
+                    position.get("entry_price"),
+                    position.get("initial_sl"),
+                    position.get("current_sl"),
+                    position.get("tp1_price"),
+                    position.get("tp2_price"),
+                    position.get("atr_1h_snapshot"),
+                    json.dumps(position.get("regime_4h_snapshot") or {}),
+                    float(position["risk_budget_usdt"]),
+                    float(position.get("reserved_risk_usdt") or 0.0),
+                    float(position.get("quantity") or 0.0),
+                    float(position.get("notional_usdt") or 0.0),
+                    position.get("opened_at_ms"),
+                ),
+            )
+            return cur.rowcount > 0
+
+    def update_directional_position(self, position_id: str, updates: Dict[str, Any]) -> bool:
+        allowed = {
+            "status", "entry_price", "initial_sl", "current_sl", "tp1_price",
+            "tp2_price", "atr_1h_snapshot", "regime_4h_snapshot",
+            "risk_budget_usdt", "reserved_risk_usdt", "quantity", "notional_usdt",
+            "realized_pnl_usdt", "unrealized_pnl_usdt", "exchange_stop_order_id",
+            "protection_status", "trailing_active", "exit_reason", "opened_at_ms",
+            "closed_at_ms",
+        }
+        fields = [key for key in updates if key in allowed]
+        if not fields:
+            return False
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        assignments = []
+        values = []
+        for field in fields:
+            assignments.append(f"{field} = %s::jsonb" if field == "regime_4h_snapshot" else f"{field} = %s")
+            value = updates[field]
+            values.append(json.dumps(value or {}) if field == "regime_4h_snapshot" else value)
+        values.append(str(position_id))
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE directional_positions SET {', '.join(assignments)}, updated_at = NOW() WHERE position_id = %s",
+                tuple(values),
+            )
+            return cur.rowcount > 0
+
+    def load_open_directional_positions(self) -> List[Dict[str, Any]]:
+        conn = self._get_conn()
+        if conn is None:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM directional_positions WHERE status <> 'CLOSED' ORDER BY created_at"
+            )
+            rows = cur.fetchall()
+            columns = [column.name for column in cur.description]
+        return [dict(zip(columns, row)) for row in rows]
+
+    def record_directional_event(
+        self, position_id: str, event_type: str, payload: Optional[Dict[str, Any]] = None
+    ) -> bool:
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO directional_position_events (position_id, event_type, payload)
+                VALUES (%s, %s, %s::jsonb)
+                """,
+                (str(position_id), str(event_type), json.dumps(payload or {})),
+            )
+            return cur.rowcount > 0
+
+    def upsert_directional_order(self, order: Dict[str, Any]) -> bool:
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        columns = (
+            "position_id", "exchange", "exchange_order_id", "client_order_id",
+            "order_role", "side", "order_type", "requested_qty", "filled_qty",
+            "reduce_only", "trigger_price", "status", "raw_response",
+        )
+        values = [
+            str(order["position_id"]), str(order["exchange"]),
+            order.get("exchange_order_id"), order.get("client_order_id"),
+            str(order["order_role"]), str(order["side"]), str(order["order_type"]),
+            float(order["requested_qty"]), float(order.get("filled_qty") or 0.0),
+            bool(order.get("reduce_only", False)), order.get("trigger_price"),
+            str(order["status"]), json.dumps(order.get("raw_response") or {}),
+        ]
+        if order.get("exchange_order_id"):
+            conflict = "(exchange, exchange_order_id) WHERE exchange_order_id IS NOT NULL"
+        elif order.get("client_order_id"):
+            conflict = "(exchange, client_order_id) WHERE client_order_id IS NOT NULL"
+        else:
+            conflict = None
+        sql = """
+            INSERT INTO directional_orders (
+                position_id, exchange, exchange_order_id, client_order_id,
+                order_role, side, order_type, requested_qty, filled_qty,
+                reduce_only, trigger_price, status, raw_response
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+        """
+        if conflict:
+            sql += f"""
+                ON CONFLICT {conflict} DO UPDATE SET
+                    position_id = EXCLUDED.position_id,
+                    order_role = EXCLUDED.order_role,
+                    side = EXCLUDED.side,
+                    order_type = EXCLUDED.order_type,
+                    requested_qty = EXCLUDED.requested_qty,
+                    filled_qty = EXCLUDED.filled_qty,
+                    reduce_only = EXCLUDED.reduce_only,
+                    trigger_price = EXCLUDED.trigger_price,
+                    status = EXCLUDED.status,
+                    raw_response = EXCLUDED.raw_response,
+                    updated_at = NOW()
+            """
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(values))
+            return cur.rowcount > 0
+
     def claim_signal(self, signal: Dict[str, Any]) -> Optional[bool]:
         """Durably claim a signal ID; return None only when PostgreSQL is unavailable."""
         conn = self._get_conn()
