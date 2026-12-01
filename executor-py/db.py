@@ -623,13 +623,13 @@ class PostgresStore:
                     """
                     INSERT INTO active_positions (
                         base_asset, profile_id, qty, leg_a, leg_b, status, updated_at, opened_at_ms
-                    ) VALUES (%s, %s, %s, %s, %s, 'OPEN', NOW(), %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, NOW(), %s)
                     ON CONFLICT (base_asset) DO UPDATE SET
                         profile_id = EXCLUDED.profile_id,
                         qty = EXCLUDED.qty,
                         leg_a = EXCLUDED.leg_a,
                         leg_b = EXCLUDED.leg_b,
-                        status = 'OPEN',
+                        status = EXCLUDED.status,
                         updated_at = NOW(),
                         opened_at_ms = EXCLUDED.opened_at_ms,
                         realized_pnl_usdt = NULL,
@@ -642,6 +642,7 @@ class PostgresStore:
                         qty,
                         json.dumps(leg_a),
                         json.dumps(leg_b),
+                        "EMERGENCY" if status == "EMERGENCY_UNWIND_UNVERIFIED" else "OPEN",
                         opened_at_ms,
                     ),
                 )
@@ -675,12 +676,12 @@ class PostgresStore:
             return []
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms "
-                "FROM active_positions WHERE status = 'OPEN'"
+                "SELECT base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms, status "
+                "FROM active_positions WHERE status IN ('OPEN', 'EMERGENCY')"
             )
             rows = cur.fetchall()
         positions: List[Dict[str, Any]] = []
-        for base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms in rows:
+        for base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms, status in rows:
             positions.append(
                 {
                     "base_asset": base_asset,
@@ -689,6 +690,7 @@ class PostgresStore:
                     "leg_a": json.loads(leg_a) if isinstance(leg_a, str) else leg_a,
                     "leg_b": json.loads(leg_b) if isinstance(leg_b, str) else leg_b,
                     "opened_at_ms": int(opened_at_ms),
+                    "status": status,
                 }
             )
         return positions

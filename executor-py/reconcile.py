@@ -71,6 +71,8 @@ class ReconcileMixin:
         elif unavailable:
             status = "DATA_UNAVAILABLE"
             self.activate_kill_switch("position_reconciliation_data_unavailable", auto=True)
+        elif any(item.get("action") == "emergency_flatten" for item in repaired):
+            status = "EMERGENCY_CLOSED"
         elif repaired:
             status = "REPAIRED"
         else:
@@ -84,6 +86,34 @@ class ReconcileMixin:
         if getattr(self, "dry_run", False):
             # Simulated positions have no exchange truth; reconciliation would false-positive.
             return None, None, None
+        if str(pos.get("status") or "").upper() == "EMERGENCY":
+            if self.unwind_callback is None:
+                return {
+                    "base_asset": pos.get("base_asset", "UNKNOWN"),
+                    "reason": "emergency_position_requires_flatten_but_no_unwind_callback",
+                }, None, None
+            try:
+                emergency_result = self.unwind_callback(pos)
+            except Exception as exc:
+                return {
+                    "base_asset": pos.get("base_asset", "UNKNOWN"),
+                    "reason": f"emergency_flatten_failed:{exc}",
+                }, None, None
+            if (
+                emergency_result.get("status") == "UNWOUND_VERIFIED"
+                and emergency_result.get("verified_flat") is True
+            ):
+                self._finalize_position(pos, emergency_result, "emergency_unwind_recovery")
+                return None, None, {
+                    "base_asset": pos.get("base_asset", "UNKNOWN"),
+                    "action": "emergency_flatten",
+                    "unwind": emergency_result,
+                }
+            return {
+                "base_asset": pos.get("base_asset", "UNKNOWN"),
+                "reason": "emergency_flatten_unverified",
+                "unwind": emergency_result,
+            }, None, None
         base_asset = pos.get("base_asset", "UNKNOWN")
         try:
             expected_qty = float(pos.get("qty", 0.0))

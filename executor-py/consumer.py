@@ -315,6 +315,7 @@ class SignalConsumer:
             "profile_id": signal["profile_id"],
             "qty": qty,
             "opened_at_ms": int(result["opened_at_ms"]),
+            "status": "EMERGENCY" if result.get("status") == "EMERGENCY_UNWIND_UNVERIFIED" else "OPEN",
             "leg_a": {
                 **leg_a,
                 "interval_hours": signal["legs"]["leg_a"].get("interval_hours", 8),

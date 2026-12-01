@@ -138,3 +138,46 @@ def test_nonempty_redis_cache_does_not_hide_database_positions():
     positions = ReconcileMixin._load_positions(host)
     assert {p["base_asset"] for p in positions} == {"BTC", "ETH"}
     assert len(positions) == 2
+
+
+def test_emergency_position_is_flattened_not_leg_repaired():
+    class EmergencyHost(ReconcileMixin):
+        def __init__(self):
+            self.dry_run = False
+            self.unwind_callback_calls = []
+            self.unwind_callback = self._unwind
+            self.notifier = type("N", (), {"send": lambda self, message: None})()
+            self.exchanges = {}
+            self._position_alerts = {}
+
+        def _unwind(self, position):
+            self.unwind_callback_calls.append(position)
+            return {"status": "UNWOUND_VERIFIED", "verified_flat": True}
+
+        def _finalize_position(self, position, result, close_reason):
+            self.finalized = close_reason
+            return True
+
+    host = EmergencyHost()
+    position = {
+        "base_asset": "BTC", "qty": 0.02, "status": "EMERGENCY",
+        "leg_a": {"qty": 0.01}, "leg_b": {"qty": 0.02},
+    }
+    drift, unavailable, repaired = host._reconcile_position(position)
+    assert drift is None and unavailable is None
+    assert repaired["action"] == "emergency_flatten"
+    assert host.finalized == "emergency_unwind_recovery"
+    assert len(host.unwind_callback_calls) == 1
+
+
+def test_emergency_position_remains_drifted_if_flatten_is_not_verified():
+    class EmergencyHost(ReconcileMixin):
+        def __init__(self):
+            self.dry_run = False
+            self.unwind_callback = lambda position: {"status": "UNWIND_FAILED", "verified_flat": False}
+
+    host = EmergencyHost()
+    position = {"base_asset": "BTC", "qty": 0.02, "status": "EMERGENCY"}
+    drift, unavailable, repaired = host._reconcile_position(position)
+    assert drift["reason"] == "emergency_flatten_unverified"
+    assert unavailable is None and repaired is None
