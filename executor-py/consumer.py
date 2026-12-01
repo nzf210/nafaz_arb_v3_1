@@ -265,6 +265,14 @@ class SignalConsumer:
 
     def _persist_outcome(self, signal: Dict[str, Any], result: Dict[str, Any], executed: bool) -> None:
         status = str(result.get("status", ""))
+        if status == "EMERGENCY_UNWIND_UNVERIFIED":
+            reason = "auto:execution_unwind_unverified"
+            current_reason = self.redis.get("core:kill_switch_reason")
+            if isinstance(current_reason, bytes):
+                current_reason = current_reason.decode("utf-8")
+            if not current_reason or str(current_reason).startswith("auto:execution_unwind_unverified"):
+                self.redis.set("core:kill_switch_reason", reason)
+            self.redis.set("core:kill_switch", "true")
         qty = float(result.get("qty") or result.get("qty_filled_a") or 0.0)
         if executed and status in (
             "FILLED",

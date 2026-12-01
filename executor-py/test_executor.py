@@ -528,21 +528,34 @@ def test_empty_redis_positions_cache_falls_back_to_database_count():
 
 
 def test_leg_b_overfill_is_unwound_and_never_reported_as_balanced():
-    class OverfillExchange(MockExchange):
+    class PositionTrackingOverfillExchange(MockExchange):
         def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            existing = list(self.positions)
             if order_type == "market":
-                return super().create_order(symbol, order_type, side, amount, price, params)
-            return super().create_order(symbol, order_type, side, amount * 1.2, price, params)
+                order = super().create_order(symbol, order_type, side, amount, price, params)
+                current = sum(float(p.get("contracts") or 0) for p in existing)
+                remaining = max(0.0, current - float(order["filled"]))
+                self.positions = (
+                    [{"symbol": symbol, "contracts": remaining}] if remaining > 1e-10 else []
+                )
+                return order
+            order = super().create_order(
+                symbol, order_type, side, amount * 1.2, price, params
+            )
+            self.positions = [{"symbol": symbol, "contracts": float(order["filled"])}]
+            return order
 
     ex_okx = MockExchange("okx")
-    ex_bybit = OverfillExchange("bybit")
+    ex_bybit = PositionTrackingOverfillExchange("bybit")
     alerts = []
     executor = DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit}, notifier=alerts.append)
 
     result = executor.execute_signal(make_valid_signal())
 
-    assert result["status"] == "OVERFILL_B_UNWOUND"
+    assert result["status"] == "FILLED_1TO1"
     assert result["qty_filled_b"] > result["qty_filled_a"]
+    assert result["qty"] == pytest.approx(result["matched_qty"])
+    assert result["leg_a"]["qty"] == pytest.approx(result["leg_b"]["qty"])
     assert result["unwound_qty_b"] == pytest.approx(result["overfilled_qty_b"])
     assert result["unwind_verified"] is True
     assert ex_bybit.orders[-1]["type"] == "market"
@@ -740,3 +753,53 @@ def test_spot_unwind_is_not_verified_when_exchange_balance_cannot_be_checked():
     assert result["verified_flat"] is False
     assert result["status"] != "UNWOUND_VERIFIED"
     assert "no supported position or balance endpoint" in result["leg_a_detail"]
+
+
+def test_leg_a_overfill_unwinds_only_excess_and_preserves_matched_position():
+    class PositionTrackingOverfillA(MockExchange):
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            existing = list(self.positions)
+            if order_type == "market":
+                order = super().create_order(symbol, order_type, side, amount, price, params)
+                current = sum(float(p.get("contracts") or 0) for p in existing)
+                remaining = max(0.0, current - float(order["filled"]))
+                self.positions = (
+                    [{"symbol": symbol, "contracts": remaining}] if remaining > 1e-10 else []
+                )
+                return order
+            order = super().create_order(
+                symbol, order_type, side, amount * 1.2, price, params
+            )
+            self.positions = [{"symbol": symbol, "contracts": float(order["filled"])}]
+            return order
+
+    ex_okx = PositionTrackingOverfillA("okx")
+    ex_bybit = MockExchange("bybit", fill_ratio=0.5)
+    executor = DeltaNeutralExecutor(
+        {"okx": ex_okx, "bybit": ex_bybit}, max_leg_b_retries=1
+    )
+    result = executor.execute_signal(make_valid_signal())
+    assert result["status"] == "PARTIAL_FILLED_1TO1"
+    assert result["unwind_verified"] is True
+    assert result["qty"] == pytest.approx(result["qty_filled_b"])
+    assert result["leg_a"]["qty"] == pytest.approx(result["leg_b"]["qty"])
+
+
+def test_unverified_emergency_exposure_is_persisted_and_kills_new_entries():
+    redis = MockRedis()
+    ex_okx = MockExchange("okx")
+    class OverfillAndUnwindFailureExchange(MockExchange):
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            if order_type == "market":
+                raise RuntimeError("reduce-only unwind rejected")
+            return super().create_order(symbol, order_type, side, amount * 1.2, price, params)
+    ex_bybit = OverfillAndUnwindFailureExchange("bybit")
+    executor = DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit})
+    consumer = SignalConsumer(redis, executor, clock_ms=lambda: 1700000000000)
+    result = consumer.process_signal(make_valid_signal())
+    assert result["status"] == "EMERGENCY_UNWIND_UNVERIFIED"
+    assert redis.get("core:kill_switch") == "true"
+    positions = json.loads(redis.get("core:positions"))
+    assert len(positions) == 1
+    assert positions[0]["qty"] > 0
+    assert positions[0]["leg_a"]["qty"] != positions[0]["leg_b"]["qty"]
