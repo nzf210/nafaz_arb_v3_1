@@ -1,0 +1,59 @@
+from directional_engine import evaluate_directional_signal
+from directional_regime import RegimeMetrics, RegimeThresholds, DirectionalAction
+from directional_structure import Candle
+
+
+THRESHOLDS = RegimeThresholds(15, 20, 30, 8)
+CANDLES_1H = [
+    Candle(100, 90, 95),
+    Candle(105, 88, 98),
+    Candle(120, 95, 110),
+    Candle(110, 92, 100),
+    Candle(108, 85, 95),
+    Candle(103, 89, 97),
+]
+
+
+def _evaluate(metrics=None, **overrides):
+    args = {
+        "regime_metrics_4h": metrics or RegimeMetrics(110, 108, 100, 32, 2, 0.5),
+        "regime_thresholds": THRESHOLDS,
+        "candles_1h": CANDLES_1H,
+        "close_15m": 100,
+        "trigger_level_15m": 99,
+        "volume_ratio_15m": 1.5,
+        "minimum_volume_ratio_15m": 1.2,
+        "atr_1h": 2,
+        "stop_buffer_atr": 0.5,
+        "structural_targets_1h": [108, 110],
+        "cost_per_unit_usdt": 0.5,
+        "minimum_net_reward_risk": 0.4,
+    }
+    args.update(overrides)
+    return evaluate_directional_signal(**args)
+
+
+def test_directional_engine_builds_bullish_spot_long_draft():
+    result = _evaluate()
+    assert result.reason == "signal_validated"
+    assert result.signal is not None
+    assert result.signal.action == DirectionalAction.SPOT_LONG
+    assert result.signal.entry_price == 100
+    assert result.signal.initial_stop == 84
+    assert result.signal.targets.tp1 == 108
+    assert result.signal.targets.tp2 == 110
+
+
+def test_directional_engine_blocks_sideways_and_extreme_volatility():
+    sideways = _evaluate(RegimeMetrics(100, 100, 100, 10, 1, 0))
+    extreme = _evaluate(RegimeMetrics(110, 108, 100, 35, 9, 0.5))
+    assert sideways.signal is None and sideways.reason.startswith("regime_blocks_entry")
+    assert extreme.signal is None and extreme.reason.startswith("regime_blocks_entry")
+
+
+def test_directional_engine_blocks_missing_entry_and_unprofitable_targets():
+    no_break = _evaluate(trigger_level_15m=101)
+    no_target = _evaluate(structural_targets_1h=[101], minimum_net_reward_risk=2)
+    assert no_break.signal is None and no_break.reason.startswith("entry_not_confirmed")
+    assert no_target.signal is None
+    assert no_target.reason == "no_structure_target_meets_net_reward_risk"
