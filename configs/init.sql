@@ -218,6 +218,16 @@ ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS last_exit_price NUMER
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS entry_fee_usdt NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS exit_fee_usdt NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS funding_usdt NUMERIC NOT NULL DEFAULT 0;
+
+-- Keep the durable lifecycle constraint aligned with PositionState.CANCELLED.
+ALTER TABLE directional_positions
+    DROP CONSTRAINT IF EXISTS directional_positions_status_check;
+ALTER TABLE directional_positions
+    ADD CONSTRAINT directional_positions_status_check CHECK (status IN (
+        'SCANNING', 'SIGNAL_VALIDATED', 'RISK_APPROVED', 'ENTRY_PENDING',
+        'POSITION_OPEN', 'PROTECTION_PENDING', 'PROTECTED', 'PARTIAL_EXIT',
+        'TRAILING', 'EXIT_PENDING', 'EMERGENCY_EXIT', 'CLOSED', 'CANCELLED'
+    ));
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS pnl_status TEXT NOT NULL DEFAULT 'INCOMPLETE';
 ALTER TABLE directional_positions
     DROP CONSTRAINT IF EXISTS directional_positions_status_check;

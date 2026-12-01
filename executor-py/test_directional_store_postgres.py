@@ -14,6 +14,7 @@ def test_directional_parent_child_positions_events_and_orders_persist():
     store.ensure_schema("../configs/init.sql")
     root_id = f"dir-parent-{uuid.uuid4()}"
     child_id = f"dir-child-{uuid.uuid4()}"
+    cancelled_id = f"dir-cancelled-{uuid.uuid4()}"
     risk_group_id = root_id
 
     parent = {
@@ -51,6 +52,22 @@ def test_directional_parent_child_positions_events_and_orders_persist():
     try:
         assert store.create_directional_position(parent) is True
         assert store.create_directional_position(child) is True
+        assert store.create_directional_position({
+            "position_id": cancelled_id,
+            "risk_group_id": cancelled_id,
+            "strategy_type": "SPOT_LONG",
+            "exchange": "okx",
+            "market_type": "spot",
+            "symbol": "ETH/USDT",
+            "side": "LONG",
+            "status": "RISK_APPROVED",
+            "risk_budget_usdt": 0.1,
+        }) is True
+        assert store.update_directional_position(cancelled_id, {"status": "CANCELLED"}) is True
+        assert all(
+            item["position_id"] != cancelled_id
+            for item in store.load_open_directional_positions()
+        )
         assert store.record_directional_event(root_id, "POSITION_CREATED", {"source": "ci"})
         assert store.upsert_directional_order({
             "position_id": root_id,
@@ -82,3 +99,4 @@ def test_directional_parent_child_positions_events_and_orders_persist():
                 cur.execute("DELETE FROM directional_position_events WHERE position_id IN (%s, %s)", (root_id, child_id))
                 cur.execute("DELETE FROM directional_positions WHERE position_id = %s", (child_id,))
                 cur.execute("DELETE FROM directional_positions WHERE position_id = %s", (root_id,))
+                cur.execute("DELETE FROM directional_positions WHERE position_id = %s", (cancelled_id,))
