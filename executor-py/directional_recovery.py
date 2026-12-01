@@ -22,7 +22,7 @@ class DirectionalRecovery:
         open_positions = self.db_store.load_open_directional_positions()
         issues = self.reconciler.reconcile()
         return DirectionalRecoveryReport(
-            ready_for_new_entries=not issues,
+            ready_for_new_entries=not issues and not self.reconciler.entries_halted(),
             open_positions_checked=len(open_positions),
             issues=issues,
         )

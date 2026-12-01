@@ -127,6 +127,6 @@ def test_directional_recovery_does_not_clear_a_manual_kill_switch():
     redis.set("core:kill_switch_reason", "manual:operator")
     provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], _stop())
     report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
-    assert report.ready_for_new_entries is True
+    assert report.ready_for_new_entries is False
     assert redis.get("core:kill_switch") == "true"
     assert redis.get("core:kill_switch_reason") == "manual:operator"

@@ -51,6 +51,12 @@ class DirectionalReconciler:
         self.redis.set("core:kill_switch", "true")
         self.redis.set("core:kill_switch_reason", f"auto:directional_reconciliation:{reason}")
 
+    def entries_halted(self) -> bool:
+        value = self.redis.get("core:kill_switch")
+        if isinstance(value, bytes):
+            value = value.decode("utf-8")
+        return str(value or "").strip().lower() in ("true", "1", "yes", "on")
+
     def _clear_own_halt(self) -> None:
         reason = self.redis.get("core:kill_switch_reason")
         if isinstance(reason, bytes):
