@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import math
 from typing import Any, Dict, List, Mapping, Sequence
 
-from directional_position_sizer import size_directional_position
+from directional_position_sizer import PositionSizingRejected, size_directional_position
 from directional_regime import DirectionalAction
 from directional_risk import calculate_risk_budget
 
@@ -142,20 +142,25 @@ class DirectionalRunner:
                 snapshot.daily_remaining_usdt,
                 snapshot.portfolio_remaining_usdt,
             )
+            if budget.trade_risk_usdt <= 0 or snapshot.remaining_allocation_usdt <= 0:
+                continue
             constraints = self.constraints_provider.constraints(
                 exchange_name, route_symbol, market_type, signal.entry_price
             )
-            size = size_directional_position(
-                entry_price=signal.entry_price,
-                stop_price=signal.initial_stop,
-                risk_budget_usdt=budget.trade_risk_usdt,
-                cost_per_unit_usdt=constraints.cost_per_unit_usdt,
-                contract_multiplier=constraints.contract_multiplier,
-                quantity_step=constraints.quantity_step,
-                minimum_quantity=constraints.minimum_quantity,
-                minimum_notional_usdt=constraints.minimum_notional_usdt,
-                remaining_allocation_usdt=snapshot.remaining_allocation_usdt,
-            )
+            try:
+                size = size_directional_position(
+                    entry_price=signal.entry_price,
+                    stop_price=signal.initial_stop,
+                    risk_budget_usdt=budget.trade_risk_usdt,
+                    cost_per_unit_usdt=constraints.cost_per_unit_usdt,
+                    contract_multiplier=constraints.contract_multiplier,
+                    quantity_step=constraints.quantity_step,
+                    minimum_quantity=constraints.minimum_quantity,
+                    minimum_notional_usdt=constraints.minimum_notional_usdt,
+                    remaining_allocation_usdt=snapshot.remaining_allocation_usdt,
+                )
+            except PositionSizingRejected:
+                continue
             execution = component["execution_optimizer"].plan(
                 route_symbol, side, size.quantity, signal.entry_price
             )

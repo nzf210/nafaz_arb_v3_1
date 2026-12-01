@@ -7,6 +7,10 @@ import math
 DIRECTIONAL_ALLOCATION_CAP_USDT = 50.0
 
 
+class PositionSizingRejected(ValueError):
+    """A valid trade was rejected because venue minimums exceed its risk/allocation budget."""
+
+
 @dataclass(frozen=True)
 class PositionSize:
     quantity: float
@@ -69,9 +73,9 @@ def size_directional_position(
     estimated_risk = qty * risk_per_unit
 
     if qty < minimum_quantity or qty <= 0:
-        raise ValueError("risk/allocation budget is below minimum quantity")
+        raise PositionSizingRejected("risk/allocation budget is below minimum quantity")
     if notional < minimum_notional_usdt:
-        raise ValueError("risk/allocation budget is below minimum notional")
+        raise PositionSizingRejected("risk/allocation budget is below minimum notional")
     if estimated_risk > risk_budget_usdt + 1e-9:
         raise ValueError("calculated position exceeds risk budget")
     if notional > remaining_allocation_usdt + 1e-9:

@@ -149,3 +149,24 @@ def test_runner_halts_when_signal_has_no_durable_candle_timestamp():
     runner, spot_opt, _, spot_exec, _, _ = _runner(signal)
     assert runner.scan_once() == []
     assert runner.redis.get("core:kill_switch") == "true"
+
+
+
+def test_runner_skips_without_kill_switch_when_risk_or_allocation_is_exhausted():
+    runner, spot_opt, _, spot_exec, _, _ = _runner(_signal())
+    runner.risk_snapshot_provider = SimpleNamespace(
+        snapshot=lambda *a: DirectionalRiskSnapshot(100, 0, 0, 0)
+    )
+    assert runner.scan_once() == []
+    assert runner.redis.get("core:kill_switch") == "false"
+    assert not spot_exec.calls
+
+
+def test_runner_skips_exchange_minimum_order_without_global_kill_switch():
+    runner, spot_opt, _, spot_exec, _, _ = _runner(_signal())
+    runner.constraints_provider = SimpleNamespace(
+        constraints=lambda *a: DirectionalMarketConstraints(0.1, 1, 0.001, 10, 5)
+    )
+    assert runner.scan_once() == []
+    assert runner.redis.get("core:kill_switch") == "false"
+    assert not spot_exec.calls
