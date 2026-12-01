@@ -50,8 +50,10 @@ def execution_book_for_side(orderbook, side: str, quantity: float) -> ExecutionB
         raise ValueError("order book levels are invalid")
     if not all(math.isfinite(v) and v > 0 for level in normalized_bids + normalized_asks for v in level):
         raise ValueError("order book levels must be finite and positive")
-    best_bid = max(price for price, _ in normalized_bids)
-    best_ask = min(price for price, _ in normalized_asks)
+    normalized_bids.sort(key=lambda level: level[0], reverse=True)
+    normalized_asks.sort(key=lambda level: level[0])
+    best_bid = normalized_bids[0][0]
+    best_ask = normalized_asks[0][0]
     if best_bid >= best_ask:
         raise ValueError("order book is crossed or locked")
     bid_depth = sum(amount for _, amount in normalized_bids)
