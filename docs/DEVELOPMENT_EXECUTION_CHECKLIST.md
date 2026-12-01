@@ -1,0 +1,93 @@
+# NAFAZ V3.1 — Development Execution Checklist
+
+**Working branch:** `feat/directional-trading-v1`  
+**Rule:** all development commits stay on this branch; do not modify `master`.  
+**Operational boundary:** automated development uses mocks and isolated GitHub Actions services only. No production API keys, live orders, SSH, or VPS deployment. VPS verification remains an owner-operated release gate.
+
+## Phase 0 — Baseline and source audit
+
+- [x] Confirm branch and baseline commit.
+- [x] Inspect existing CI, test layout, runtime configuration, executor, reconciliation, and PostgreSQL schema.
+- [ ] Complete source-level audit of PnL/funding, exchange adapters, watchdog, restart recovery, and all critical execution paths.
+- [ ] Record every remaining P0/P1 issue with file, function, evidence, and regression test.
+
+## Phase 1 — Development and CI foundation
+
+- [x] Run Go and Python suites in GitHub Actions.
+- [x] Publish Go coverage and Python line/branch coverage artifacts.
+- [x] Run PostgreSQL 16 as an isolated CI service.
+- [x] Execute the real PostgreSQL concurrency verification script in CI.
+- [x] Add a concurrent PostgreSQL signal-claim integration test.
+- [ ] Verify latest branch-head CI and archive its final coverage baseline.
+- [ ] Raise coverage incrementally toward the project targets: Python line >=95%, branch >=90%; critical safety branches fully tested. Go coverage target to be set after package-level audit; do not infer it from a single aggregate number.
+
+## Phase 2 — Stabilize existing arbitrage before new strategy work
+
+- [x] Empty Redis position cache falls back to durable database state.
+- [x] Merge non-empty Redis position state with PostgreSQL state to avoid hiding durable open positions.
+- [x] Claim signal IDs atomically in PostgreSQL before order submission; Redis SET NX is fallback when PostgreSQL is unavailable.
+- [x] Handle Leg B overfill and attempt reduce-only unwind.
+- [x] Do not report emergency unwind success on insufficient close fill.
+- [x] Verify exchange position is flat after emergency unwind; otherwise report unverified.
+- [x] Reject future-dated order-book, funding, and collateral snapshots.
+- [x] Automatically halt new entries on position drift or unavailable reconciliation data; clear only after healthy reconciliation.
+- [ ] Complete symmetric partial-fill, late-fill-after-cancel, and retry-edge tests.
+- [ ] Audit reduce-only semantics and close verification per enabled exchange.
+- [ ] Complete PnL, fee-currency conversion, funding settlement, and estimated-vs-verified accounting audit.
+- [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection.
+- [ ] Confirm kill-switch blocks new entries but never blocks monitoring or exits.
+- [ ] Re-run full suite and fault-injection matrix after each safety fix.
+
+## Phase 3 — Directional Trading v1
+
+- [ ] Keep directional execution isolated from the two-leg arbitrage executor.
+- [ ] Implement 4H regime classifier and 1H structure analyzer.
+- [ ] Implement 15M entry confirmation; 5M only for execution optimization.
+- [ ] Implement Spot LONG and standalone Futures SHORT position types.
+- [ ] Implement optional Futures SHORT hedge as a child of a Spot LONG parent, with shared risk budget.
+- [ ] Implement hybrid risk sizing: percentage of directional equity capped in USDT and constrained by daily/portfolio limits.
+- [ ] Enforce combined directional allocation of USD 50 across OKX and MEXC (not USD 50 per exchange).
+- [ ] Implement dynamic structure/ATR stop, exchange-side protective stop, stop verification, TP1/TP2/trailing, and no-widening rule.
+- [ ] Implement partial-fill handling, durable position/event schema, reconciliation, restart recovery, and idempotent order lifecycle.
+- [ ] Fail closed if minimum order size, net reward/risk, margin, or exchange protection is unsuitable.
+
+## Phase 4 — Backtest and deterministic simulation
+
+- [ ] Build historical data validation and leakage-safe train/validation/OOS splits.
+- [ ] Include maker/taker fees, slippage, spread, funding, latency, partial fills, and missed fills.
+- [ ] Test bullish, bearish, sideways, uncertain, and extreme-volatility regimes.
+- [ ] Run parameter sensitivity and walk-forward checks; reject overfit settings.
+- [ ] Produce trade-level and portfolio-level metrics, drawdown, expectancy, and failure analysis.
+
+## Phase 5 — Paper trading and fault testing
+
+- [ ] Run a realistic paper engine with exchange-side protection simulation.
+- [ ] Verify zero unprotected positions and no duplicate entry on retries.
+- [ ] Test exchange timeout, API error, partial fill, cancel race, DB outage, Redis outage, process crash, restart, and reconciliation mismatch.
+- [ ] Complete at least 100 closed paper trades as a screening minimum, not as proof of statistical edge.
+- [ ] Require positive out-of-sample net expectancy after all costs and operational safety gates.
+
+## Phase 6 — Release candidate
+
+- [ ] Freeze configuration and record exact commit SHA.
+- [ ] Produce coverage, test, backtest, paper-trading, security, migration, rollback, and runbook evidence.
+- [ ] Confirm no production credentials in CI artifacts/logs and no live order path enabled by automated tests.
+- [ ] Obtain explicit approval before any production deployment.
+
+## Phase 7 — Owner-operated VPS verification
+
+- [ ] Owner verifies deployment, environment variables/secrets, services, migrations, logs, exchange connectivity, balances, and protective orders on VPS.
+- [ ] Start in dry-run/shadow mode; confirm reconciliation and restart recovery.
+- [ ] Enable live trading only after explicit owner approval and all release gates pass.
+
+## Current measured baseline
+
+Coverage values below are from the GitHub Actions coverage artifacts generated before the most recent hardening commits; they are a baseline, not a claim about the current branch head.
+
+| Component | Metric | Baseline |
+|---|---|---:|
+| Go scanner | Statement coverage | 59.70% |
+| Python executor | Source line coverage | 71.95% |
+| Python executor | Source branch coverage | 60.69% |
+
+**Status rule:** a checkbox is marked complete only after code/test evidence exists. A green CI run does not establish live-exchange, production PostgreSQL, or VPS correctness.
