@@ -1,0 +1,274 @@
+"""Assembly and lifecycle for the opt-in Directional Trading runtime."""
+
+import logging
+import threading
+import time
+from typing import Any, Dict, Mapping, Tuple
+
+from directional_account_risk import (
+    CCXTDirectionalAccountProvider, DirectionalRiskSnapshotProvider,
+)
+from directional_config import validate_directional_config
+from directional_execution_5m import ExecutionConfig, ExecutionUrgencyConfig
+from directional_execution_provider import CCXTExecutionOptimizer
+from directional_exit_manager import DirectionalExitManager
+from directional_market_constraints import CCXTMarketConstraintsProvider
+from directional_market_data import (
+    CCXTDirectionalMarketDataProvider, DirectionalMarketDataConfig,
+)
+from directional_order_executor import DirectionalOrderExecutor
+from directional_position_manager import DirectionalPositionManager
+from directional_position_monitor import DirectionalPositionMonitor
+from directional_reconcile import DirectionalReconciler
+from directional_recovery import DirectionalRecovery
+from directional_regime import RegimeThresholds
+from directional_risk import DirectionalRiskManager
+from directional_runner import DirectionalRunner, DirectionalRunnerConfig
+from directional_types import DirectionalAction
+from ccxt_directional_order_adapter import CCXTDirectionalOrderAdapter
+from ccxt_directional_protection import CCXTTriggerProtectionAdapter
+from ccxt_directional_state_provider import CCXTDirectionalExchangeStateProvider
+
+logger = logging.getLogger(__name__)
+
+
+class DirectionalRuntime:
+    def __init__(
+        self, runner: DirectionalRunner, position_monitor: DirectionalPositionMonitor,
+        reconciler: DirectionalReconciler, recovery: DirectionalRecovery,
+        scan_interval_seconds: float, reconcile_interval_seconds: float,
+    ):
+        self.runner = runner
+        self.position_monitor = position_monitor
+        self.reconciler = reconciler
+        self.recovery = recovery
+        self.scan_interval_seconds = scan_interval_seconds
+        self.reconcile_interval_seconds = reconcile_interval_seconds
+        self.stop_event = threading.Event()
+        self.threads = []
+
+    def _reconcile_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                issues = self.reconciler.reconcile()
+                if issues:
+                    logger.error("Directional reconciliation found %d issue(s)", len(issues))
+            except Exception:
+                logger.exception("Directional reconciliation loop failed")
+                self.position_monitor._halt("reconciliation_loop_failed")
+            self.stop_event.wait(self.reconcile_interval_seconds)
+
+    def start(self) -> None:
+        report = self.recovery.recover()
+        if not report.ready_for_new_entries:
+            logger.error("Directional recovery blocked new entries: %s", report.reason)
+        targets = (
+            ("directional-entry-scan", self.runner.run_forever, self.scan_interval_seconds),
+            ("directional-position-monitor", self.position_monitor.run_forever, self.position_monitor.interval_seconds),
+            ("directional-reconciliation", self._reconcile_loop, None),
+        )
+        for name, target, interval in targets:
+            args = (interval, self.stop_event) if interval is not None else ()
+            thread = threading.Thread(target=target, args=args, name=name, daemon=True)
+            thread.start()
+            self.threads.append(thread)
+
+    def stop(self, join_timeout: float = 10.0) -> None:
+        self.stop_event.set()
+        for thread in self.threads:
+            thread.join(join_timeout)
+
+
+def build_directional_runtime(
+    config: Mapping[str, Any],
+    db_store: Any,
+    redis_client: Any,
+    exchange_clients: Mapping[str, Any],
+) -> DirectionalRuntime:
+    cfg = validate_directional_config(dict(config))
+    if not cfg.get("enabled"):
+        raise ValueError("Directional Trading is disabled in configuration")
+
+    exchanges_cfg = cfg["exchanges"]
+    spot_exchange_name = str(exchanges_cfg["spot_long"])
+    futures_exchange_name = str(exchanges_cfg["futures_short"])
+    routes = {
+        (spot_exchange_name, "spot"): exchange_clients[spot_exchange_name],
+        (futures_exchange_name, "linear_perpetual"): exchange_clients[futures_exchange_name],
+    }
+    risk_cfg = cfg["risk"]
+    equity_routes = [
+        (str(item["exchange"]), str(item["market_type"]))
+        for item in risk_cfg["equity_routes"]
+    ]
+    for route in equity_routes:
+        if route not in routes:
+            client = exchange_clients.get(route[0])
+            if client is None:
+                raise ValueError(f"equity route exchange is not connected: {route[0]}")
+            routes[route] = client
+
+    balance_params_cfg = risk_cfg.get("balance_params") or {}
+    balance_params = {}
+    for key, params in balance_params_cfg.items():
+        exchange_name, market_type = key.split(":", 1)
+        balance_params[(exchange_name, market_type)] = dict(params)
+
+    account_provider = CCXTDirectionalAccountProvider(
+        routes, equity_routes, balance_params
+    )
+    max_slippage_pct = float(cfg["execution_5m"]["max_slippage_pct"])
+    funding_buffer_pct = float(cfg["execution_5m"]["funding_buffer_pct"])
+    constraints_provider = CCXTMarketConstraintsProvider(
+        routes, max_slippage_pct, funding_buffer_pct
+    )
+    risk_snapshot_provider = DirectionalRiskSnapshotProvider(
+        db_store, account_provider,
+        float(risk_cfg["max_daily_loss_usdt"]),
+        float(risk_cfg["max_portfolio_risk_usdt"]),
+    )
+    risk_manager = DirectionalRiskManager(db_store)
+    position_manager = DirectionalPositionManager(db_store)
+
+    indicators = cfg["indicators"]
+    regime_cfg = cfg["regime"]
+    regime_thresholds = RegimeThresholds(
+        adx_sideways_max=float(regime_cfg["adx_sideways_max"]),
+        adx_weak_min=float(regime_cfg["adx_weak_min"]),
+        adx_strong_min=float(regime_cfg["adx_strong_min"]),
+        atr_pct_extreme_min=float(regime_cfg["atr_pct_extreme_min"]),
+    )
+    market_data_config = DirectionalMarketDataConfig(
+        ema_fast_period=int(indicators["ema_fast_period"]),
+        ema_slow_period=int(indicators["ema_slow_period"]),
+        adx_period=int(indicators["adx_period"]),
+        atr_period=int(indicators["atr_period"]),
+        slope_lookback=int(indicators["slope_lookback"]),
+        volume_lookback=int(indicators["volume_lookback"]),
+        minimum_volume_ratio_15m=float(cfg["entry"]["minimum_volume_ratio_15m"]),
+        stop_buffer_atr=float(cfg["stop"]["buffer_atr"]),
+        cost_per_unit_usdt=0.0,
+        minimum_net_reward_risk=float(cfg["take_profit"]["minimum_net_reward_risk"]),
+        candle_limit_4h=int(indicators["candle_limit_4h"]),
+        candle_limit_1h=int(indicators["candle_limit_1h"]),
+        candle_limit_15m=int(indicators["candle_limit_15m"]),
+        swing_left_bars=int(indicators["swing_left_bars"]),
+        swing_right_bars=int(indicators["swing_right_bars"]),
+    )
+    urgency_cfg = cfg["execution_5m"]
+    urgency = ExecutionUrgencyConfig(
+        body_threshold_pct=float(urgency_cfg["body_threshold_pct"]),
+        volume_ratio_threshold=float(urgency_cfg["volume_ratio_threshold"]),
+        max_chase_pct=float(urgency_cfg["max_chase_pct"]),
+        volume_lookback=int(indicators["volume_lookback"]),
+    )
+    runner_components = {}
+    market_data_providers = {}
+    exit_managers = {}
+    protection_adapters = {}
+    symbol_market_types = {}
+    symbol_routes = {}
+
+    for action, exchange_name, market_type, route_name in (
+        (DirectionalAction.SPOT_LONG, spot_exchange_name, "spot", "spot_long"),
+        (DirectionalAction.FUTURES_SHORT, futures_exchange_name, "linear_perpetual", "futures_short"),
+    ):
+        client = routes[(exchange_name, market_type)]
+        order_adapter = CCXTDirectionalOrderAdapter(client, market_type)
+        protection_adapter = CCXTTriggerProtectionAdapter(client, market_type)
+        protection_adapters[(exchange_name, market_type)] = protection_adapter
+        cost_provider = lambda symbol, price, ex=exchange_name, mt=market_type: (
+            constraints_provider.cost_per_base_unit(ex, symbol, mt, price)
+        )
+        market_data_provider = CCXTDirectionalMarketDataProvider(
+            client, regime_thresholds, market_data_config, cost_provider
+        )
+        market_data_providers[(exchange_name, market_type)] = market_data_provider
+        order_executor = DirectionalOrderExecutor(
+            db_store, position_manager, risk_manager,
+            order_adapter, protection_adapter, redis_client,
+        )
+
+        def execution_config_for(symbol, entry_price, ex=exchange_name, mt=market_type):
+            market_constraints = constraints_provider.constraints(
+                ex, symbol, mt, entry_price
+            )
+            return ExecutionConfig(
+                max_spread_pct=float(urgency_cfg["max_spread_pct"]),
+                max_slippage_pct=float(urgency_cfg["max_slippage_pct"]),
+                min_depth_multiple=float(urgency_cfg["min_depth_multiple"]),
+                market_urgency_threshold=float(urgency_cfg["market_urgency_threshold"]),
+                tick_size=market_constraints.price_tick_size,
+                passive_offset_ticks=int(urgency_cfg.get("passive_offset_ticks", 0)),
+            )
+
+        optimizer = CCXTExecutionOptimizer(
+            client, urgency, execution_config_for,
+            orderbook_limit=int(indicators["orderbook_limit"]),
+            candle_limit_5m=int(indicators["candle_limit_5m"]),
+        )
+        runner_components[action] = {
+            "market_data_provider": market_data_provider,
+            "exchange_name": exchange_name,
+            "market_type": market_type,
+            "execution_optimizer": optimizer,
+            "order_executor": order_executor,
+        }
+
+    for base_symbol in cfg["symbols"]:
+        route_cfg = cfg["symbol_routes"][base_symbol]
+        spot_symbol = route_cfg["spot_long"]
+        futures_symbol = route_cfg["futures_short"]
+        symbol_routes[base_symbol] = {
+            DirectionalAction.SPOT_LONG: spot_symbol,
+            DirectionalAction.FUTURES_SHORT: futures_symbol,
+        }
+        for exchange_name, market_type, symbol in (
+            (spot_exchange_name, "spot", spot_symbol),
+            (futures_exchange_name, "linear_perpetual", futures_symbol),
+        ):
+            market_constraints = constraints_provider.constraints(
+                exchange_name, symbol, market_type, 1.0
+            )
+            symbol_market_types[(exchange_name, symbol)] = market_type
+            exit_managers[(exchange_name, market_type, symbol)] = DirectionalExitManager(
+                db_store, position_manager, risk_manager,
+                CCXTDirectionalOrderAdapter(routes[(exchange_name, market_type)], market_type),
+                protection_adapters[(exchange_name, market_type)],
+                redis_client,
+                stop_buffer_atr=float(cfg["stop"]["buffer_atr"]),
+                quantity_step=float(market_constraints.base_quantity_step),
+                minimum_quantity=float(market_constraints.base_minimum_quantity),
+                tp1_fraction=cfg["take_profit"].get("tp1_fraction"),
+                price_tolerance=float(market_constraints.price_tick_size),
+            )
+
+    runner = DirectionalRunner(
+        symbols=cfg["symbols"],
+        config=DirectionalRunnerConfig(
+            risk_pct=float(risk_cfg["risk_pct"]),
+            max_trade_risk_usdt=float(risk_cfg["max_trade_risk_usdt"]),
+        ),
+        components=runner_components,
+        risk_snapshot_provider=risk_snapshot_provider,
+        constraints_provider=constraints_provider,
+        redis_client=redis_client,
+        symbol_routes=symbol_routes,
+    )
+    position_monitor = DirectionalPositionMonitor(
+        db_store, market_data_providers, exit_managers, redis_client,
+        interval_seconds=float(cfg["runtime"]["monitor_interval_seconds"]),
+    )
+    exchange_state_provider = CCXTDirectionalExchangeStateProvider(
+        routes, protection_adapters, symbol_market_types
+    )
+    reconciler = DirectionalReconciler(
+        db_store, redis_client, exchange_state_provider,
+        quantity_tolerance=1e-8, stop_price_tolerance=1e-8,
+    )
+    recovery = DirectionalRecovery(db_store, redis_client, reconciler)
+    return DirectionalRuntime(
+        runner, position_monitor, reconciler, recovery,
+        scan_interval_seconds=float(cfg["runtime"]["scan_interval_seconds"]),
+        reconcile_interval_seconds=float(cfg["runtime"]["reconcile_interval_seconds"]),
+    )
