@@ -80,6 +80,7 @@ class FakeProtection:
         self.cancel_ok = cancel_ok
         self.place_ok = place_ok
         self.calls = []
+        self.last_order = None
 
     def cancel_stop_order(self, order_id, symbol):
         self.calls.append(("cancel", order_id))
@@ -87,16 +88,14 @@ class FakeProtection:
 
     def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
         self.calls.append(("place", quantity, trigger_price))
-        return NormalizedProtectiveOrder(
+        self.last_order = NormalizedProtectiveOrder(
             "stop-new", symbol, "stop_market", side, quantity,
             trigger_price, reduce_only, "open",
         ) if self.place_ok else None
+        return self.last_order
 
     def fetch_stop_order(self, order_id, symbol):
-        return NormalizedProtectiveOrder(
-            order_id, symbol, "stop_market", "sell", 0.5,
-            90, True, "open",
-        )
+        return self.last_order
 
 
 def _manager(status="PROTECTED", quantity=1.0, partial_fill=0.5, cancel_ok=True, place_ok=True, close_flat=True):

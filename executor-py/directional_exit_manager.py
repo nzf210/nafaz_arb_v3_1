@@ -207,9 +207,10 @@ class DirectionalExitManager:
 
     def _emergency_close(self, position: dict, quantity: float, reason: str) -> ExitExecutionResult:
         self._mark_emergency(position["position_id"], reason)
+        current_position = self.position_manager._load_position(position["position_id"])
         try:
             order, flat = self.order_adapter.close_position(
-                position["symbol"], position["side"], quantity
+                current_position["symbol"], current_position["side"], quantity
             )
         except Exception as exc:
             self._halt(f"emergency_close_uncertain:{exc}")
@@ -223,7 +224,7 @@ class DirectionalExitManager:
             average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")
             exit_price = float(average) if average not in (None, "") else None
             updates = self._finalize_pnl(
-                position, exit_price, quantity, order, reason, 0.0
+                current_position, exit_price, quantity, order, reason, 0.0
             )
             updates.update({
                 "protection_status": "NOT_REQUIRED",
