@@ -48,8 +48,13 @@ class DirectionalReconciler:
         self.stop_price_tolerance = stop_price_tolerance
 
     def _halt_new_entries(self, reason: str) -> None:
+        self.redis.set("core:directional_reconciliation_halt", "true")
+        current_reason = self.redis.get("core:kill_switch_reason")
+        if isinstance(current_reason, bytes):
+            current_reason = current_reason.decode("utf-8")
+        if not current_reason or str(current_reason).startswith("auto:directional_reconciliation:"):
+            self.redis.set("core:kill_switch_reason", f"auto:directional_reconciliation:{reason}")
         self.redis.set("core:kill_switch", "true")
-        self.redis.set("core:kill_switch_reason", f"auto:directional_reconciliation:{reason}")
 
     def entries_halted(self) -> bool:
         value = self.redis.get("core:kill_switch")
@@ -58,6 +63,7 @@ class DirectionalReconciler:
         return str(value or "").strip().lower() in ("true", "1", "yes", "on")
 
     def _clear_own_halt(self) -> None:
+        self.redis.set("core:directional_reconciliation_halt", "false")
         reason = self.redis.get("core:kill_switch_reason")
         if isinstance(reason, bytes):
             reason = reason.decode("utf-8")
