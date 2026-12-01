@@ -409,6 +409,13 @@ class DeltaNeutralExecutor(UnwindMixin):
         if unhedged_a > 0:
             return self._handle_unhedged_leg_a(signal, client_a, sym_a, side_a, leg_a["exchange"], qty, filled_a, filled_b, unhedged_a, cancelled_unfilled_a, last_error)
 
+        overfilled_b = float(_to_dec(filled_b) - _to_dec(filled_a))
+        if overfilled_b > 0:
+            return self._handle_unhedged_leg_b(
+                signal, client_b, sym_b, side_b, leg_b["exchange"], qty,
+                filled_a, filled_b, overfilled_b, cancelled_unfilled_a, last_error,
+            )
+
         status = "FILLED_1TO1" if filled_a == qty else "PARTIAL_FILLED_1TO1"
         average_a = resolve_fill_price(self.exchanges.get(leg_a["exchange"]), sym_a, order_a)
         average_b = resolve_fill_price(self.exchanges.get(leg_b["exchange"]), sym_b, order_b) if order_b else None
@@ -557,6 +564,54 @@ class DeltaNeutralExecutor(UnwindMixin):
             "unwind_order": unwind_order,
             "leg_b_exchange": ex_b,
             "leg_b_symbol": sym_b,
+            "error": last_error,
+        }
+
+    def _handle_unhedged_leg_b(
+        self, signal: Dict[str, Any], client_b: Any, sym_b: str, side_b: str, ex_b: str,
+        qty: float, filled_a: float, filled_b: float, overfilled_b: float,
+        cancelled_unfilled_a: bool, last_error: Optional[str],
+    ) -> Dict[str, Any]:
+        leg_a = signal["legs"]["leg_a"]
+        ex_a = leg_a["exchange"]
+        sym_a = leg_a.get("canon_symbol") or leg_a["raw_symbol"]
+        unwind_order = None
+        unwind_filled = 0.0
+        unwind_status = "unverified"
+        unwind_error = None
+        try:
+            unwind_order = self._emergency_unwind(ex_b, client_b, sym_b, side_b, overfilled_b)
+            order_amount, contract_size = self._to_order_amount(ex_b, sym_b, overfilled_b)
+            unwind_filled, unwind_status = self._resolve_filled_base(
+                client_b, sym_b, unwind_order, order_amount, contract_size
+            )
+        except Exception as exc:
+            unwind_error = str(exc)
+            logger.exception("Emergency unwind of overfilled Leg B failed on %s (%s)", ex_b, sym_b)
+        verified = unwind_filled + 1e-12 >= overfilled_b
+        if self.notifier:
+            reason = html.escape((unwind_error or last_error or "leg B overfilled")[:250])
+            self.notifier(
+                f"[ALERT] Leg B overfill: {sym_b} ({ex_b}); matched={filled_a}; "
+                f"filled_b={filled_b}; excess={overfilled_b}; "
+                f"unwind_filled={unwind_filled}; verified={verified}; reason={reason}"
+            )
+        return {
+            "status": "OVERFILL_B_UNWOUND" if verified else "EMERGENCY_UNWIND_UNVERIFIED",
+            "signal_id": signal["signal_id"],
+            "qty_requested": qty,
+            "qty_filled_a": filled_a,
+            "qty_filled_b": filled_b,
+            "matched_qty": filled_a,
+            "overfilled_qty_b": overfilled_b,
+            "unwound_qty_b": unwind_filled,
+            "unwind_verified": verified,
+            "unwind_order": unwind_order,
+            "unwind_order_status": unwind_status,
+            "unwind_error": unwind_error,
+            "cancelled_unfilled_a": cancelled_unfilled_a,
+            "leg_a_exchange": ex_a,
+            "leg_a_symbol": sym_a,
             "error": last_error,
         }
 

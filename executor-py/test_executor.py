@@ -510,3 +510,46 @@ def test_empty_redis_positions_cache_falls_back_to_database_count():
     consumer = SignalConsumer(redis, executor=None, db_store=ActivePositionStore())
 
     assert consumer.get_open_positions_count() == 3
+
+
+
+def test_leg_b_overfill_is_unwound_and_never_reported_as_balanced():
+    class OverfillExchange(MockExchange):
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            if order_type == "market":
+                return super().create_order(symbol, order_type, side, amount, price, params)
+            return super().create_order(symbol, order_type, side, amount * 1.2, price, params)
+
+    ex_okx = MockExchange("okx")
+    ex_bybit = OverfillExchange("bybit")
+    alerts = []
+    executor = DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit}, notifier=alerts.append)
+
+    result = executor.execute_signal(make_valid_signal())
+
+    assert result["status"] == "OVERFILL_B_UNWOUND"
+    assert result["qty_filled_b"] > result["qty_filled_a"]
+    assert result["unwound_qty_b"] == pytest.approx(result["overfilled_qty_b"])
+    assert result["unwind_verified"] is True
+    assert ex_bybit.orders[-1]["type"] == "market"
+    assert ex_bybit.orders[-1]["side"] == "buy"
+    assert ex_bybit.orders[-1]["amount"] == pytest.approx(result["overfilled_qty_b"])
+    assert any("Leg B overfill" in message for message in alerts)
+
+
+def test_leg_b_overfill_with_failed_unwind_is_marked_unverified():
+    class OverfillAndUnwindFailureExchange(MockExchange):
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            if order_type == "market":
+                raise RuntimeError("reduce-only unwind rejected")
+            return super().create_order(symbol, order_type, side, amount * 1.2, price, params)
+
+    ex_okx = MockExchange("okx")
+    ex_bybit = OverfillAndUnwindFailureExchange("bybit")
+    executor = DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit})
+
+    result = executor.execute_signal(make_valid_signal())
+
+    assert result["status"] == "EMERGENCY_UNWIND_UNVERIFIED"
+    assert result["unwind_verified"] is False
+    assert result["unwind_error"] == "reduce-only unwind rejected"
