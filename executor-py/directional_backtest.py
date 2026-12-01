@@ -340,6 +340,9 @@ class DirectionalBacktester:
                     close_part(remaining, bar.close)
                     exit_reason = "thesis_invalidated"
                 elif trailing_active:
+                    pass
+
+                if trailing_active and remaining > 1e-12:
                     if side == "LONG" and bar.swing_low_1h is not None:
                         proposed = bar.swing_low_1h - bar.atr_1h * self.config.trailing_buffer_atr
                         if proposed >= bar.close:
