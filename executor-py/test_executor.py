@@ -659,3 +659,53 @@ def test_emergency_unwind_requires_exchange_position_to_be_flat():
     assert result["status"] == "EMERGENCY_UNWIND_UNVERIFIED"
     assert result["unwind_verified"] is False
     assert "residual_position=0.001" in result["unwind_order_status"]
+
+
+
+def test_leg_a_cancel_race_refreshes_late_fill_before_hedging():
+    class LateFillExchange(MockExchange):
+        def cancel_order(self, order_id, symbol=None):
+            result = super().cancel_order(order_id, symbol)
+            order = next(item for item in self.orders if item["id"] == order_id)
+            order["filled"] = order["amount"]
+            order["status"] = "closed"
+            return result
+
+        def fetch_order(self, order_id, symbol=None):
+            return next(item for item in self.orders if item["id"] == order_id)
+
+    ex_okx = LateFillExchange("okx", fill_ratio=0.6)
+    ex_bybit = MockExchange("bybit")
+    executor = DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit})
+
+    result = executor.execute_signal(make_valid_signal())
+
+    assert result["status"] == "FILLED_1TO1"
+    assert result["qty_filled_a"] == pytest.approx(result["qty_requested"])
+    assert result["qty_filled_b"] == pytest.approx(result["qty_requested"])
+    assert ex_bybit.orders[0]["amount"] == pytest.approx(result["qty_requested"])
+
+
+def test_leg_b_cancel_race_refreshes_late_fill_before_unwind_decision():
+    class LateFillExchange(MockExchange):
+        def cancel_order(self, order_id, symbol=None):
+            result = super().cancel_order(order_id, symbol)
+            order = next(item for item in self.orders if item["id"] == order_id)
+            order["filled"] = order["amount"]
+            order["status"] = "closed"
+            return result
+
+        def fetch_order(self, order_id, symbol=None):
+            return next(item for item in self.orders if item["id"] == order_id)
+
+    ex_okx = MockExchange("okx")
+    ex_bybit = LateFillExchange("bybit", fill_ratio=0.5)
+    executor = DeltaNeutralExecutor(
+        {"okx": ex_okx, "bybit": ex_bybit},
+        max_leg_b_retries=0,
+    )
+
+    result = executor.execute_signal(make_valid_signal())
+
+    assert result["status"] == "FILLED_1TO1"
+    assert result["qty_filled_b"] == pytest.approx(result["qty_filled_a"])
