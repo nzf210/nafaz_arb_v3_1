@@ -130,8 +130,11 @@ class UnwindMixin:
         order, verified, detail, filled = self._close_leg_and_verify(
             leg, symbol, close_side, qty, already_flat=already_flat
         )
-        if order and issue:
+        if issue:
             detail = f"{detail};{issue}"
+            # A filled close order is not proof of a flat spot balance when the
+            # exchange position/balance endpoint could not be queried.
+            verified = False
         return order, verified, detail, filled
 
     def unwind_route(self, position: Dict[str, Any], dry_run: bool = False) -> Dict[str, Any]:

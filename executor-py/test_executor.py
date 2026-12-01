@@ -709,3 +709,34 @@ def test_leg_b_cancel_race_refreshes_late_fill_before_unwind_decision():
 
     assert result["status"] == "FILLED_1TO1"
     assert result["qty_filled_b"] == pytest.approx(result["qty_filled_a"])
+
+
+
+def test_spot_unwind_is_not_verified_when_exchange_balance_cannot_be_checked():
+    class NoPositionApiExchange:
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            return {
+                "id": f"spot_close_{symbol}",
+                "symbol": symbol,
+                "type": order_type,
+                "side": side,
+                "amount": amount,
+                "filled": amount,
+                "status": "closed",
+            }
+
+    ex_a = NoPositionApiExchange()
+    ex_b = NoPositionApiExchange()
+    executor = DeltaNeutralExecutor({"spot_a": ex_a, "spot_b": ex_b})
+    position = {
+        "base_asset": "BTC",
+        "qty": 0.01,
+        "leg_a": {"exchange": "spot_a", "symbol": "BTC/USDT", "side": "buy", "price": 50000},
+        "leg_b": {"exchange": "spot_b", "symbol": "BTC/USDT", "side": "sell", "price": 50000},
+    }
+
+    result = executor.unwind_route(position)
+
+    assert result["verified_flat"] is False
+    assert result["status"] != "UNWOUND_VERIFIED"
+    assert "position quantity unavailable" in result["detail_a"]
