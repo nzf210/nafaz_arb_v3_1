@@ -1,0 +1,131 @@
+"""Durable directional position lifecycle and protection gate."""
+
+from typing import Any, Dict, List, Optional
+
+from directional_lifecycle import PositionState, transition_position
+from directional_protection import (
+    ProtectionAdapter, ProtectionResult, place_and_verify_protective_stop,
+)
+
+
+class DirectionalPositionManager:
+    def __init__(self, db_store: Any):
+        self.db_store = db_store
+
+    def create_position(self, position: Dict[str, Any]) -> str:
+        required = (
+            "position_id", "risk_group_id", "strategy_type", "exchange",
+            "market_type", "symbol", "side", "status", "risk_budget_usdt",
+        )
+        missing = [field for field in required if field not in position]
+        if missing:
+            raise ValueError(f"missing directional position fields: {', '.join(missing)}")
+        if not self.db_store.create_directional_position(position):
+            raise RuntimeError("directional position could not be persisted")
+        if not self.db_store.record_directional_event(
+            position["position_id"], "POSITION_CREATED",
+            {"status": position["status"], "strategy_type": position["strategy_type"]},
+        ):
+            raise RuntimeError("directional position creation event could not be persisted")
+        return str(position["position_id"])
+
+    def _load_position(self, position_id: str) -> Dict[str, Any]:
+        for position in self.db_store.load_open_directional_positions():
+            if str(position.get("position_id")) == str(position_id):
+                return position
+        raise KeyError(f"open directional position not found: {position_id}")
+
+    def transition(
+        self, position_id: str, target: PositionState, payload: Optional[Dict[str, Any]] = None
+    ) -> PositionState:
+        position = self._load_position(position_id)
+        current = PositionState(position["status"])
+        next_state = transition_position(current, target)
+        if not self.db_store.update_directional_position(
+            position_id, {"status": next_state.value}
+        ):
+            raise RuntimeError("directional position state update failed")
+        if not self.db_store.record_directional_event(
+            position_id, "STATE_TRANSITION",
+            {"from": current.value, "to": next_state.value, **(payload or {})},
+        ):
+            raise RuntimeError("directional state transition event failed")
+        return next_state
+
+    def protect_position(
+        self,
+        position_id: str,
+        adapter: ProtectionAdapter,
+        quantity: float,
+        stop_price: float,
+        client_order_id: str,
+        price_tolerance: float = 0.0,
+    ) -> ProtectionResult:
+        position = self._load_position(position_id)
+        if PositionState(position["status"]) != PositionState.PROTECTION_PENDING:
+            raise ValueError("position must be in PROTECTION_PENDING before stop placement")
+        result = place_and_verify_protective_stop(
+            adapter=adapter,
+            symbol=position["symbol"],
+            position_side=position["side"],
+            quantity=quantity,
+            trigger_price=stop_price,
+            client_order_id=client_order_id,
+            price_tolerance=price_tolerance,
+        )
+        if result.order is not None:
+            order = result.order
+            if not self.db_store.upsert_directional_order({
+                "position_id": position_id,
+                "exchange": position["exchange"],
+                "exchange_order_id": order.order_id,
+                "client_order_id": client_order_id,
+                "order_role": "STOP_LOSS",
+                "side": order.side,
+                "order_type": order.order_type,
+                "requested_qty": quantity,
+                "filled_qty": 0,
+                "reduce_only": order.reduce_only,
+                "trigger_price": order.trigger_price,
+                "status": order.status,
+                "raw_response": {
+                    "verified": result.protected,
+                    "verification_reason": result.reason,
+                },
+            }):
+                raise RuntimeError("protective order record could not be persisted")
+        if result.protected:
+            target = PositionState.PROTECTED
+            updates = {
+                "status": target.value,
+                "protection_status": "VERIFIED",
+                "exchange_stop_order_id": result.order.order_id,
+            }
+            event_type = "PROTECTION_VERIFIED"
+        else:
+            target = PositionState.EMERGENCY_EXIT
+            updates = {
+                "status": target.value,
+                "protection_status": "FAILED",
+            }
+            event_type = "PROTECTION_FAILED"
+        if not self.db_store.update_directional_position(position_id, updates):
+            raise RuntimeError("directional protection state update failed")
+        if not self.db_store.record_directional_event(
+            position_id, event_type,
+            {"reason": result.reason, "error": result.error, "emergency_exit_required": result.emergency_exit_required},
+        ):
+            raise RuntimeError("directional protection event could not be persisted")
+        return result
+
+    def unprotected_open_positions(self) -> List[Dict[str, Any]]:
+        positions = self.db_store.load_open_directional_positions()
+        return [
+            position for position in positions
+            if position.get("status") in (
+                PositionState.POSITION_OPEN.value,
+                PositionState.PROTECTION_PENDING.value,
+                PositionState.EMERGENCY_EXIT.value,
+            )
+            and position.get("protection_status") != "VERIFIED"
+        ]

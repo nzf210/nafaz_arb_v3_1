@@ -1,0 +1,105 @@
+import pytest
+
+from directional_lifecycle import PositionState
+from directional_position_manager import DirectionalPositionManager
+from directional_protection import NormalizedProtectiveOrder
+
+
+class FakeStore:
+    def __init__(self):
+        self.positions = {}
+        self.events = []
+        self.orders = []
+
+    def create_directional_position(self, position):
+        self.positions[position["position_id"]] = dict(position)
+        self.positions[position["position_id"]].setdefault("protection_status", "PENDING")
+        return True
+
+    def load_open_directional_positions(self):
+        return [p for p in self.positions.values() if p["status"] != "CLOSED"]
+
+    def update_directional_position(self, position_id, updates):
+        self.positions[position_id].update(updates)
+        return True
+
+    def record_directional_event(self, position_id, event_type, payload):
+        self.events.append((position_id, event_type, payload))
+        return True
+
+    def upsert_directional_order(self, order):
+        self.orders.append(order)
+        return True
+
+
+class FakeProtectionAdapter:
+    def __init__(self, order):
+        self.order = order
+        self.placed = None
+
+    def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
+        self.placed = (symbol, side, quantity, trigger_price, reduce_only, client_order_id)
+        return self.order
+
+    def fetch_stop_order(self, order_id, symbol):
+        return self.order
+
+
+def _position():
+    return {
+        "position_id": "pos-1",
+        "risk_group_id": "pos-1",
+        "strategy_type": "SPOT_LONG",
+        "exchange": "okx",
+        "market_type": "spot",
+        "symbol": "BTC/USDT",
+        "side": "LONG",
+        "status": PositionState.PROTECTION_PENDING.value,
+        "risk_budget_usdt": 0.5,
+    }
+
+
+def test_position_manager_marks_protected_only_after_exchange_order_verifies():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    manager.create_position(_position())
+    order = NormalizedProtectiveOrder(
+        "stop-1", "BTC/USDT", "stop_market", "sell", 0.01, 49000, True, "open"
+    )
+    result = manager.protect_position(
+        "pos-1", FakeProtectionAdapter(order), 0.01, 49000, "client-stop-1"
+    )
+    assert result.protected is True
+    assert store.positions["pos-1"]["status"] == "PROTECTED"
+    assert store.positions["pos-1"]["protection_status"] == "VERIFIED"
+    assert store.positions["pos-1"]["exchange_stop_order_id"] == "stop-1"
+    assert store.orders[0]["reduce_only"] is True
+
+
+def test_position_manager_enters_emergency_exit_when_stop_not_verified():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    manager.create_position(_position())
+    order = NormalizedProtectiveOrder(
+        "stop-2", "BTC/USDT", "stop_market", "sell", 0.005, 49000, False, "open"
+    )
+    result = manager.protect_position(
+        "pos-1", FakeProtectionAdapter(order), 0.01, 49000, "client-stop-2"
+    )
+    assert result.protected is False
+    assert result.reason == "protective_order_not_reduce_only"
+    assert result.emergency_exit_required is True
+    assert store.positions["pos-1"]["status"] == "EMERGENCY_EXIT"
+    assert store.positions["pos-1"]["protection_status"] == "FAILED"
+
+
+def test_position_manager_rejects_protection_outside_protection_pending():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    position = _position()
+    position["status"] = PositionState.POSITION_OPEN.value
+    manager.create_position(position)
+    with pytest.raises(ValueError):
+        manager.protect_position(
+            "pos-1", FakeProtectionAdapter(None), 0.01, 49000, "client-stop"
+        )
