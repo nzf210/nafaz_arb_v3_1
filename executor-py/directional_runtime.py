@@ -9,7 +9,8 @@ from directional_account_risk import (
     CCXTDirectionalAccountProvider, DirectionalRiskSnapshotProvider,
 )
 from directional_config import validate_directional_config
-from directional_execution_5m import ExecutionConfig, ExecutionUrgencyConfig
+from directional_execution import ExecutionConfig
+from directional_execution_5m import ExecutionUrgencyConfig
 from directional_execution_provider import CCXTExecutionOptimizer
 from directional_exit_manager import DirectionalExitManager
 from directional_market_constraints import CCXTMarketConstraintsProvider
