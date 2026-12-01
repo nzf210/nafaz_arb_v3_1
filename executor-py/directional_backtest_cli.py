@@ -84,14 +84,17 @@ def main(argv: Sequence[str] = None) -> int:
     parser.add_argument("--max-trade-risk-usdt", type=float, required=True)
     parser.add_argument("--max-daily-loss-usdt", type=float, required=True)
     parser.add_argument("--allocation-cap-usdt", type=float, default=50.0)
-    parser.add_argument("--fee-pct-per-side", type=float, default=0.1)
-    parser.add_argument("--slippage-pct-per-side", type=float, default=0.05)
+    parser.add_argument("--fee-pct-per-side", type=float, required=True,
+                        help="Actual venue taker fee percentage per side")
+    parser.add_argument("--slippage-pct-per-side", type=float, required=True,
+                        help="Measured/conservative slippage percentage per side")
     parser.add_argument("--funding-buffer-pct", type=float, default=0.0)
-    parser.add_argument("--quantity-step", type=float, default=0.0001)
-    parser.add_argument("--minimum-quantity", type=float, default=0.0001)
-    parser.add_argument("--minimum-notional-usdt", type=float, default=5.0)
+    parser.add_argument("--quantity-step", type=float, required=True)
+    parser.add_argument("--minimum-quantity", type=float, required=True)
+    parser.add_argument("--minimum-notional-usdt", type=float, required=True)
     parser.add_argument("--tp1-fraction", type=float)
-    parser.add_argument("--trailing-buffer-atr", type=float, default=0.5)
+    parser.add_argument("--trailing-buffer-atr", type=float, required=True,
+                        help="Calibrated ATR buffer for trailing stops")
     parser.add_argument("--max-holding-bars", type=int, default=192)
     parser.add_argument("--output", help="Optional JSON output file")
     args = parser.parse_args(argv)

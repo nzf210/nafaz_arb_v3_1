@@ -47,15 +47,15 @@ class BacktestConfig:
     risk_pct: float
     max_trade_risk_usdt: float
     max_daily_loss_usdt: float
+    fee_pct_per_side: float
+    slippage_pct_per_side: float
+    quantity_step: float
+    minimum_quantity: float
+    minimum_notional_usdt: float
+    trailing_buffer_atr: float
     allocation_cap_usdt: float = 50.0
-    fee_pct_per_side: float = 0.1
-    slippage_pct_per_side: float = 0.05
     funding_buffer_pct: float = 0.0
-    quantity_step: float = 0.0001
-    minimum_quantity: float = 0.0001
-    minimum_notional_usdt: float = 5.0
     tp1_fraction: Optional[float] = None
-    trailing_buffer_atr: float = 0.5
     max_holding_bars: int = 192
 
     def __post_init__(self):

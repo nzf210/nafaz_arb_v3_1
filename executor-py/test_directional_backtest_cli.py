@@ -24,8 +24,10 @@ def test_csv_loader_and_json_report(tmp_path):
     assert parsed_bars["BTC/USDT"][0].regime == MarketRegime.BULLISH_STRONG
     report = DirectionalBacktester(BacktestConfig(
         initial_equity_usdt=1000, risk_pct=0.01, max_trade_risk_usdt=10,
-        max_daily_loss_usdt=10, allocation_cap_usdt=50, quantity_step=0.01,
-        minimum_quantity=0.01, minimum_notional_usdt=1,
+        max_daily_loss_usdt=10, fee_pct_per_side=0.1,
+        slippage_pct_per_side=0.0, allocation_cap_usdt=50,
+        quantity_step=0.01, minimum_quantity=0.01,
+        minimum_notional_usdt=1, trailing_buffer_atr=0.5,
     )).run(parsed_signals, parsed_bars)
     output = report_to_dict(report)
     assert output["total_trades"] == 1
