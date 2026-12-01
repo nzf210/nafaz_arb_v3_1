@@ -137,3 +137,32 @@ def test_position_manager_rejects_protection_for_wrong_symbol():
     assert not result.protected
     assert result.reason == "protective_order_symbol_mismatch"
     assert store.positions["pos-1"]["status"] == "EMERGENCY_EXIT"
+
+
+
+def test_position_manager_reserves_shared_risk_before_entry_pending():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    position = _position()
+    position["status"] = PositionState.RISK_APPROVED.value
+    manager.create_position(position)
+
+    class FakeRiskManager:
+        def __init__(self):
+            self.reservations = []
+
+        def reserve_position(self, **kwargs):
+            self.reservations.append(kwargs)
+            return True
+
+        def release_position(self, position_id):
+            return True
+
+    risk_manager = FakeRiskManager()
+    started = manager.reserve_and_start_entry(
+        "pos-1", risk_manager, group_budget_usdt=0.5,
+        risk_amount_usdt=0.2, notional_usdt=25,
+    )
+    assert started is True
+    assert store.positions["pos-1"]["status"] == "ENTRY_PENDING"
+    assert risk_manager.reservations[0]["risk_group_id"] == "pos-1"

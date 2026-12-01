@@ -69,6 +69,37 @@ class DirectionalPositionManager:
             raise RuntimeError("directional state transition event failed")
         return next_state
 
+    def reserve_and_start_entry(
+        self,
+        position_id: str,
+        risk_manager: Any,
+        group_budget_usdt: float,
+        risk_amount_usdt: float,
+        notional_usdt: float,
+    ) -> bool:
+        position = self._load_position(position_id)
+        if PositionState(position["status"]) != PositionState.RISK_APPROVED:
+            raise ValueError("risk reservation requires RISK_APPROVED position state")
+        reserved = risk_manager.reserve_position(
+            position_id=position_id,
+            risk_group_id=str(position["risk_group_id"]),
+            group_budget_usdt=group_budget_usdt,
+            risk_amount_usdt=risk_amount_usdt,
+            notional_usdt=notional_usdt,
+        )
+        if not reserved:
+            return False
+        try:
+            self.transition(
+                position_id, PositionState.ENTRY_PENDING,
+                {"risk_reserved_usdt": risk_amount_usdt, "notional_reserved_usdt": notional_usdt},
+            )
+        except Exception:
+            # Releasing on a failed state transition is safe because no entry order was sent.
+            risk_manager.release_position(position_id)
+            raise
+        return True
+
     def protect_position(
         self,
         position_id: str,
