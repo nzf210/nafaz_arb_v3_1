@@ -47,7 +47,7 @@ class FakeExchangeProvider:
         self.stop_order = stop_order
         self.error = error
 
-    def fetch_positions(self, exchange, symbol):
+    def fetch_positions(self, exchange, symbol, baseline_base_balance=None):
         if self.error:
             raise RuntimeError(self.error)
         return self.positions
