@@ -48,7 +48,7 @@ class DirectionalPositionMonitor:
                 continue
             key = (str(position["exchange"]), str(position["market_type"]))
             provider = self.market_data_providers.get(key)
-            exit_manager = self.exit_managers.get(key)
+            exit_manager = self.exit_managers.get((*key, str(position["symbol"]))) or self.exit_managers.get(key)
             if provider is None or exit_manager is None:
                 reason = f"missing_exit_monitor_dependencies:{key}"
                 self._halt(reason)
@@ -83,6 +83,9 @@ class DirectionalPositionMonitor:
     def run_forever(self) -> None:
         while True:
             started = self.clock()
-            self.scan_once()
+            try:
+                self.scan_once()
+            except Exception as exc:
+                self._halt(f"position_monitor_scan_failed:{exc}")
             elapsed = max(0.0, self.clock() - started)
             self.sleeper(max(0.0, self.interval_seconds - elapsed))

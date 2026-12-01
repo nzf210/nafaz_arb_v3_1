@@ -42,7 +42,11 @@ class CCXTExecutionOptimizer:
                 )
             orderbook = self.exchange.fetch_order_book(symbol, self.orderbook_limit)
             book = execution_book_for_side(orderbook, direction, quantity)
-            plan = choose_execution_plan(direction, quantity, book, self.execution_config, urgency.urgency)
+            execution_config = (
+                self.execution_config(symbol, entry_reference_price)
+                if callable(self.execution_config) else self.execution_config
+            )
+            plan = choose_execution_plan(direction, quantity, book, execution_config, urgency.urgency)
             return ExecutionOptimizationResult(plan, urgency)
         except Exception as exc:
             return ExecutionOptimizationResult(

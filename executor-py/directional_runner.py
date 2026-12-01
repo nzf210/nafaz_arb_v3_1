@@ -73,6 +73,22 @@ class DirectionalRunner:
             value = value.decode("utf-8")
         return str(value or "").strip().lower() in ("true", "1", "yes", "on")
 
+    def run_forever(self, interval_seconds: float = 900.0, clock=None, sleeper=None) -> None:
+        import time
+        if interval_seconds <= 0:
+            raise ValueError("directional scan interval must be > 0")
+        now = clock or time.time
+        sleep = sleeper or time.sleep
+        while True:
+            started = now()
+            try:
+                self.scan_once()
+            except Exception as exc:
+                self.redis.set("core:kill_switch", "true")
+                self.redis.set("core:kill_switch_reason", f"auto:directional_runner:{exc}")
+            elapsed = max(0.0, now() - started)
+            sleep(max(0.0, interval_seconds - elapsed))
+
     def scan_once(self) -> List[Any]:
         if self._entries_halted():
             return []
