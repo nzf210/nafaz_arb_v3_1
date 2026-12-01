@@ -1,0 +1,84 @@
+from types import SimpleNamespace
+
+from directional_position_monitor import DirectionalPositionMonitor
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+
+class FakeStore:
+    def __init__(self, positions):
+        self.positions = positions
+        self.events = []
+
+    def load_open_directional_positions(self):
+        return list(self.positions)
+
+    def record_directional_event(self, position_id, event_type, payload):
+        self.events.append((position_id, event_type, payload))
+        return True
+
+
+class FakeProvider:
+    def monitor(self, symbol):
+        return SimpleNamespace(
+            current_price=109, regime="BULLISH_STRONG",
+            atr_1h=2, swing_low_1h=100, swing_high_1h=110,
+        )
+
+
+class FakeExitManager:
+    def __init__(self):
+        self.calls = []
+
+    def process_update(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(status="TRAILING")
+
+
+def test_monitor_processes_protected_positions_even_when_global_kill_switch_is_on():
+    store = FakeStore([{
+        "position_id": "p1", "status": "PROTECTED",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+    }])
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    exit_manager = FakeExitManager()
+    monitor = DirectionalPositionMonitor(
+        store, {("okx", "spot"): FakeProvider()},
+        {("okx", "spot"): exit_manager}, redis,
+    )
+    result = monitor.scan_once()
+    assert len(result) == 1
+    assert len(exit_manager.calls) == 1
+    assert exit_manager.calls[0]["current_price"] == 109
+
+
+def test_monitor_halts_entries_when_position_market_data_dependencies_are_missing():
+    store = FakeStore([{
+        "position_id": "p2", "status": "TRAILING",
+        "exchange": "mexc", "market_type": "linear_perpetual",
+        "symbol": "BTC/USDT:USDT",
+    }])
+    redis = FakeRedis()
+    monitor = DirectionalPositionMonitor(store, {}, {}, redis)
+    assert monitor.scan_once() == []
+    assert redis.get("core:kill_switch") == "true"
+    assert store.events[0][1] == "POSITION_MONITOR_UNAVAILABLE"
+
+
+def test_monitor_ignores_positions_not_yet_protected():
+    store = FakeStore([{
+        "position_id": "p3", "status": "ENTRY_PENDING",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+    }])
+    monitor = DirectionalPositionMonitor(store, {}, {}, FakeRedis())
+    assert monitor.scan_once() == []

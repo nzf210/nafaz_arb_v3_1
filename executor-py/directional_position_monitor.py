@@ -1,0 +1,88 @@
+"""Continuous monitoring loop; exits remain active even when new entries are halted."""
+
+import time
+from typing import Any, Dict, List, Tuple
+
+from directional_lifecycle import PositionState
+
+
+class DirectionalPositionMonitor:
+    def __init__(
+        self,
+        db_store: Any,
+        market_data_providers: Dict[Tuple[str, str], Any],
+        exit_managers: Dict[Tuple[str, str], Any],
+        redis_client: Any,
+        interval_seconds: float = 300.0,
+        clock=None,
+        sleeper=None,
+    ):
+        if interval_seconds <= 0:
+            raise ValueError("position monitor interval must be > 0")
+        self.db_store = db_store
+        self.market_data_providers = dict(market_data_providers)
+        self.exit_managers = dict(exit_managers)
+        self.redis = redis_client
+        self.interval_seconds = interval_seconds
+        self.clock = clock or time.time
+        self.sleeper = sleeper or time.sleep
+
+    def _halt(self, reason: str) -> None:
+        current = self.redis.get("core:kill_switch_reason")
+        if isinstance(current, bytes):
+            current = current.decode("utf-8")
+        if not current or str(current).startswith("auto:directional_monitor:"):
+            self.redis.set("core:kill_switch_reason", f"auto:directional_monitor:{reason}")
+        self.redis.set("core:kill_switch", "true")
+
+    def scan_once(self) -> List[Any]:
+        results = []
+        positions = self.db_store.load_open_directional_positions()
+        monitorable = {
+            PositionState.PROTECTED.value,
+            PositionState.PARTIAL_EXIT.value,
+            PositionState.TRAILING.value,
+        }
+        for position in positions:
+            if position.get("status") not in monitorable:
+                continue
+            key = (str(position["exchange"]), str(position["market_type"]))
+            provider = self.market_data_providers.get(key)
+            exit_manager = self.exit_managers.get(key)
+            if provider is None or exit_manager is None:
+                reason = f"missing_exit_monitor_dependencies:{key}"
+                self._halt(reason)
+                self.db_store.record_directional_event(
+                    position["position_id"], "POSITION_MONITOR_UNAVAILABLE",
+                    {"reason": reason},
+                )
+                continue
+            try:
+                snapshot = provider.monitor(position["symbol"])
+                result = exit_manager.process_update(
+                    position_id=position["position_id"],
+                    current_price=snapshot.current_price,
+                    regime=snapshot.regime,
+                    atr_1h=snapshot.atr_1h,
+                    swing_low_1h=snapshot.swing_low_1h,
+                    swing_high_1h=snapshot.swing_high_1h,
+                )
+                results.append(result)
+            except Exception as exc:
+                reason = f"position_monitor_error:{exc}"
+                self._halt(reason)
+                try:
+                    self.db_store.record_directional_event(
+                        position["position_id"], "POSITION_MONITOR_ERROR",
+                        {"reason": reason},
+                    )
+                except Exception:
+                    pass
+        return results
+
+    def run_forever(self) -> None:
+        while True:
+            started = self.clock()
+            self.scan_once()
+            elapsed = max(0.0, self.clock() - started)
+            self.sleeper(max(0.0, self.interval_seconds - elapsed))
