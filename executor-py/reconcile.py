@@ -87,6 +87,7 @@ class ReconcileMixin:
             # Simulated positions have no exchange truth; reconciliation would false-positive.
             return None, None, None
         if str(pos.get("status") or "").upper() == "EMERGENCY":
+            self.activate_kill_switch("emergency_unwind_recovery", auto=True)
             if self.unwind_callback is None:
                 return {
                     "base_asset": pos.get("base_asset", "UNKNOWN"),
