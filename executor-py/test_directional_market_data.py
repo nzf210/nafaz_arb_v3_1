@@ -71,3 +71,18 @@ def test_market_data_provider_fails_closed_on_exchange_fetch_error():
     result = provider.evaluate("BTC/USDT")
     assert result.signal is None
     assert result.reason.startswith("market_data_unavailable_or_invalid")
+
+
+
+def test_market_data_provider_monitor_fetches_regime_structure_and_ticker():
+    class MonitoringExchange(FakeExchange):
+        def fetch_ticker(self, symbol):
+            return {"last": 110.0}
+
+    provider = CCXTDirectionalMarketDataProvider(
+        MonitoringExchange(), RegimeThresholds(10, 15, 25, 10), _config()
+    )
+    snapshot = provider.monitor("BTC/USDT")
+    assert snapshot.current_price == 110.0
+    assert snapshot.atr_1h > 0
+    assert snapshot.regime.value == "BULLISH_STRONG"

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import math
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 from directional_engine import SignalEvaluation, evaluate_directional_signal
 from directional_indicators import (
@@ -51,6 +51,15 @@ class DirectionalMarketDataConfig:
             raise ValueError("candle limits must be >= 10")
         if self.swing_left_bars < 1 or self.swing_right_bars < 1:
             raise ValueError("swing windows must be >= 1")
+
+
+@dataclass(frozen=True)
+class DirectionalPositionMarketSnapshot:
+    current_price: float
+    regime: Any
+    atr_1h: float
+    swing_low_1h: Optional[float]
+    swing_high_1h: Optional[float]
 
 
 class CCXTDirectionalMarketDataProvider:
@@ -131,3 +140,42 @@ class CCXTDirectionalMarketDataProvider:
             )
         except Exception as exc:
             return SignalEvaluation(None, f"market_data_unavailable_or_invalid:{exc}")
+
+    def monitor(self, symbol: str) -> DirectionalPositionMarketSnapshot:
+        """Fetch fresh 4H regime, 1H structure/ATR, and current ticker for open positions."""
+        candles_4h = self._fetch_closed(symbol, "4h", self.config.candle_limit_4h)
+        metrics_4h = build_regime_metrics(
+            candles_4h,
+            self.config.ema_fast_period,
+            self.config.ema_slow_period,
+            self.config.adx_period,
+            self.config.atr_period,
+            self.config.slope_lookback,
+        )
+        regime = classify_market_regime(metrics_4h, self.regime_thresholds)
+        candles_1h = self._fetch_closed(symbol, "1h", self.config.candle_limit_1h)
+        structure_1h = build_structure_candles(candles_1h)
+        highs, lows = confirmed_swing_levels(
+            structure_1h, self.config.swing_left_bars, self.config.swing_right_bars
+        )
+        atr_values = atr_series(
+            [c[2] for c in candles_1h],
+            [c[3] for c in candles_1h],
+            [c[4] for c in candles_1h],
+            self.config.atr_period,
+        )
+        atr_1h = atr_values[-1]
+        if atr_1h is None:
+            raise ValueError("1H ATR warm-up is incomplete")
+        ticker = self.exchange.fetch_ticker(symbol)
+        current_price = ticker.get("last") or ticker.get("close")
+        if current_price is None or not math.isfinite(float(current_price)) or float(current_price) <= 0:
+            raise ValueError("current ticker price is unavailable or invalid")
+        return DirectionalPositionMarketSnapshot(
+            current_price=float(current_price),
+            regime=regime,
+            atr_1h=float(atr_1h),
+            swing_low_1h=lows[-1] if lows else None,
+            swing_high_1h=highs[-1] if highs else None,
+        )
+
