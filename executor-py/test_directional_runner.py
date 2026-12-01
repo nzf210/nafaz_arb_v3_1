@@ -29,12 +29,12 @@ class FakeMarketProvider:
 
 
 class FakeRiskProvider:
-    def snapshot(self, exchange, symbol):
+    def snapshot(self, exchange, symbol, market_type):
         return DirectionalRiskSnapshot(100, 2, 2, 50)
 
 
 class FakeConstraintsProvider:
-    def constraints(self, exchange, symbol, market_type):
+    def constraints(self, exchange, symbol, market_type, entry_price):
         return DirectionalMarketConstraints(0.1, 1, 0.001, 0.001, 5)
 
 
