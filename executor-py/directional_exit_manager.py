@@ -311,6 +311,30 @@ class DirectionalExitManager:
         swing_low_1h: Optional[float],
         swing_high_1h: Optional[float],
     ) -> ExitExecutionResult:
+        try:
+            return self._process_update(
+                position_id, current_price, regime, atr_1h,
+                swing_low_1h, swing_high_1h,
+            )
+        except Exception as exc:
+            try:
+                self._mark_emergency(position_id, f"directional_exit_manager_error:{exc}")
+            except Exception:
+                self._halt(f"directional_exit_manager_error:{exc}")
+            return ExitExecutionResult(
+                position_id, "EXIT_MANAGER_ERROR", "EMERGENCY_EXIT",
+                f"directional_exit_manager_error:{exc}",
+            )
+
+    def _process_update(
+        self,
+        position_id: str,
+        current_price: float,
+        regime: Any,
+        atr_1h: float,
+        swing_low_1h: Optional[float],
+        swing_high_1h: Optional[float],
+    ) -> ExitExecutionResult:
         position = self.position_manager._load_position(position_id)
         current_state = PositionState(position["status"])
         if current_state not in (
