@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import time
 from typing import Any, Dict, List, Optional
@@ -372,26 +373,13 @@ class PostgresStore:
             return False
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT position_id, utc_date, gross_pnl_usdt, fee_usdt, funding_usdt, net_pnl_usdt "
-                "FROM directional_pnl_events WHERE exchange_order_id = %s",
-                (str(exchange_order_id),),
-            )
-            existing = cur.fetchone()
-            if existing is not None:
-                return (
-                    str(existing[0]) == str(position_id)
-                    and existing[1] == utc_date
-                    and abs(float(existing[2]) - float(gross_pnl_usdt)) <= 1e-9
-                    and abs(float(existing[3]) - float(fee_usdt)) <= 1e-9
-                    and abs(float(existing[4]) - float(funding_usdt)) <= 1e-9
-                    and abs(float(existing[5]) - net_pnl) <= 1e-9
-                )
-            cur.execute(
                 """
                 INSERT INTO directional_pnl_events (
                     exchange_order_id, position_id, utc_date, gross_pnl_usdt,
                     fee_usdt, funding_usdt, net_pnl_usdt, pnl_status
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (exchange_order_id) DO NOTHING
+                RETURNING exchange_order_id
                 """,
                 (
                     str(exchange_order_id), str(position_id), utc_date,
@@ -399,6 +387,23 @@ class PostgresStore:
                     net_pnl, pnl_status,
                 ),
             )
+            inserted = cur.fetchone()
+            if inserted is None:
+                cur.execute(
+                    "SELECT position_id, utc_date, gross_pnl_usdt, fee_usdt, funding_usdt, net_pnl_usdt "
+                    "FROM directional_pnl_events WHERE exchange_order_id = %s",
+                    (str(exchange_order_id),),
+                )
+                existing = cur.fetchone()
+                return bool(
+                    existing is not None
+                    and str(existing[0]) == str(position_id)
+                    and existing[1] == utc_date
+                    and abs(float(existing[2]) - float(gross_pnl_usdt)) <= 1e-9
+                    and abs(float(existing[3]) - float(fee_usdt)) <= 1e-9
+                    and abs(float(existing[4]) - float(funding_usdt)) <= 1e-9
+                    and abs(float(existing[5]) - net_pnl) <= 1e-9
+                )
             cur.execute(
                 """
                 INSERT INTO directional_daily_pnl (utc_date, realized_pnl_usdt)
