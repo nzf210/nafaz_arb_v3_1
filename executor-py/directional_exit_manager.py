@@ -417,7 +417,8 @@ class DirectionalExitManager:
                 return self._emergency_close(position, old_quantity, "tp1_stop_reference_clear_failed")
             try:
                 order = self.order_adapter.reduce_position(
-                    position["symbol"], position["side"], decision.quantity
+                    position["symbol"], position["side"], decision.quantity,
+                    position.get("pre_entry_base_balance"),
                 )
             except Exception as exc:
                 return self._emergency_close(position, old_quantity, f"tp1_reduce_failed:{exc}")

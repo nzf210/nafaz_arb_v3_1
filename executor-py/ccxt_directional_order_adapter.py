@@ -152,8 +152,20 @@ class CCXTDirectionalOrderAdapter:
             raise RuntimeError(f"invalid spot total balance for {base}")
         return value
 
+    def _bot_owned_spot_balance(self, symbol: str, baseline_base_balance: Optional[float]) -> float:
+        if baseline_base_balance is None:
+            raise RuntimeError("spot position baseline is required to protect pre-existing holdings")
+        baseline = float(baseline_base_balance)
+        if not math.isfinite(baseline) or baseline < 0:
+            raise RuntimeError("spot position baseline is invalid")
+        current = self.fetch_spot_base_balance(symbol)
+        if current < baseline - 1e-8:
+            raise RuntimeError("spot balance is below the pre-entry baseline")
+        return max(0.0, current - baseline)
+
     def reduce_position(
-        self, symbol: str, position_side: str, quantity: float
+        self, symbol: str, position_side: str, quantity: float,
+        baseline_base_balance: Optional[float] = None,
     ) -> NormalizedEntryOrder:
         if not math.isfinite(quantity) or quantity <= 0:
             raise ValueError("reduce quantity must be finite and > 0")
@@ -168,6 +180,13 @@ class CCXTDirectionalOrderAdapter:
         else:
             if side != "sell":
                 raise ValueError("cash spot can only reduce a LONG position")
+            owned_quantity = self._bot_owned_spot_balance(
+                symbol, baseline_base_balance
+            )
+            if owned_quantity + 1e-8 < quantity:
+                raise RuntimeError(
+                    "bot-owned spot inventory is insufficient; refusing to sell pre-existing holdings"
+                )
             if str(params.get("tdMode", "cash")).lower() != "cash" or "marginMode" in params:
                 raise ValueError("cash spot reduction cannot use margin mode")
             if str(getattr(self.exchange, "id", "")).lower() == "okx":
@@ -195,6 +214,14 @@ class CCXTDirectionalOrderAdapter:
         if not math.isfinite(quantity) or quantity <= 0:
             raise ValueError("close quantity must be finite and > 0")
         side = "sell" if position_side.upper() == "LONG" else "buy"
+        if self.market_type == "spot":
+            owned_quantity = self._bot_owned_spot_balance(
+                symbol, baseline_base_balance
+            )
+            if owned_quantity + 1e-8 < quantity:
+                raise RuntimeError(
+                    "bot-owned spot inventory is insufficient; refusing to sell pre-existing holdings"
+                )
         amount = self._base_to_order_amount(symbol, quantity)
         params = dict(self.extra_params)
         if self.market_type == "linear_perpetual":

@@ -22,7 +22,7 @@ class FakeStore:
         self.position = {
             "position_id": "p1", "status": status, "symbol": "BTC/USDT",
             "exchange": "okx", "side": "LONG", "quantity": quantity,
-            "entry_price": 100, "current_sl": 90, "tp1_price": 108,
+            "entry_price": 100, "pre_entry_base_balance": 0.0, "current_sl": 90, "tp1_price": 108,
             "tp2_price": 115, "tp1_hit": False, "trailing_active": False,
             "exchange_stop_order_id": "stop-old", "realized_pnl_usdt": 0,
             "exit_fee_usdt": 0,
@@ -66,7 +66,7 @@ class FakeOrderAdapter:
         self.partial_fill = partial_fill
         self.close_flat = close_flat
 
-    def reduce_position(self, symbol, side, quantity):
+    def reduce_position(self, symbol, side, quantity, baseline_base_balance=None):
         return SimpleNamespace(
             order_id="tp1-order", client_order_id="tp1", side="sell",
             order_type="market", requested_quantity=quantity,

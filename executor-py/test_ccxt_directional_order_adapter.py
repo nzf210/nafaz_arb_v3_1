@@ -10,6 +10,7 @@ class FakeExchange:
     def __init__(self):
         self.orders = []
         self.position_qty = 0.01
+        self.spot_total = 0.01
 
     def market(self, symbol):
         return {"contractSize": 0.001, "base": "BTC"}
@@ -31,6 +32,8 @@ class FakeExchange:
             "info": {"reduceOnly": params.get("reduceOnly", False)},
         }
         self.orders.append(order)
+        if order_type == "market" and side == "sell" and not params.get("reduceOnly", False):
+            self.spot_total = max(0.0, self.spot_total - amount)
         return order
 
     def fetch_order(self, order_id, symbol):
@@ -45,7 +48,7 @@ class FakeExchange:
         return [{"symbol": symbols[0], "side": "short", "contracts": 0}]
 
     def fetch_balance(self):
-        return {"total": {"BTC": 0}}
+        return {"total": {"BTC": self.spot_total}}
 
 
 def test_linear_perpetual_entry_converts_base_quantity_to_contracts():
@@ -83,17 +86,17 @@ def test_close_position_uses_reduce_only_and_verifies_flat_futures():
 def test_spot_close_verifies_base_balance_and_fails_closed_without_balance_api():
     exchange = FakeExchange()
     adapter = CCXTDirectionalOrderAdapter(exchange, "spot")
-    order, flat = adapter.close_position("BTC/USDT", "LONG", 0.01)
+    order, flat = adapter.close_position("BTC/USDT", "LONG", 0.01, 0.0)
     assert order["side"] == "sell"
     assert flat is True
 
     class NoBalance(FakeExchange):
         fetch_balance = None
 
-    order, flat = CCXTDirectionalOrderAdapter(NoBalance(), "spot").close_position(
-        "BTC/USDT", "LONG", 0.01
-    )
-    assert flat is False
+    with pytest.raises(RuntimeError, match="balance endpoint unavailable"):
+        CCXTDirectionalOrderAdapter(NoBalance(), "spot").close_position(
+            "BTC/USDT", "LONG", 0.01, 0.0
+        )
 
 
 def test_reduce_position_is_close_only_and_normalizes_partial_quantity():
@@ -109,3 +112,13 @@ def test_cash_spot_cannot_reduce_a_short_position():
     adapter = CCXTDirectionalOrderAdapter(FakeExchange(), "spot")
     with pytest.raises(ValueError, match="LONG"):
         adapter.reduce_position("BTC/USDT", "SHORT", 0.01)
+
+
+
+def test_spot_reduce_refuses_to_sell_pre_existing_inventory():
+    exchange = FakeExchange()
+    exchange.spot_total = 0.01
+    adapter = CCXTDirectionalOrderAdapter(exchange, "spot")
+    with pytest.raises(RuntimeError, match="bot-owned spot inventory is insufficient"):
+        adapter.reduce_position("BTC/USDT", "LONG", 0.01, 0.005)
+    assert exchange.orders == []
