@@ -1,0 +1,170 @@
+"""CCXT single-leg entry/exit adapter with normalized base-quantity accounting."""
+
+from dataclasses import dataclass
+import math
+from typing import Any, Dict, Optional
+
+from directional_execution import ExecutionPlan
+
+
+@dataclass(frozen=True)
+class NormalizedEntryOrder:
+    order_id: str
+    symbol: str
+    side: str
+    order_type: str
+    requested_quantity: float
+    filled_quantity: float
+    average_price: Optional[float]
+    status: str
+    client_order_id: str
+    raw_response: Dict[str, Any]
+
+
+class CCXTDirectionalOrderAdapter:
+    def __init__(
+        self,
+        exchange: Any,
+        market_type: str,
+        extra_params: Optional[Dict[str, Any]] = None,
+        spot_margin: bool = False,
+    ):
+        if market_type not in ("spot", "linear_perpetual"):
+            raise ValueError("market_type must be spot or linear_perpetual")
+        if market_type == "spot" and spot_margin:
+            raise ValueError("spot-margin directional execution is disabled; cash spot only")
+        self.exchange = exchange
+        self.market_type = market_type
+        self.extra_params = dict(extra_params or {})
+
+    def _base_to_order_amount(self, symbol: str, quantity: float) -> float:
+        amount = quantity
+        if self.market_type == "linear_perpetual":
+            market = self.exchange.market(symbol)
+            contract_size = float(market.get("contractSize") or 0)
+            if contract_size <= 0:
+                raise ValueError("invalid contract size for linear perpetual market")
+            amount = quantity / contract_size
+        return float(self.exchange.amount_to_precision(symbol, amount))
+
+    def _order_amount_to_base(self, symbol: str, amount: float) -> float:
+        if self.market_type == "linear_perpetual":
+            market = self.exchange.market(symbol)
+            contract_size = float(market.get("contractSize") or 0)
+            if contract_size <= 0:
+                raise ValueError("invalid contract size for linear perpetual market")
+            return amount * contract_size
+        return amount
+
+    def _normalize(self, order: Dict[str, Any], symbol: str, requested_quantity: float) -> NormalizedEntryOrder:
+        if not isinstance(order, dict):
+            raise ValueError("exchange returned a non-object order")
+        info = order.get("info") if isinstance(order.get("info"), dict) else {}
+        raw_amount = order.get("amount")
+        raw_filled = order.get("filled")
+        if raw_amount is None:
+            raw_amount = info.get("vol") or info.get("sz")
+        if raw_filled is None:
+            raw_filled = info.get("dealVol") or info.get("accFillSz") or 0
+        amount = self._order_amount_to_base(symbol, float(raw_amount)) if raw_amount is not None else requested_quantity
+        filled = self._order_amount_to_base(symbol, float(raw_filled))
+        average = order.get("average") or order.get("avgPrice") or info.get("avgPrice")
+        average_price = float(average) if average not in (None, "") else None
+        if not math.isfinite(amount) or not math.isfinite(filled) or amount < 0 or filled < 0:
+            raise ValueError("exchange returned invalid order quantity")
+        if average_price is not None and (not math.isfinite(average_price) or average_price <= 0):
+            average_price = None
+        return NormalizedEntryOrder(
+            order_id=str(order.get("id") or info.get("orderId") or ""),
+            symbol=str(order.get("symbol") or symbol),
+            side=str(order.get("side") or info.get("side") or "").lower(),
+            order_type=str(order.get("type") or "unknown").lower(),
+            requested_quantity=amount,
+            filled_quantity=filled,
+            average_price=average_price,
+            status=str(order.get("status") or info.get("state") or "").lower(),
+            client_order_id=str(order.get("clientOrderId") or info.get("clientOrderId") or info.get("externalOid") or ""),
+            raw_response=order,
+        )
+
+    def place_entry(
+        self, symbol: str, side: str, quantity: float,
+        plan: ExecutionPlan, client_order_id: str,
+    ) -> NormalizedEntryOrder:
+        if not plan.accepted or plan.side != side.upper():
+            raise ValueError("execution plan is not accepted or side mismatches")
+        if not math.isfinite(quantity) or quantity <= 0:
+            raise ValueError("entry quantity must be finite and > 0")
+        amount = self._base_to_order_amount(symbol, quantity)
+        if amount <= 0:
+            raise ValueError("entry quantity rounds below exchange precision")
+        params = dict(self.extra_params)
+        params.pop("reduceOnly", None)
+        params["clientOrderId"] = client_order_id
+        if self.market_type == "spot" and str(getattr(self.exchange, "id", "")).lower() == "okx":
+            if str(params.get("tdMode", "cash")).lower() != "cash":
+                raise ValueError("cash spot entry cannot use margin mode")
+            params["tdMode"] = "cash"
+        if plan.order_type == "LIMIT":
+            if plan.limit_price is None or plan.limit_price <= 0:
+                raise ValueError("limit execution plan requires a positive limit price")
+            params["postOnly"] = True
+            order = self.exchange.create_order(
+                symbol, "limit", side.lower(), amount, plan.limit_price, params
+            )
+        elif plan.order_type == "MARKET":
+            order = self.exchange.create_order(
+                symbol, "market", side.lower(), amount, None, params
+            )
+        else:
+            raise ValueError("unsupported directional entry order type")
+        return self._normalize(order, symbol, quantity)
+
+    def cancel_entry(self, order_id: str, symbol: str) -> NormalizedEntryOrder:
+        result = self.exchange.cancel_order(order_id, symbol)
+        return self._normalize(result, symbol, 0.0)
+
+    def fetch_order(self, order_id: str, symbol: str, requested_quantity: float) -> NormalizedEntryOrder:
+        result = self.exchange.fetch_order(order_id, symbol)
+        return self._normalize(result, symbol, requested_quantity)
+
+    def close_position(self, symbol: str, position_side: str, quantity: float) -> tuple[Dict[str, Any], bool]:
+        if not math.isfinite(quantity) or quantity <= 0:
+            raise ValueError("close quantity must be finite and > 0")
+        side = "sell" if position_side.upper() == "LONG" else "buy"
+        amount = self._base_to_order_amount(symbol, quantity)
+        params = dict(self.extra_params)
+        if self.market_type == "linear_perpetual":
+            params["reduceOnly"] = True
+        else:
+            if side != "sell":
+                raise ValueError("cash spot directional close must sell the long balance")
+            if str(getattr(self.exchange, "id", "")).lower() == "okx":
+                params["tdMode"] = "cash"
+            params.pop("reduceOnly", None)
+        order = self.exchange.create_order(symbol, "market", side, amount, None, params)
+        if self.market_type == "linear_perpetual":
+            if not hasattr(self.exchange, "fetch_positions"):
+                return order, False
+            positions = self.exchange.fetch_positions([symbol])
+            market = self.exchange.market(symbol)
+            contract_size = float(market.get("contractSize") or 0)
+            if contract_size <= 0:
+                return order, False
+            remaining = sum(
+                abs(float(item.get("contracts") or 0)) * contract_size
+                for item in positions
+                if item.get("symbol") == symbol
+                and str(item.get("side") or "").lower() == position_side.lower()
+            )
+            return order, remaining <= 1e-8
+        if not hasattr(self.exchange, "fetch_balance"):
+            return order, False
+        market = self.exchange.market(symbol)
+        base = market.get("base")
+        if not base:
+            return order, False
+        balance = self.exchange.fetch_balance()
+        total = balance.get("total", {}) if isinstance(balance, dict) else {}
+        remaining = float(total.get(base) or 0)
+        return order, remaining <= 1e-8
