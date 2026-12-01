@@ -12,6 +12,7 @@ from db import PostgresStore
 @pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL is required")
 def test_concurrent_claims_for_one_directional_signal_have_one_winner():
     dsn = os.environ["DATABASE_URL"]
+    PostgresStore(dsn=dsn).ensure_schema("../configs/init.sql")
     signal_id = f"directional-idempotency-{uuid.uuid4()}"
     signal = {
         "signal_id": signal_id,
