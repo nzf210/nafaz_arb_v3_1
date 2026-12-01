@@ -133,3 +133,13 @@ class CCXTTriggerProtectionAdapter:
     def fetch_stop_order(self, order_id: str, symbol: str) -> NormalizedProtectiveOrder:
         order = self.exchange.fetch_order(order_id, symbol)
         return self._normalize(order, symbol)
+
+    def cancel_stop_order(self, order_id: str, symbol: str) -> bool:
+        if not callable(getattr(self.exchange, "cancel_order", None)) or not callable(
+            getattr(self.exchange, "fetch_order", None)
+        ):
+            return False
+        self.exchange.cancel_order(order_id, symbol)
+        final = self.exchange.fetch_order(order_id, symbol)
+        status = str(final.get("status") or "").lower()
+        return status in ("canceled", "cancelled", "closed", "expired", "rejected")

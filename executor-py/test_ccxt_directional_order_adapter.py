@@ -94,3 +94,18 @@ def test_spot_close_verifies_base_balance_and_fails_closed_without_balance_api()
         "BTC/USDT", "LONG", 0.01
     )
     assert flat is False
+
+
+def test_reduce_position_is_close_only_and_normalizes_partial_quantity():
+    exchange = FakeExchange()
+    adapter = CCXTDirectionalOrderAdapter(exchange, "linear_perpetual")
+    order = adapter.reduce_position("BTC/USDT:USDT", "SHORT", 0.01)
+    assert exchange.orders[-1]["side"] == "buy"
+    assert exchange.orders[-1]["info"]["reduceOnly"] is True
+    assert order.filled_quantity == pytest.approx(0.01)
+
+
+def test_cash_spot_cannot_reduce_a_short_position():
+    adapter = CCXTDirectionalOrderAdapter(FakeExchange(), "spot")
+    with pytest.raises(ValueError, match="LONG"):
+        adapter.reduce_position("BTC/USDT", "SHORT", 0.01)

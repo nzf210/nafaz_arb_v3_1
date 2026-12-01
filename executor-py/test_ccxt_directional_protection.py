@@ -61,3 +61,23 @@ def test_protection_adapter_fails_closed_when_trigger_feature_is_not_supported()
     adapter = CCXTTriggerProtectionAdapter(Unsupported(), "linear_perpetual")
     with pytest.raises(RuntimeError, match="triggerPrice support"):
         adapter.place_stop_market("BTC/USDT:USDT", "sell", 0.01, 49000, True, "cid")
+
+
+def test_cancel_stop_order_requires_terminal_cancel_confirmation():
+    class CancelExchange(FakeExchange):
+        def __init__(self, status):
+            super().__init__()
+            self.status = status
+
+        def cancel_order(self, order_id, symbol):
+            return {"id": order_id}
+
+        def fetch_order(self, order_id, symbol):
+            return {"id": order_id, "status": self.status}
+
+    assert CCXTTriggerProtectionAdapter(
+        CancelExchange("canceled"), "linear_perpetual"
+    ).cancel_stop_order("stop-1", "BTC/USDT:USDT")
+    assert not CCXTTriggerProtectionAdapter(
+        CancelExchange("open"), "linear_perpetual"
+    ).cancel_stop_order("stop-1", "BTC/USDT:USDT")

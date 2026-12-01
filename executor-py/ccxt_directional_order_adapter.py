@@ -134,6 +134,36 @@ class CCXTDirectionalOrderAdapter:
         result = self.exchange.fetch_order(order_id, symbol)
         return self._normalize(result, symbol, requested_quantity)
 
+    def reduce_position(
+        self, symbol: str, position_side: str, quantity: float
+    ) -> NormalizedEntryOrder:
+        if not math.isfinite(quantity) or quantity <= 0:
+            raise ValueError("reduce quantity must be finite and > 0")
+        position_direction = position_side.upper()
+        if position_direction not in ("LONG", "SHORT"):
+            raise ValueError("position_side must be LONG or SHORT")
+        side = "sell" if position_direction == "LONG" else "buy"
+        amount = self._base_to_order_amount(symbol, quantity)
+        params = dict(self.extra_params)
+        if self.market_type == "linear_perpetual":
+            params["reduceOnly"] = True
+        else:
+            if side != "sell":
+                raise ValueError("cash spot can only reduce a LONG position")
+            if str(params.get("tdMode", "cash")).lower() != "cash" or "marginMode" in params:
+                raise ValueError("cash spot reduction cannot use margin mode")
+            if str(getattr(self.exchange, "id", "")).lower() == "okx":
+                params["tdMode"] = "cash"
+            else:
+                params.pop("tdMode", None)
+            params.pop("reduceOnly", None)
+        order = self.exchange.create_order(symbol, "market", side, amount, None, params)
+        order_id = order.get("id") if isinstance(order, dict) else None
+        if not order_id or not callable(getattr(self.exchange, "fetch_order", None)):
+            return self._normalize(order, symbol, quantity)
+        final_order = self.exchange.fetch_order(order_id, symbol)
+        return self._normalize(final_order, symbol, quantity)
+
     def close_position(self, symbol: str, position_side: str, quantity: float) -> tuple[Dict[str, Any], bool]:
         if not math.isfinite(quantity) or quantity <= 0:
             raise ValueError("close quantity must be finite and > 0")
