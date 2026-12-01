@@ -553,3 +553,26 @@ def test_leg_b_overfill_with_failed_unwind_is_marked_unverified():
     assert result["status"] == "EMERGENCY_UNWIND_UNVERIFIED"
     assert result["unwind_verified"] is False
     assert result["unwind_error"] == "reduce-only unwind rejected"
+
+
+
+def test_leg_a_emergency_unwind_failure_is_not_reported_as_success():
+    class UnwindFailureExchange(MockExchange):
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            if order_type == "market":
+                raise RuntimeError("reduce-only unwind rejected")
+            return super().create_order(symbol, order_type, side, amount, price, params)
+
+    ex_okx = UnwindFailureExchange("okx")
+    ex_bybit = MockExchange("bybit", fill_ratio=0.0)
+    executor = DeltaNeutralExecutor(
+        {"okx": ex_okx, "bybit": ex_bybit},
+        max_leg_b_retries=0,
+    )
+
+    result = executor.execute_signal(make_valid_signal())
+
+    assert result["status"] == "EMERGENCY_UNWIND_UNVERIFIED"
+    assert result["unwind_verified"] is False
+    assert result["unwind_error"] == "reduce-only unwind rejected"
+    assert result["unwound_qty_a"] == 0.0

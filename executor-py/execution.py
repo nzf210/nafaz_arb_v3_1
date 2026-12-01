@@ -388,8 +388,19 @@ class DeltaNeutralExecutor(UnwindMixin):
 
         target_qty_b = round_qty(filled_a, compatible_step_size(step_a, step_b))
         if target_qty_b <= 0:
-            unwind_order = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
-            return {"status": "EMERGENCY_UNWOUND", "signal_id": signal["signal_id"], "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a, "unwind_order": unwind_order}
+            unwind_order, unwind_filled, unwind_status, unwind_verified, unwind_error = self._attempt_emergency_unwind(
+                leg_a["exchange"], client_a, sym_a, side_a, filled_a
+            )
+            return {
+                "status": "EMERGENCY_UNWOUND" if unwind_verified else "EMERGENCY_UNWIND_UNVERIFIED",
+                "signal_id": signal["signal_id"],
+                "reason": "filled_a_below_step_size",
+                "unwound_qty_a": unwind_filled,
+                "unwind_verified": unwind_verified,
+                "unwind_order_status": unwind_status,
+                "unwind_error": unwind_error,
+                "unwind_order": unwind_order,
+            }
 
         min_edge = float(signal.get("expected_net_edge") or signal.get("net_edge") or 0.0)
         filled_b, order_b, last_error = self._fill_leg_b_with_retries(
@@ -544,28 +555,50 @@ class DeltaNeutralExecutor(UnwindMixin):
         leg_b = signal["legs"]["leg_b"]
         ex_b = leg_b["exchange"]
         sym_b = leg_b.get("canon_symbol") or leg_b["raw_symbol"]
-        unwind_order = self._emergency_unwind(ex_a, client_a, sym_a, side_a, unhedged_a)
+        unwind_order, unwind_filled, unwind_status, unwind_verified, unwind_error = self._attempt_emergency_unwind(
+            ex_a, client_a, sym_a, side_a, unhedged_a
+        )
         if self.notifier:
-            reason = html.escape((last_error or "order returned without full fill")[:250])
+            reason = html.escape((unwind_error or last_error or "order returned without full fill")[:250])
             self.notifier(
                 f"[ALERT] Emergency unwind: {sym_a} ({ex_a}); hedge failed on "
                 f"{sym_b} ({ex_b}); filled={filled_b}/{filled_a}; "
-                f"unhedged={unhedged_a}; reason={reason}"
+                f"unhedged={unhedged_a}; unwind_filled={unwind_filled}; "
+                f"verified={unwind_verified}; reason={reason}"
             )
-        status = "EMERGENCY_UNWOUND" if filled_b == 0 else "PARTIAL_HEDGED_AND_UNWOUND"
+        status = (
+            ("EMERGENCY_UNWOUND" if filled_b == 0 else "PARTIAL_HEDGED_AND_UNWOUND")
+            if unwind_verified else "EMERGENCY_UNWIND_UNVERIFIED"
+        )
         return {
             "status": status,
             "signal_id": signal["signal_id"],
             "qty_requested": qty,
             "qty_filled_a": filled_a,
             "qty_filled_b": filled_b,
-            "unwound_qty_a": unhedged_a,
+            "unwound_qty_a": unwind_filled,
+            "unwind_verified": unwind_verified,
+            "unwind_order_status": unwind_status,
+            "unwind_error": unwind_error,
             "cancelled_unfilled_a": cancelled_unfilled_a,
             "unwind_order": unwind_order,
             "leg_b_exchange": ex_b,
             "leg_b_symbol": sym_b,
             "error": last_error,
         }
+
+    def _attempt_emergency_unwind(
+        self, exchange: str, client: Any, symbol: str, original_side: str, qty: float,
+    ) -> tuple[Optional[Dict[str, Any]], float, str, bool, Optional[str]]:
+        try:
+            order = self._emergency_unwind(exchange, client, symbol, original_side, qty)
+            order_amount, contract_size = self._to_order_amount(exchange, symbol, qty)
+            filled, status = self._resolve_filled_base(client, symbol, order, order_amount, contract_size)
+            verified = filled + 1e-12 >= qty
+            return order, filled, status, verified, None
+        except Exception as exc:
+            logger.exception("Emergency unwind failed on %s (%s)", exchange, symbol)
+            return None, 0.0, "unwind_error", False, str(exc)
 
     def _handle_unhedged_leg_b(
         self, signal: Dict[str, Any], client_b: Any, sym_b: str, side_b: str, ex_b: str,
@@ -575,20 +608,9 @@ class DeltaNeutralExecutor(UnwindMixin):
         leg_a = signal["legs"]["leg_a"]
         ex_a = leg_a["exchange"]
         sym_a = leg_a.get("canon_symbol") or leg_a["raw_symbol"]
-        unwind_order = None
-        unwind_filled = 0.0
-        unwind_status = "unverified"
-        unwind_error = None
-        try:
-            unwind_order = self._emergency_unwind(ex_b, client_b, sym_b, side_b, overfilled_b)
-            order_amount, contract_size = self._to_order_amount(ex_b, sym_b, overfilled_b)
-            unwind_filled, unwind_status = self._resolve_filled_base(
-                client_b, sym_b, unwind_order, order_amount, contract_size
-            )
-        except Exception as exc:
-            unwind_error = str(exc)
-            logger.exception("Emergency unwind of overfilled Leg B failed on %s (%s)", ex_b, sym_b)
-        verified = unwind_filled + 1e-12 >= overfilled_b
+        unwind_order, unwind_filled, unwind_status, verified, unwind_error = self._attempt_emergency_unwind(
+            ex_b, client_b, sym_b, side_b, overfilled_b
+        )
         if self.notifier:
             reason = html.escape((unwind_error or last_error or "leg B overfilled")[:250])
             self.notifier(
