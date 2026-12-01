@@ -581,7 +581,8 @@ class DeltaNeutralExecutor(UnwindMixin):
         ex_b = leg_b["exchange"]
         sym_b = leg_b.get("canon_symbol") or leg_b["raw_symbol"]
         unwind_order, unwind_filled, unwind_status, unwind_verified, unwind_error = self._attempt_emergency_unwind(
-            ex_a, client_a, sym_a, side_a, unhedged_a
+            ex_a, client_a, sym_a, side_a, unhedged_a,
+            expected_remaining_qty=filled_b,
         )
         if self.notifier:
             reason = html.escape((unwind_error or last_error or "order returned without full fill")[:250])
@@ -591,14 +592,28 @@ class DeltaNeutralExecutor(UnwindMixin):
                 f"unhedged={unhedged_a}; unwind_filled={unwind_filled}; "
                 f"verified={unwind_verified}; reason={reason}"
             )
-        status = (
-            ("EMERGENCY_UNWOUND" if filled_b == 0 else "PARTIAL_HEDGED_AND_UNWOUND")
-            if unwind_verified else "EMERGENCY_UNWIND_UNVERIFIED"
-        )
+        matched_qty = min(filled_a, filled_b)
+        if unwind_verified and matched_qty > 1e-10:
+            status = "FILLED_1TO1" if matched_qty >= qty - 1e-10 else "PARTIAL_FILLED_1TO1"
+            leg_a_open = {**signal["legs"]["leg_a"], "qty": matched_qty}
+            leg_b_open = {**signal["legs"]["leg_b"], "qty": matched_qty}
+            open_qty = matched_qty
+        elif unwind_verified:
+            status = "EMERGENCY_UNWOUND"
+            leg_a_open = {**signal["legs"]["leg_a"], "qty": 0.0}
+            leg_b_open = {**signal["legs"]["leg_b"], "qty": 0.0}
+            open_qty = 0.0
+        else:
+            status = "EMERGENCY_UNWIND_UNVERIFIED"
+            leg_a_open = {**signal["legs"]["leg_a"], "qty": filled_a}
+            leg_b_open = {**signal["legs"]["leg_b"], "qty": filled_b}
+            open_qty = max(filled_a, filled_b)
         return {
             "status": status,
             "signal_id": signal["signal_id"],
             "qty_requested": qty,
+            "qty": open_qty,
+            "matched_qty": matched_qty,
             "qty_filled_a": filled_a,
             "qty_filled_b": filled_b,
             "unwound_qty_a": unwind_filled,
@@ -607,6 +622,13 @@ class DeltaNeutralExecutor(UnwindMixin):
             "unwind_error": unwind_error,
             "cancelled_unfilled_a": cancelled_unfilled_a,
             "unwind_order": unwind_order,
+            "leg_a": leg_a_open,
+            "leg_b": leg_b_open,
+            "opened_at_ms": int(time.time() * 1000) if open_qty > 0 else None,
+            "effective_notional_usdt": open_qty * min(
+                float(signal["legs"]["leg_a"].get("vwap_price") or 0),
+                float(signal["legs"]["leg_b"].get("vwap_price") or 0),
+            ),
             "leg_b_exchange": ex_b,
             "leg_b_symbol": sym_b,
             "error": last_error,
@@ -614,6 +636,7 @@ class DeltaNeutralExecutor(UnwindMixin):
 
     def _attempt_emergency_unwind(
         self, exchange: str, client: Any, symbol: str, original_side: str, qty: float,
+        expected_remaining_qty: float = 0.0,
     ) -> tuple[Optional[Dict[str, Any]], float, str, bool, Optional[str]]:
         try:
             order = self._emergency_unwind(exchange, client, symbol, original_side, qty)
@@ -626,9 +649,13 @@ class DeltaNeutralExecutor(UnwindMixin):
             )
             if actual_qty is None:
                 return order, filled, f"{status};position_unverified", False, issue or "exchange position unavailable"
-            if actual_qty > 1e-10:
-                return order, filled, f"{status};residual_position={actual_qty}", False, None
-            return order, filled, f"{status};exchange_flat", True, None
+            tolerance = max(1e-10, abs(expected_remaining_qty) * 1e-6)
+            if abs(actual_qty - expected_remaining_qty) > tolerance:
+                return order, filled, (
+                    f"{status};residual_position={actual_qty};"
+                    f"expected_remaining={expected_remaining_qty}"
+                ), False, None
+            return order, filled, f"{status};residual_verified={actual_qty}", True, None
         except Exception as exc:
             logger.exception("Emergency unwind failed on %s (%s)", exchange, symbol)
             return None, 0.0, "unwind_error", False, str(exc)
@@ -642,7 +669,8 @@ class DeltaNeutralExecutor(UnwindMixin):
         ex_a = leg_a["exchange"]
         sym_a = leg_a.get("canon_symbol") or leg_a["raw_symbol"]
         unwind_order, unwind_filled, unwind_status, verified, unwind_error = self._attempt_emergency_unwind(
-            ex_b, client_b, sym_b, side_b, overfilled_b
+            ex_b, client_b, sym_b, side_b, overfilled_b,
+            expected_remaining_qty=filled_a,
         )
         if self.notifier:
             reason = html.escape((unwind_error or last_error or "leg B overfilled")[:250])
@@ -651,13 +679,30 @@ class DeltaNeutralExecutor(UnwindMixin):
                 f"filled_b={filled_b}; excess={overfilled_b}; "
                 f"unwind_filled={unwind_filled}; verified={verified}; reason={reason}"
             )
+        matched_qty = min(filled_a, filled_b)
+        if verified and matched_qty > 1e-10:
+            status = "FILLED_1TO1" if matched_qty >= qty - 1e-10 else "PARTIAL_FILLED_1TO1"
+            leg_a_open = {**signal["legs"]["leg_a"], "qty": matched_qty}
+            leg_b_open = {**signal["legs"]["leg_b"], "qty": matched_qty}
+            open_qty = matched_qty
+        elif verified:
+            status = "EMERGENCY_UNWOUND"
+            leg_a_open = {**signal["legs"]["leg_a"], "qty": 0.0}
+            leg_b_open = {**signal["legs"]["leg_b"], "qty": 0.0}
+            open_qty = 0.0
+        else:
+            status = "EMERGENCY_UNWIND_UNVERIFIED"
+            leg_a_open = {**signal["legs"]["leg_a"], "qty": filled_a}
+            leg_b_open = {**signal["legs"]["leg_b"], "qty": filled_b}
+            open_qty = max(filled_a, filled_b)
         return {
-            "status": "OVERFILL_B_UNWOUND" if verified else "EMERGENCY_UNWIND_UNVERIFIED",
+            "status": status,
             "signal_id": signal["signal_id"],
             "qty_requested": qty,
+            "qty": open_qty,
+            "matched_qty": matched_qty,
             "qty_filled_a": filled_a,
             "qty_filled_b": filled_b,
-            "matched_qty": filled_a,
             "overfilled_qty_b": overfilled_b,
             "unwound_qty_b": unwind_filled,
             "unwind_verified": verified,
@@ -665,6 +710,13 @@ class DeltaNeutralExecutor(UnwindMixin):
             "unwind_order_status": unwind_status,
             "unwind_error": unwind_error,
             "cancelled_unfilled_a": cancelled_unfilled_a,
+            "leg_a": leg_a_open,
+            "leg_b": leg_b_open,
+            "opened_at_ms": int(time.time() * 1000) if open_qty > 0 else None,
+            "effective_notional_usdt": open_qty * min(
+                float(signal["legs"]["leg_a"].get("vwap_price") or 0),
+                float(signal["legs"]["leg_b"].get("vwap_price") or 0),
+            ),
             "leg_a_exchange": ex_a,
             "leg_a_symbol": sym_a,
             "error": last_error,
