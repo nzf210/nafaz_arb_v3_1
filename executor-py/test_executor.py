@@ -636,3 +636,26 @@ def test_open_position_count_uses_max_of_redis_and_database():
     consumer = SignalConsumer(redis, executor=None, db_store=ActivePositionStore())
 
     assert consumer.get_open_positions_count() == 2
+
+
+
+def test_emergency_unwind_requires_exchange_position_to_be_flat():
+    class ResidualExposureExchange(MockExchange):
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            order = super().create_order(symbol, order_type, side, amount, price, params)
+            if order_type == "market":
+                self.positions = [{"symbol": symbol, "contracts": 0.001}]
+            return order
+
+    ex_okx = ResidualExposureExchange("okx")
+    ex_bybit = MockExchange("bybit", fill_ratio=0.0)
+    executor = DeltaNeutralExecutor(
+        {"okx": ex_okx, "bybit": ex_bybit},
+        max_leg_b_retries=0,
+    )
+
+    result = executor.execute_signal(make_valid_signal())
+
+    assert result["status"] == "EMERGENCY_UNWIND_UNVERIFIED"
+    assert result["unwind_verified"] is False
+    assert "residual_position=0.001" in result["unwind_order_status"]
