@@ -62,21 +62,33 @@ class DirectionalRunner:
         self.risk_snapshot_provider = risk_snapshot_provider
         self.constraints_provider = constraints_provider
         self.redis = redis_client
+        self._local_halt_reason = None
         self.symbol_routes = dict(symbol_routes or {})
         for action in (DirectionalAction.SPOT_LONG, DirectionalAction.FUTURES_SHORT):
             if action not in self.components:
                 raise ValueError(f"missing execution components for {action.value}")
 
     def _halt(self, reason: str) -> None:
-        current = self.redis.get("core:kill_switch_reason")
-        if isinstance(current, bytes):
-            current = current.decode("utf-8")
-        if not current or str(current).startswith("auto:directional_runner:"):
-            self.redis.set("core:kill_switch_reason", f"auto:directional_runner:{reason}")
-        self.redis.set("core:kill_switch", "true")
+        self._local_halt_reason = str(reason)
+        try:
+            current = self.redis.get("core:kill_switch_reason")
+            if isinstance(current, bytes):
+                current = current.decode("utf-8")
+            if not current or str(current).startswith("auto:directional_runner:"):
+                self.redis.set("core:kill_switch_reason", f"auto:directional_runner:{reason}")
+            self.redis.set("core:kill_switch", "true")
+        except Exception:
+            # Local fail-closed state remains active even if Redis is unavailable.
+            return
 
     def _entries_halted(self) -> bool:
-        value = self.redis.get("core:kill_switch")
+        if self._local_halt_reason is not None:
+            return True
+        try:
+            value = self.redis.get("core:kill_switch")
+        except Exception:
+            self._local_halt_reason = "redis_unavailable"
+            return True
         if isinstance(value, bytes):
             value = value.decode("utf-8")
         return str(value or "").strip().lower() in ("true", "1", "yes", "on")

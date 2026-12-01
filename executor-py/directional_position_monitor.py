@@ -28,12 +28,16 @@ class DirectionalPositionMonitor:
         self.sleeper = sleeper or time.sleep
 
     def _halt(self, reason: str) -> None:
-        current = self.redis.get("core:kill_switch_reason")
-        if isinstance(current, bytes):
-            current = current.decode("utf-8")
-        if not current or str(current).startswith("auto:directional_monitor:"):
-            self.redis.set("core:kill_switch_reason", f"auto:directional_monitor:{reason}")
-        self.redis.set("core:kill_switch", "true")
+        try:
+            current = self.redis.get("core:kill_switch_reason")
+            if isinstance(current, bytes):
+                current = current.decode("utf-8")
+            if not current or str(current).startswith("auto:directional_monitor:"):
+                self.redis.set("core:kill_switch_reason", f"auto:directional_monitor:{reason}")
+            self.redis.set("core:kill_switch", "true")
+        except Exception:
+            # Monitoring and exchange-side protection checks must keep running offline.
+            return
 
     def scan_once(self) -> List[Any]:
         results = []

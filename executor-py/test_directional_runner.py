@@ -170,3 +170,18 @@ def test_runner_skips_exchange_minimum_order_without_global_kill_switch():
     assert runner.scan_once() == []
     assert runner.redis.get("core:kill_switch") == "false"
     assert not spot_exec.calls
+
+
+
+def test_runner_fails_closed_when_redis_is_unavailable():
+    runner, spot_opt, _, spot_exec, _, _ = _runner(_signal())
+    class BrokenRedis:
+        def get(self, key):
+            raise ConnectionError("redis unavailable")
+
+        def set(self, key, value):
+            raise ConnectionError("redis unavailable")
+    runner.redis = BrokenRedis()
+    assert runner.scan_once() == []
+    assert runner._local_halt_reason == "redis_unavailable"
+    assert not spot_exec.calls
