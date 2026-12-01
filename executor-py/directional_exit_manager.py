@@ -138,6 +138,17 @@ class DirectionalExitManager:
             self._halt("stop_cancel_persistence_failed")
         return True
 
+    def _clear_stop_reference(self, position_id: str) -> bool:
+        try:
+            self._update(position_id, {
+                "exchange_stop_order_id": None,
+                "protection_status": "PENDING",
+            })
+            return True
+        except Exception:
+            self._halt("stop_reference_clear_failed")
+            return False
+
     def _place_stop(self, position: dict, quantity: float, stop_price: float, client_id: str):
         result = place_and_verify_protective_stop(
             self.protection_adapter, position["symbol"], position["side"],
@@ -346,13 +357,15 @@ class DirectionalExitManager:
                     "existing_stop_cancel_unverified", 0, old_quantity,
                     stop_order_id=position.get("exchange_stop_order_id"),
                 )
+            if not self._clear_stop_reference(position_id):
+                return self._emergency_close(position, old_quantity, "tp1_stop_reference_clear_failed")
             try:
                 order = self.order_adapter.reduce_position(
                     position["symbol"], position["side"], decision.quantity
                 )
             except Exception as exc:
                 return self._emergency_close(position, old_quantity, f"tp1_reduce_failed:{exc}")
-            if order.status not in ("closed", "canceled", "cancelled", "expired"):
+            if order.status not in ("closed", "canceled", "cancelled", "expired", "rejected"):
                 self._mark_emergency(position_id, "tp1_reduce_order_remains_open")
                 self._update(position_id, {
                     "exchange_stop_order_id": None,
@@ -460,6 +473,10 @@ class DirectionalExitManager:
                     remaining_quantity=float(position["quantity"]),
                     stop_order_id=position.get("exchange_stop_order_id"),
                 )
+            if not self._clear_stop_reference(position_id):
+                return self._emergency_close(
+                    position, float(position["quantity"]), "trailing_stop_reference_clear_failed"
+                )
             stop, protection = self._place_stop(
                 position, float(position["quantity"]), float(decision.new_stop),
                 f"trail-{position_id}-{self.clock_ms()}",
@@ -502,6 +519,10 @@ class DirectionalExitManager:
                     "existing_stop_cancel_unverified",
                     remaining_quantity=float(position["quantity"]),
                     stop_order_id=position.get("exchange_stop_order_id"),
+                )
+            if not self._clear_stop_reference(position_id):
+                return self._emergency_close(
+                    position, float(position["quantity"]), "full_exit_stop_reference_clear_failed"
                 )
             self.position_manager.transition(
                 position_id, PositionState.EXIT_PENDING, {"reason": decision.reason}
