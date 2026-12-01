@@ -157,3 +157,40 @@ func TestFetchEndpointsAnd429Retry(t *testing.T) {
 		t.Fatalf("unexpected collateral ratio: %+v", col)
 	}
 }
+
+
+func TestFetchCollateralRatioUsesConservativeTiersAndCollateralRestriction(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v5/public/discount-rate-interest-free-quota" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":"0","data":[
+			{"ccy":"BTC","colRes":"0","minDiscountRate":"0.90","details":[
+				{"discountRate":"0.98"},{"discountRate":"0.95"}]},
+			{"ccy":"ETH","colRes":"2","details":[{"discountRate":"0.99"}]},
+			{"ccy":"USDT","discountInfo":[{"discountRate":"1.0"},{"discountRate":"0.99"}]}
+		]}`))
+	}))
+	defer server.Close()
+
+	adapter, err := NewAdapter(domain.ExchangeConfig{
+		BaseURL: server.URL, RateLimitRPS: 100, MaxRetries: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := adapter.FetchCollateralRatio(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.AssetRatios["BTC"] != 0.90 {
+		t.Fatalf("expected conservative BTC tier 0.90, got %+v", snapshot.AssetRatios)
+	}
+	if snapshot.AssetRatios["ETH"] != 0 {
+		t.Fatalf("restricted ETH collateral must be zeroed, got %+v", snapshot.AssetRatios)
+	}
+	if snapshot.AssetRatios["USDT"] != 0.99 {
+		t.Fatalf("expected minimum legacy tier 0.99, got %+v", snapshot.AssetRatios)
+	}
+}

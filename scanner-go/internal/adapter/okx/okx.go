@@ -276,8 +276,13 @@ func (a *Adapter) FetchCollateralRatio(ctx context.Context) (*domain.CollateralS
 
 	var v5 struct {
 		Data []struct {
-			Ccy          string `json:"ccy"`
-			DiscountRate string `json:"discountRate"`
+			Ccy             string `json:"ccy"`
+			DiscountRate    string `json:"discountRate"`
+			MinDiscountRate string `json:"minDiscountRate"`
+			ColRes          string `json:"colRes"`
+			Details         []struct {
+				DiscountRate string `json:"discountRate"`
+			} `json:"details"`
 			DiscountInfo []struct {
 				DiscountRate string `json:"discountRate"`
 			} `json:"discountInfo"`
@@ -290,12 +295,31 @@ func (a *Adapter) FetchCollateralRatio(ctx context.Context) (*domain.CollateralS
 			if ccy == "" {
 				continue
 			}
-			rateStr := item.DiscountRate
-			if rateStr == "" && len(item.DiscountInfo) > 0 {
-				rateStr = item.DiscountInfo[0].DiscountRate
+			// Discount rates are tiered by collateral quantity. Without account
+			// holdings, use the lowest published tier as a conservative lower bound.
+			minRate := math.Inf(1)
+			consider := func(raw string) {
+				if rate, parseErr := strconv.ParseFloat(raw, 64); parseErr == nil &&
+					!math.IsNaN(rate) && !math.IsInf(rate, 0) && rate >= 0 && rate < minRate {
+					minRate = rate
+				}
 			}
-			if r, err := strconv.ParseFloat(rateStr, 64); err == nil {
-				ratios[ccy] = r
+			consider(item.DiscountRate)
+			consider(item.MinDiscountRate)
+			for _, tier := range item.Details {
+				consider(tier.DiscountRate)
+			}
+			for _, tier := range item.DiscountInfo {
+				consider(tier.DiscountRate)
+			}
+			// OKX colRes=2 means this currency is restricted from use as
+			// collateral for new orders; force the evaluator to reject it.
+			if strings.TrimSpace(item.ColRes) == "2" {
+				ratios[ccy] = 0
+				continue
+			}
+			if !math.IsInf(minRate, 1) {
+				ratios[ccy] = minRate
 			}
 		}
 		return &domain.CollateralSnapshot{
