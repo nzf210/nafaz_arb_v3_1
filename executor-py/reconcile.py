@@ -104,7 +104,15 @@ class ReconcileMixin:
                 emergency_result.get("status") == "UNWOUND_VERIFIED"
                 and emergency_result.get("verified_flat") is True
             ):
-                self._finalize_position(pos, emergency_result, "emergency_unwind_recovery")
+                finalized = self._finalize_position(
+                    pos, emergency_result, "emergency_unwind_recovery"
+                )
+                if not finalized:
+                    return {
+                        "base_asset": pos.get("base_asset", "UNKNOWN"),
+                        "reason": "emergency_flat_but_database_finalize_failed",
+                        "unwind": emergency_result,
+                    }, None, None
                 return None, None, {
                     "base_asset": pos.get("base_asset", "UNKNOWN"),
                     "action": "emergency_flatten",
