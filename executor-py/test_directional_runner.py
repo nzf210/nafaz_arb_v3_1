@@ -66,6 +66,7 @@ def _signal(action=DirectionalAction.SPOT_LONG):
         entry_price=100,
         initial_stop=95,
         targets=TargetPlan(108, 110, 1.5, 2),
+        signal_timestamp_ms=123456789,
     )
 
 
@@ -135,3 +136,12 @@ def test_runner_requires_both_directional_routes():
             {DirectionalAction.SPOT_LONG: {}},
             FakeRiskProvider(), FakeConstraintsProvider(), FakeRedis(),
         )
+
+
+
+def test_runner_halts_when_signal_has_no_durable_candle_timestamp():
+    signal = _signal()
+    del signal.signal_timestamp_ms
+    runner, spot_opt, _, spot_exec, _, _ = _runner(signal)
+    assert runner.scan_once() == []
+    assert runner.redis.get("core:kill_switch") == "true"
