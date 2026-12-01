@@ -18,7 +18,7 @@ class FakeExchange:
 
 def test_spot_market_constraints_use_exchange_precision_and_round_trip_costs():
     exchange = FakeExchange({
-        "active": True, "spot": True, "precision": {"amount": 3},
+        "active": True, "spot": True, "precision": {"amount": 3, "price": 2},
         "limits": {"amount": {"min": 0.001}, "cost": {"min": 5}},
         "taker": 0.001,
     })
@@ -39,7 +39,7 @@ def test_spot_market_constraints_use_exchange_precision_and_round_trip_costs():
 def test_linear_perpetual_requires_linear_swap_and_contract_size():
     exchange = FakeExchange({
         "active": True, "swap": True, "linear": True, "contractSize": 0.001,
-        "precision": {"amount": 0}, "limits": {"amount": {"min": 1}, "cost": {"min": 5}},
+        "precision": {"amount": 0, "price": 2}, "limits": {"amount": {"min": 1}, "cost": {"min": 5}},
         "taker": 0.0006,
     })
     provider = CCXTMarketConstraintsProvider(
@@ -55,7 +55,7 @@ def test_linear_perpetual_requires_linear_swap_and_contract_size():
 
 def test_unsupported_precision_mode_fails_closed():
     exchange = FakeExchange({
-        "active": True, "spot": True, "precision": {"amount": 3},
+        "active": True, "spot": True, "precision": {"amount": 3, "price": 2},
         "limits": {}, "taker": 0.001,
     })
     exchange.precisionMode = 3
