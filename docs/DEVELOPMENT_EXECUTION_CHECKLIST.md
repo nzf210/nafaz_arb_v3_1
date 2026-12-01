@@ -18,7 +18,7 @@
 - [x] Run PostgreSQL 16 as an isolated CI service.
 - [x] Execute the real PostgreSQL concurrency verification script in CI.
 - [x] Add a concurrent PostgreSQL signal-claim integration test.
-- [ ] Verify latest branch-head CI and archive its final coverage baseline.
+- [x] Verify CI for commit `92e597d` and archive its measured coverage baseline.
 - [ ] Raise coverage incrementally toward the project targets: Python line >=95%, branch >=90%; critical safety branches fully tested. Go coverage target to be set after package-level audit; do not infer it from a single aggregate number.
 
 ## Phase 2 — Stabilize existing arbitrage before new strategy work
@@ -31,12 +31,12 @@
 - [x] Verify exchange position is flat after emergency unwind; otherwise report unverified.
 - [x] Reject future-dated order-book, funding, and collateral snapshots.
 - [x] Automatically halt new entries on position drift or unavailable reconciliation data; clear only after healthy reconciliation.
-- [ ] Complete symmetric partial-fill, late-fill-after-cancel, and retry-edge tests.
-- [ ] Audit reduce-only semantics and close verification per enabled exchange.
+- [ ] Complete symmetric partial-fill and retry-edge tests; late-fill-after-cancel regression tests are in place.
+- [x] Verify emergency closes by order fill plus exchange position/balance flatness; exchange-specific reduce-only coverage remains to be completed.
 - [ ] Complete PnL, fee-currency conversion, funding settlement, and estimated-vs-verified accounting audit.
-- [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection.
+- [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection; concurrent PostgreSQL signal claims are covered in CI.
 - [ ] Confirm kill-switch blocks new entries but never blocks monitoring or exits.
-- [ ] Re-run full suite and fault-injection matrix after each safety fix.
+- [x] Re-run full suite after current hardening batch; [ ] complete remaining fault-injection matrix.
 
 ## Phase 3 — Directional Trading v1
 
@@ -82,12 +82,12 @@
 
 ## Current measured baseline
 
-Coverage values below are from the GitHub Actions coverage artifacts generated before the most recent hardening commits; they are a baseline, not a claim about the current branch head.
+Coverage values below are from the GitHub Actions coverage artifacts generated for CI run [#46709505054](https://github.com/nzf210/nafaz_arb_v3_1/actions/runs/46709505054) on commit `92e597d`; they are measured baselines, not claims of target attainment.
 
 | Component | Metric | Baseline |
 |---|---|---:|
-| Go scanner | Statement coverage | 59.70% |
-| Python executor | Source line coverage | 71.95% |
-| Python executor | Source branch coverage | 60.69% |
+| Go scanner | Statement coverage | 59.94% |
+| Python executor | Source line coverage | 72.79% |
+| Python executor | Source branch coverage | 61.79% |
 
 **Status rule:** a checkbox is marked complete only after code/test evidence exists. A green CI run does not establish live-exchange, production PostgreSQL, or VPS correctness.
