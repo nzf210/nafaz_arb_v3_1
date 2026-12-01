@@ -204,6 +204,15 @@ CREATE TABLE IF NOT EXISTS directional_positions (
     CHECK (parent_position_id IS NULL OR parent_position_id <> position_id)
 );
 
+ALTER TABLE directional_positions
+    DROP CONSTRAINT IF EXISTS directional_positions_status_check;
+ALTER TABLE directional_positions
+    ADD CONSTRAINT directional_positions_status_check CHECK (status IN (
+        'SCANNING', 'SIGNAL_VALIDATED', 'RISK_APPROVED', 'ENTRY_PENDING',
+        'POSITION_OPEN', 'PROTECTION_PENDING', 'PROTECTED', 'PARTIAL_EXIT',
+        'TRAILING', 'EXIT_PENDING', 'EMERGENCY_EXIT', 'CLOSED', 'CANCELLED'
+    ));
+
 CREATE INDEX IF NOT EXISTS idx_directional_positions_status
     ON directional_positions (status);
 CREATE INDEX IF NOT EXISTS idx_directional_positions_risk_group

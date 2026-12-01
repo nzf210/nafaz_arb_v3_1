@@ -190,3 +190,26 @@ def test_position_manager_releases_shared_budget_only_after_closed_state():
     assert state == PositionState.CLOSED
     assert store.positions["pos-1"]["status"] == "CLOSED"
     assert risk_manager.released == ["pos-1"]
+
+
+
+def test_position_manager_cancels_unfilled_entry_and_releases_reservation():
+    store = FakeStore()
+    manager = DirectionalPositionManager(store)
+    position = _position()
+    position["status"] = PositionState.ENTRY_PENDING.value
+    manager.create_position(position)
+
+    class FakeRiskManager:
+        def __init__(self):
+            self.released = []
+
+        def release_position(self, position_id):
+            self.released.append(position_id)
+            return True
+
+    risk_manager = FakeRiskManager()
+    state = manager.cancel_position("pos-1", risk_manager, {"reason": "entry_not_filled"})
+    assert state == PositionState.CANCELLED
+    assert store.positions["pos-1"]["status"] == "CANCELLED"
+    assert risk_manager.released == ["pos-1"]

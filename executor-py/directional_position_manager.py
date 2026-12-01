@@ -100,6 +100,21 @@ class DirectionalPositionManager:
             raise
         return True
 
+    def cancel_position(
+        self,
+        position_id: str,
+        risk_manager: Any,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> PositionState:
+        position = self._load_position(position_id)
+        current = PositionState(position["status"])
+        if current not in (PositionState.RISK_APPROVED, PositionState.ENTRY_PENDING):
+            raise ValueError("only pre-fill or cancelled-entry positions can be cancelled")
+        cancelled = self.transition(position_id, PositionState.CANCELLED, payload)
+        if not risk_manager.release_position(position_id):
+            raise RuntimeError("cancelled position risk/allocation reservation could not be released")
+        return cancelled
+
     def close_position(
         self,
         position_id: str,

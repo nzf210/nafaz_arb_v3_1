@@ -16,13 +16,16 @@ class PositionState(str, Enum):
     EXIT_PENDING = "EXIT_PENDING"
     EMERGENCY_EXIT = "EMERGENCY_EXIT"
     CLOSED = "CLOSED"
+    CANCELLED = "CANCELLED"
 
 
 _ALLOWED = {
     PositionState.SCANNING: {PositionState.SIGNAL_VALIDATED},
     PositionState.SIGNAL_VALIDATED: {PositionState.RISK_APPROVED},
-    PositionState.RISK_APPROVED: {PositionState.ENTRY_PENDING},
-    PositionState.ENTRY_PENDING: {PositionState.POSITION_OPEN, PositionState.EMERGENCY_EXIT},
+    PositionState.RISK_APPROVED: {PositionState.ENTRY_PENDING, PositionState.CANCELLED},
+    PositionState.ENTRY_PENDING: {
+        PositionState.POSITION_OPEN, PositionState.EMERGENCY_EXIT, PositionState.CANCELLED,
+    },
     PositionState.POSITION_OPEN: {PositionState.PROTECTION_PENDING, PositionState.EMERGENCY_EXIT},
     PositionState.PROTECTION_PENDING: {PositionState.PROTECTED, PositionState.EMERGENCY_EXIT},
     PositionState.PROTECTED: {
@@ -39,6 +42,7 @@ _ALLOWED = {
     PositionState.EXIT_PENDING: {PositionState.CLOSED, PositionState.EMERGENCY_EXIT},
     PositionState.EMERGENCY_EXIT: {PositionState.EMERGENCY_EXIT, PositionState.CLOSED},
     PositionState.CLOSED: set(),
+    PositionState.CANCELLED: set(),
 }
 
 
