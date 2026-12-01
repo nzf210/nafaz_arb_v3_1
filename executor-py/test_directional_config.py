@@ -49,6 +49,7 @@ def _valid_config():
             "max_daily_loss_usdt": 2, "max_portfolio_risk_usdt": 3,
             "total_allocation_usdt": 50,
             "equity_routes": [{"exchange": "okx", "market_type": "spot"}],
+            "balance_params": {"okx:spot": {"type": "spot"}},
         },
     }
 

@@ -74,7 +74,7 @@ class FakeOrderAdapter:
             status="closed", raw_response={"id": "tp1-order", "fee": {"cost": 0.01, "currency": "USDT"}},
         )
 
-    def close_position(self, symbol, side, quantity):
+    def close_position(self, symbol, side, quantity, pre_entry_base_balance=None):
         return {"id": "exit-1", "type": "market", "side": "sell",
                 "amount": quantity, "filled": quantity, "average": 89,
                 "status": "closed", "fee": {"cost": 0.01, "currency": "USDT"}}, self.close_flat

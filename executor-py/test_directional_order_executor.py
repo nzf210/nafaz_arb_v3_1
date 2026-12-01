@@ -71,6 +71,9 @@ class FakeOrderAdapter:
         self.close_flat = close_flat
         self.cancel_final = cancel_final
 
+    def fetch_spot_base_balance(self, symbol):
+        return 0.0
+
     def place_entry(self, symbol, side, quantity, plan, client_order_id):
         return self.order
 
@@ -85,9 +88,9 @@ class FakeOrderAdapter:
             self.cancel_final, self.order.client_order_id, self.order.raw_response,
         )
 
-    def close_position(self, symbol, position_side, quantity):
+    def close_position(self, symbol, position_side, quantity, pre_entry_base_balance=None):
         return {"id": "emergency-1", "type": "market", "side": "sell",
-                "filled": quantity, "status": "closed"}, self.close_flat
+                "amount": quantity, "filled": quantity, "status": "closed"}, self.close_flat
 
 
 class FakeProtectionAdapter:
