@@ -1,0 +1,168 @@
+from types import SimpleNamespace
+
+from directional_exit_manager import DirectionalExitManager
+from directional_lifecycle import PositionState
+from directional_regime import MarketRegime
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+
+class FakeStore:
+    def __init__(self, status="PROTECTED", quantity=1.0):
+        self.position = {
+            "position_id": "p1", "status": status, "symbol": "BTC/USDT",
+            "exchange": "okx", "side": "LONG", "quantity": quantity,
+            "entry_price": 100, "current_sl": 90, "tp1_price": 108,
+            "tp2_price": 115, "tp1_hit": False, "trailing_active": False,
+            "exchange_stop_order_id": "stop-old", "realized_pnl_usdt": 0,
+            "exit_fee_usdt": 0,
+        }
+        self.orders = []
+        self.events = []
+
+    def load_open_directional_positions(self):
+        return [self.position] if self.position["status"] not in ("CLOSED", "CANCELLED") else []
+
+    def update_directional_position(self, position_id, updates):
+        self.position.update(updates)
+        return True
+
+    def record_directional_event(self, position_id, event_type, payload):
+        self.events.append((event_type, payload))
+        return True
+
+    def upsert_directional_order(self, order):
+        self.orders.append(order)
+        return True
+
+    def update_directional_order_status(self, order_id, status):
+        return True
+
+
+class FakeRisk:
+    def release_position(self, position_id):
+        return True
+
+
+class FakeOrderAdapter:
+    market_type = "spot"
+
+    def __init__(self, partial_fill=0.5, close_flat=True):
+        self.partial_fill = partial_fill
+        self.close_flat = close_flat
+
+    def reduce_position(self, symbol, side, quantity):
+        return SimpleNamespace(
+            order_id="tp1-order", client_order_id="tp1", side="sell",
+            order_type="market", requested_quantity=quantity,
+            filled_quantity=quantity * self.partial_fill, average_price=109,
+            status="closed", raw_response={"fee": {"cost": 0.01, "currency": "USDT"}},
+        )
+
+    def close_position(self, symbol, side, quantity):
+        return {"id": "exit-1", "type": "market", "side": "sell",
+                "amount": quantity, "filled": quantity, "average": 89,
+                "status": "closed", "fee": {"cost": 0.01, "currency": "USDT"}}, self.close_flat
+
+
+class FakeProtection:
+    def __init__(self, cancel_ok=True, place_ok=True):
+        self.cancel_ok = cancel_ok
+        self.place_ok = place_ok
+        self.calls = []
+
+    def cancel_stop_order(self, order_id, symbol):
+        self.calls.append(("cancel", order_id))
+        return self.cancel_ok
+
+    def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
+        self.calls.append(("place", quantity, trigger_price))
+        return SimpleNamespace(
+            order_id="stop-new", symbol=symbol, order_type="stop_market",
+            side=side, quantity=quantity, trigger_price=trigger_price,
+            reduce_only=reduce_only, status="open",
+        ) if self.place_ok else None
+
+    def fetch_stop_order(self, order_id, symbol):
+        return SimpleNamespace(
+            order_id=order_id, symbol=symbol, order_type="stop_market",
+            side="sell", quantity=0.5, trigger_price=90,
+            reduce_only=True, status="open",
+        )
+
+
+def _manager(status="PROTECTED", quantity=1.0, partial_fill=0.5, cancel_ok=True, place_ok=True, close_flat=True):
+    store = FakeStore(status, quantity)
+    position_manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    order_adapter = FakeOrderAdapter(partial_fill, close_flat)
+    protection = FakeProtection(cancel_ok, place_ok)
+    redis = FakeRedis()
+    manager = DirectionalExitManager(
+        store, position_manager, FakeRisk(), order_adapter, protection, redis,
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        tp1_fraction=0.5, clock_ms=lambda: 123000000000,
+    )
+    return manager, store, protection, redis
+
+
+def test_tp1_partial_close_updates_quantity_and_reprotects_remaining_position():
+    manager, store, protection, redis = _manager()
+    result = manager.process_update(
+        "p1", 109, MarketRegime.BULLISH_STRONG, 2, 100, 110
+    )
+    assert result.status == "TRAILING"
+    assert result.quantity == 0.5
+    assert result.remaining_quantity == 0.5
+    assert store.position["quantity"] == 0.5
+    assert store.position["tp1_hit"] is True
+    assert store.position["trailing_active"] is True
+    assert store.position["exchange_stop_order_id"] == "stop-new"
+    assert [call[0] for call in protection.calls] == ["cancel", "place"]
+
+
+def test_tp1_does_not_reduce_if_existing_stop_cannot_be_cancelled():
+    manager, store, protection, redis = _manager(cancel_ok=False)
+    result = manager.process_update(
+        "p1", 109, MarketRegime.BULLISH_STRONG, 2, 100, 110
+    )
+    assert result.status == "PROTECTED"
+    assert result.quantity == 0
+    assert store.position["quantity"] == 1
+    assert redis.get("core:kill_switch") == "true"
+
+
+def test_trailing_stop_only_tightens_and_full_exit_releases_position():
+    manager, store, protection, redis = _manager(status="TRAILING")
+    store.position["tp1_hit"] = True
+    store.position["trailing_active"] = True
+    result = manager.process_update(
+        "p1", 109, MarketRegime.BULLISH_STRONG, 2, 104, 110
+    )
+    assert result.status == "TRAILING"
+    assert store.position["current_sl"] == 103
+
+    result = manager.process_update(
+        "p1", 116, MarketRegime.BULLISH_STRONG, 2, 104, 110
+    )
+    assert result.status == "CLOSED"
+    assert store.position["status"] == "CLOSED"
+    assert store.position["quantity"] == 0
+
+
+def test_thesis_invalidation_exits_and_unverified_close_keeps_emergency_state():
+    manager, store, protection, redis = _manager(close_flat=False)
+    result = manager.process_update(
+        "p1", 105, MarketRegime.BEARISH_STRONG, 2, 100, 110
+    )
+    assert result.status == "EMERGENCY_EXIT"
+    assert store.position["status"] == "EMERGENCY_EXIT"
+    assert redis.get("core:kill_switch") == "true"
