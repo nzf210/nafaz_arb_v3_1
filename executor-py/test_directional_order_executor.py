@@ -103,7 +103,7 @@ class FakeProtectionAdapter:
     def fetch_stop_order(self, order_id, symbol):
         return NormalizedProtectiveOrder(
             order_id, symbol, "stop_market", "sell", 0.01,
-            49000, True, "open",
+            49000, self.valid, "open",
         )
 
 
