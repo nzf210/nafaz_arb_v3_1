@@ -29,6 +29,7 @@ class FakeStore:
         }
         self.orders = []
         self.events = []
+        self.pnl_events = []
 
     def load_open_directional_positions(self):
         return [self.position] if self.position["status"] not in ("CLOSED", "CANCELLED") else []
@@ -46,6 +47,10 @@ class FakeStore:
         return True
 
     def update_directional_order_status(self, order_id, status):
+        return True
+
+    def record_directional_pnl_event(self, **event):
+        self.pnl_events.append(event)
         return True
 
 
@@ -66,7 +71,7 @@ class FakeOrderAdapter:
             order_id="tp1-order", client_order_id="tp1", side="sell",
             order_type="market", requested_quantity=quantity,
             filled_quantity=quantity * self.partial_fill, average_price=109,
-            status="closed", raw_response={"fee": {"cost": 0.01, "currency": "USDT"}},
+            status="closed", raw_response={"id": "tp1-order", "fee": {"cost": 0.01, "currency": "USDT"}},
         )
 
     def close_position(self, symbol, side, quantity):
@@ -124,6 +129,7 @@ def test_tp1_partial_close_updates_quantity_and_reprotects_remaining_position():
     assert store.position["tp1_hit"] is True
     assert store.position["trailing_active"] is True
     assert store.position["exchange_stop_order_id"] == "stop-new"
+    assert len(store.pnl_events) == 1
     assert [call[0] for call in protection.calls] == ["cancel", "place"]
 
 

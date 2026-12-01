@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import math
 import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from directional_exit_policy import ExitAction, evaluate_directional_exit
@@ -253,6 +254,15 @@ class DirectionalExitManager:
             raw_info = order.get("info") if isinstance(order.get("info"), dict) else {}
             average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")
             exit_price = float(average) if average not in (None, "") else None
+            if not self._record_pnl_event(
+                current_position, str(order.get("id") or ""), exit_price, quantity, order
+            ):
+                self._halt("emergency_close_pnl_event_persistence_failed")
+                return ExitExecutionResult(
+                    position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
+                    "exchange_flat_but_pnl_event_persistence_failed", quantity,
+                    order_id=str(order.get("id") or ""),
+                )
             updates = self._finalize_pnl(
                 current_position, exit_price, quantity, order, reason, 0.0
             )
@@ -283,6 +293,27 @@ class DirectionalExitManager:
             position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
             "emergency_close_not_verified_or_not_persisted", quantity,
         )
+
+    def _record_pnl_event(
+        self, position: dict, order_id: str, exit_price: Optional[float],
+        quantity: float, raw_order: dict,
+    ) -> bool:
+        if not order_id:
+            return False
+        fee, _ = self._fee_usdt(raw_order)
+        gross = self._gross_pnl(position, exit_price, quantity)
+        recorder = getattr(self.db_store, "record_directional_pnl_event", None)
+        if not callable(recorder):
+            return False
+        return bool(recorder(
+            position_id=position["position_id"],
+            exchange_order_id=str(order_id),
+            utc_date=datetime.now(timezone.utc).date(),
+            gross_pnl_usdt=gross,
+            fee_usdt=fee,
+            funding_usdt=0.0,
+            pnl_status="INCOMPLETE",
+        ))
 
     def _finalize_pnl(
         self, position: dict, exit_price: Optional[float], quantity: float,
@@ -440,6 +471,21 @@ class DirectionalExitManager:
                     "tp1_order_persistence_failed",
                 )
             exit_price = order.average_price
+            if not self._record_pnl_event(
+                position, order.order_id, exit_price, filled, order.raw_response
+            ):
+                pnl_updates = self._finalize_pnl(
+                    position, exit_price, filled, order.raw_response, "TP1", remaining
+                )
+                pnl_updates.update({
+                    "exchange_stop_order_id": None,
+                    "protection_status": "FAILED",
+                })
+                self._update(position_id, pnl_updates)
+                return self._emergency_close(
+                    {**position, "quantity": remaining}, remaining,
+                    "tp1_pnl_event_persistence_failed",
+                )
             pnl_updates = self._finalize_pnl(
                 position, exit_price, filled, order.raw_response, "TP1", remaining
             )
@@ -573,6 +619,15 @@ class DirectionalExitManager:
             raw_info = order.get("info") if isinstance(order.get("info"), dict) else {}
             average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")
             exit_price = float(average) if average not in (None, "") else None
+            if not self._record_pnl_event(
+                position, str(order.get("id") or ""), exit_price, quantity, order
+            ):
+                self._mark_emergency(position_id, "full_exit_pnl_event_persistence_failed")
+                return ExitExecutionResult(
+                    position_id, decision.action.value, "EMERGENCY_EXIT",
+                    "full_exit_pnl_event_persistence_failed", quantity,
+                    order_id=str(order.get("id") or ""),
+                )
             pnl_updates = self._finalize_pnl(
                 position, exit_price, quantity, order, decision.reason, 0.0
             )
