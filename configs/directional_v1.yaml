@@ -1,8 +1,9 @@
 # Directional Trading v1 configuration template.
-# Keep enabled=false until all thresholds are calibrated with out-of-sample tests.
+# Keep enabled=false until thresholds and exchange routes are calibrated and reviewed.
 enabled: false
 allow_same_exchange: false
 symbols: []
+symbol_routes: {}
 
 timeframes:
   regime: "4h"
@@ -21,6 +22,13 @@ indicators:
   atr_period: null
   slope_lookback: null
   volume_lookback: null
+  swing_left_bars: null
+  swing_right_bars: null
+  candle_limit_4h: null
+  candle_limit_1h: null
+  candle_limit_15m: null
+  candle_limit_5m: null
+  orderbook_limit: null
 
 regime:
   adx_sideways_max: null
@@ -36,6 +44,7 @@ stop:
 
 take_profit:
   minimum_net_reward_risk: null
+  # null means no partial TP1; activate trailing at TP1 instead.
   tp1_fraction: null
 
 risk:
@@ -44,6 +53,10 @@ risk:
   max_daily_loss_usdt: null
   max_portfolio_risk_usdt: null
   total_allocation_usdt: 50
+  # List each distinct account once; do not count unified balances twice.
+  equity_routes: []
+  # Optional per-route CCXT fetch_balance params, keyed as "exchange:market_type".
+  balance_params: {}
 
 execution_5m:
   body_threshold_pct: null
@@ -54,4 +67,9 @@ execution_5m:
   min_depth_multiple: null
   market_urgency_threshold: null
   funding_buffer_pct: null
-  tick_size: null
+  passive_offset_ticks: 0
+
+runtime:
+  scan_interval_seconds: 900
+  monitor_interval_seconds: 300
+  reconcile_interval_seconds: 60

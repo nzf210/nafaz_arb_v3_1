@@ -7,6 +7,9 @@ def _valid_config():
     return {
         "enabled": True,
         "symbols": ["BTC/USDT"],
+        "symbol_routes": {"BTC/USDT": {
+            "spot_long": "BTC/USDT", "futures_short": "BTC/USDT:USDT"
+        }},
         "timeframes": {"regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"},
         "exchanges": {"spot_long": "okx", "futures_short": "mexc"},
         "regime": {
@@ -32,6 +35,20 @@ def _valid_config():
             "ema_fast_period": 20, "ema_slow_period": 50,
             "adx_period": 14, "atr_period": 14,
             "slope_lookback": 5, "volume_lookback": 20,
+            "swing_left_bars": 2, "swing_right_bars": 2,
+            "candle_limit_4h": 120, "candle_limit_1h": 120,
+            "candle_limit_15m": 120, "candle_limit_5m": 30,
+            "orderbook_limit": 20,
+        },
+        "runtime": {
+            "scan_interval_seconds": 900, "monitor_interval_seconds": 300,
+            "reconcile_interval_seconds": 60,
+        },
+        "risk": {
+            "risk_pct": 0.02, "max_trade_risk_usdt": 1,
+            "max_daily_loss_usdt": 2, "max_portfolio_risk_usdt": 3,
+            "total_allocation_usdt": 50,
+            "equity_routes": [{"exchange": "okx", "market_type": "spot"}],
         },
     }
 

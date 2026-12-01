@@ -8,6 +8,9 @@ import yaml
 
 
 REQUIRED_NUMERIC = {
+    "runtime.scan_interval_seconds": (0, None),
+    "runtime.monitor_interval_seconds": (0, None),
+    "runtime.reconcile_interval_seconds": (0, None),
     "regime.adx_sideways_max": (0, 100),
     "regime.adx_weak_min": (0, 100),
     "regime.adx_strong_min": (0, 100),
@@ -27,7 +30,6 @@ REQUIRED_NUMERIC = {
     "execution_5m.min_depth_multiple": (0, None),
     "execution_5m.market_urgency_threshold": (0, 1),
     "execution_5m.funding_buffer_pct": (0, None),
-    "execution_5m.tick_size": (0, None),
 }
 
 
@@ -49,6 +51,13 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     symbols = config.get("symbols")
     if not isinstance(symbols, list) or not symbols or any(not str(s).strip() for s in symbols):
         raise ValueError("enabled Directional Trading requires a non-empty symbols list")
+    symbol_routes = config.get("symbol_routes") or {}
+    if not isinstance(symbol_routes, dict):
+        raise ValueError("symbol_routes must be a mapping")
+    for symbol in symbols:
+        route = symbol_routes.get(symbol)
+        if not isinstance(route, dict) or not route.get("spot_long") or not route.get("futures_short"):
+            raise ValueError(f"spot/futures symbol routes are required for {symbol}")
     timeframes = config.get("timeframes") or {}
     if timeframes != {
         "regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"
@@ -85,7 +94,12 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if config.get("risk", {}).get("total_allocation_usdt") != 50:
         raise ValueError("combined directional allocation is fixed at USD 50")
     indicators = config.get("indicators") or {}
-    for key in ("ema_fast_period", "ema_slow_period", "adx_period", "atr_period", "slope_lookback", "volume_lookback"):
+    for key in (
+        "ema_fast_period", "ema_slow_period", "adx_period", "atr_period",
+        "slope_lookback", "volume_lookback", "swing_left_bars",
+        "swing_right_bars", "candle_limit_4h", "candle_limit_1h",
+        "candle_limit_15m", "candle_limit_5m", "orderbook_limit",
+    ):
         value = indicators.get(key)
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise ValueError(f"invalid or missing indicator period: indicators.{key}")
@@ -93,6 +107,20 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("EMA fast period must be below EMA slow period")
     if indicators["adx_period"] < 2:
         raise ValueError("ADX period must be >= 2")
+    if min(indicators["candle_limit_4h"], indicators["candle_limit_1h"],
+           indicators["candle_limit_15m"]) < 10:
+        raise ValueError("4H/1H/15M candle limits must be >= 10")
+    if indicators["candle_limit_5m"] < indicators["volume_lookback"] + 2:
+        raise ValueError("5M candle limit must cover volume lookback plus closed candles")
+    risk = config.get("risk") or {}
+    equity_routes = risk.get("equity_routes")
+    if not isinstance(equity_routes, list) or not equity_routes:
+        raise ValueError("risk.equity_routes must list at least one account")
+    for route in equity_routes:
+        if not isinstance(route, dict) or not route.get("exchange") or route.get("market_type") not in ("spot", "linear_perpetual"):
+            raise ValueError("each equity route requires exchange and supported market_type")
+    if config["exchanges"]["spot_long"] not in {r["exchange"] for r in equity_routes} and config["exchanges"]["futures_short"] not in {r["exchange"] for r in equity_routes}:
+        raise ValueError("equity routes must include at least one configured strategy exchange")
     return config
 
 
