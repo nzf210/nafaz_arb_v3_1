@@ -77,9 +77,10 @@ def test_structure_targets_filter_costs_and_rank_nearest_valid_target():
     assert plan.tp1 == 108
     assert plan.tp2 == 110
     assert plan.tp1_net_rr == pytest.approx((8 - 0.5) / 5.5)
-    assert select_structure_targets(
-        "SHORT", 100, 105, [99, 95], 0.5, 2.0
-    ) is not None
+    short_plan = select_structure_targets(
+        "SHORT", 100, 105, [99, 95], 0.5, 0.5
+    )
+    assert short_plan is not None and short_plan.tp1 == 95
     assert select_structure_targets("LONG", 100, 95, [101], 2.0, 1.0) is None
 
 
@@ -124,4 +125,8 @@ def test_directional_lifecycle_rejects_unprotected_open_state():
         transition_position(state, PositionState.PROTECTED)
     state = transition_position(state, PositionState.PROTECTION_PENDING)
     state = transition_position(state, PositionState.PROTECTED)
-    assert transition_position(state, PositionState.CLOSED) if False else state == PositionState.PROTECTED
+    with pytest.raises(ValueError):
+        transition_position(state, PositionState.CLOSED)
+    state = transition_position(state, PositionState.EXIT_PENDING)
+    state = transition_position(state, PositionState.CLOSED)
+    assert state == PositionState.CLOSED
