@@ -161,3 +161,91 @@ SET funding_flip_confirm_samples = COALESCE(funding_flip_confirm_samples, 3),
     funding_flip_confirm_window_ms = COALESCE(funding_flip_confirm_window_ms, 300000);
 
 
+
+
+-- Directional Trading v1 uses an independent position model; do not overload
+-- active_positions, whose primary key and leg_a/leg_b shape are arbitrage-specific.
+CREATE TABLE IF NOT EXISTS directional_positions (
+    position_id TEXT PRIMARY KEY,
+    parent_position_id TEXT REFERENCES directional_positions(position_id) ON DELETE RESTRICT,
+    risk_group_id TEXT NOT NULL,
+    strategy_type TEXT NOT NULL CHECK (strategy_type IN ('SPOT_LONG', 'FUTURES_SHORT')),
+    exchange TEXT NOT NULL,
+    market_type TEXT NOT NULL CHECK (market_type IN ('spot', 'linear_perpetual')),
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+    status TEXT NOT NULL CHECK (status IN (
+        'SCANNING', 'SIGNAL_VALIDATED', 'RISK_APPROVED', 'ENTRY_PENDING',
+        'POSITION_OPEN', 'PROTECTION_PENDING', 'PROTECTED', 'PARTIAL_EXIT',
+        'TRAILING', 'EXIT_PENDING', 'EMERGENCY_EXIT', 'CLOSED'
+    )),
+    entry_price NUMERIC,
+    initial_sl NUMERIC,
+    current_sl NUMERIC,
+    tp1_price NUMERIC,
+    tp2_price NUMERIC,
+    atr_1h_snapshot NUMERIC,
+    regime_4h_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+    risk_budget_usdt NUMERIC NOT NULL CHECK (risk_budget_usdt >= 0),
+    reserved_risk_usdt NUMERIC NOT NULL DEFAULT 0 CHECK (reserved_risk_usdt >= 0),
+    quantity NUMERIC NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+    notional_usdt NUMERIC NOT NULL DEFAULT 0 CHECK (notional_usdt >= 0),
+    realized_pnl_usdt NUMERIC,
+    unrealized_pnl_usdt NUMERIC,
+    exchange_stop_order_id TEXT,
+    protection_status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK (protection_status IN ('PENDING', 'VERIFIED', 'FAILED', 'NOT_REQUIRED')),
+    trailing_active BOOLEAN NOT NULL DEFAULT FALSE,
+    exit_reason TEXT,
+    opened_at_ms BIGINT,
+    closed_at_ms BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (parent_position_id IS NULL OR parent_position_id <> position_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_directional_positions_status
+    ON directional_positions (status);
+CREATE INDEX IF NOT EXISTS idx_directional_positions_risk_group
+    ON directional_positions (risk_group_id);
+CREATE INDEX IF NOT EXISTS idx_directional_positions_parent
+    ON directional_positions (parent_position_id);
+
+CREATE TABLE IF NOT EXISTS directional_position_events (
+    event_id BIGSERIAL PRIMARY KEY,
+    position_id TEXT NOT NULL REFERENCES directional_positions(position_id) ON DELETE RESTRICT,
+    event_type TEXT NOT NULL,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_directional_events_position_created
+    ON directional_position_events (position_id, created_at);
+
+CREATE TABLE IF NOT EXISTS directional_orders (
+    order_record_id BIGSERIAL PRIMARY KEY,
+    position_id TEXT NOT NULL REFERENCES directional_positions(position_id) ON DELETE RESTRICT,
+    exchange TEXT NOT NULL,
+    exchange_order_id TEXT,
+    client_order_id TEXT,
+    order_role TEXT NOT NULL CHECK (order_role IN ('ENTRY', 'STOP_LOSS', 'TP1', 'TP2', 'TRAILING_STOP', 'EXIT', 'EMERGENCY_EXIT')),
+    side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+    order_type TEXT NOT NULL,
+    requested_qty NUMERIC NOT NULL CHECK (requested_qty >= 0),
+    filled_qty NUMERIC NOT NULL DEFAULT 0 CHECK (filled_qty >= 0),
+    reduce_only BOOLEAN NOT NULL DEFAULT FALSE,
+    trigger_price NUMERIC,
+    status TEXT NOT NULL,
+    raw_response JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_directional_orders_exchange_order
+    ON directional_orders (exchange, exchange_order_id)
+    WHERE exchange_order_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_directional_orders_client_order
+    ON directional_orders (exchange, client_order_id)
+    WHERE client_order_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_directional_orders_position
+    ON directional_orders (position_id, created_at);
