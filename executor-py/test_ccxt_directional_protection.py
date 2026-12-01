@@ -64,16 +64,12 @@ def test_protection_adapter_fails_closed_when_trigger_feature_is_not_supported()
 
 
 def test_cancel_stop_order_requires_terminal_cancel_confirmation():
-    class CancelExchange(FakeExchange):
+    class CancelExchange(FakeCCXTExchange):
         def __init__(self, status):
-            super().__init__()
-            self.status = status
+            super().__init__(order={"id": "stop-1", "status": status})
 
         def cancel_order(self, order_id, symbol):
             return {"id": order_id}
-
-        def fetch_order(self, order_id, symbol):
-            return {"id": order_id, "status": self.status}
 
     assert CCXTTriggerProtectionAdapter(
         CancelExchange("canceled"), "linear_perpetual"
