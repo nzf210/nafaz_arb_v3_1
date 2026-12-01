@@ -17,6 +17,10 @@ class FakeRedis:
     def get(self, key):
         return "true" if self.halted else "false"
 
+    def set(self, key, value):
+        if key == "core:kill_switch":
+            self.halted = str(value).lower() == "true"
+
 
 class FakeMarketProvider:
     def __init__(self, signal):
