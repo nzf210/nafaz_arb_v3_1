@@ -30,6 +30,8 @@ REQUIRED_NUMERIC = {
     "execution_5m.min_depth_multiple": (0, None),
     "execution_5m.market_urgency_threshold": (0, 1),
     "execution_5m.funding_buffer_pct": (0, None),
+    "indicators.max_candle_staleness_intervals": (0, None),
+    "indicators.max_ticker_staleness_ms": (0, None),
 }
 
 
@@ -112,6 +114,11 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("4H/1H/15M candle limits must be >= 10")
     if indicators["candle_limit_5m"] < indicators["volume_lookback"] + 2:
         raise ValueError("5M candle limit must cover volume lookback plus closed candles")
+    if (
+        not isinstance(indicators["max_ticker_staleness_ms"], int)
+        or isinstance(indicators["max_ticker_staleness_ms"], bool)
+    ):
+        raise ValueError("max_ticker_staleness_ms must be an integer")
     risk = config.get("risk") or {}
     equity_routes = risk.get("equity_routes")
     if not isinstance(equity_routes, list) or not equity_routes:
@@ -124,8 +131,12 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
         route_key = f"{route['exchange']}:{route['market_type']}"
         if route_key not in balance_params or not isinstance(balance_params[route_key], dict):
             raise ValueError(f"risk.balance_params must define explicit CCXT fetch_balance params for {route_key}")
-    if config["exchanges"]["spot_long"] not in {r["exchange"] for r in equity_routes} and config["exchanges"]["futures_short"] not in {r["exchange"] for r in equity_routes}:
-        raise ValueError("equity routes must include at least one configured strategy exchange")
+    equity_exchanges = {route["exchange"] for route in equity_routes}
+    required_strategy_exchanges = {
+        config["exchanges"]["spot_long"], config["exchanges"]["futures_short"],
+    }
+    if not required_strategy_exchanges.issubset(equity_exchanges):
+        raise ValueError("equity routes must include both configured strategy exchanges")
     return config
 
 

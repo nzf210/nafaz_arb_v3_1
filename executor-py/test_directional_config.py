@@ -39,6 +39,8 @@ def _valid_config():
             "candle_limit_4h": 120, "candle_limit_1h": 120,
             "candle_limit_15m": 120, "candle_limit_5m": 30,
             "orderbook_limit": 20,
+            "max_candle_staleness_intervals": 2.0,
+            "max_ticker_staleness_ms": 30000,
         },
         "runtime": {
             "scan_interval_seconds": 900, "monitor_interval_seconds": 300,
@@ -48,8 +50,14 @@ def _valid_config():
             "risk_pct": 0.02, "max_trade_risk_usdt": 1,
             "max_daily_loss_usdt": 2, "max_portfolio_risk_usdt": 3,
             "total_allocation_usdt": 50,
-            "equity_routes": [{"exchange": "okx", "market_type": "spot"}],
-            "balance_params": {"okx:spot": {"type": "spot"}},
+            "equity_routes": [
+                {"exchange": "okx", "market_type": "spot"},
+                {"exchange": "mexc", "market_type": "linear_perpetual"},
+            ],
+            "balance_params": {
+                "okx:spot": {"type": "spot"},
+                "mexc:linear_perpetual": {"type": "swap"},
+            },
         },
     }
 
@@ -77,3 +85,19 @@ def test_config_loader_can_force_disable_without_thresholds(tmp_path):
     path.write_text("enabled: true\n", encoding="utf-8")
     config = load_directional_config(str(path), enabled_override=False)
     assert config["enabled"] is False
+
+
+
+def test_enabled_config_requires_freshness_thresholds_and_both_venue_equities():
+    config = _valid_config()
+    config["indicators"]["max_candle_staleness_intervals"] = None
+    with pytest.raises(ValueError, match="max_candle_staleness_intervals"):
+        validate_directional_config(config)
+
+    config = _valid_config()
+    config["risk"]["equity_routes"] = [
+        {"exchange": "okx", "market_type": "spot"}
+    ]
+    config["risk"]["balance_params"] = {"okx:spot": {"type": "spot"}}
+    with pytest.raises(ValueError, match="both configured strategy exchanges"):
+        validate_directional_config(config)
