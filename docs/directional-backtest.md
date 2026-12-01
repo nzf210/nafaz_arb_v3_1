@@ -12,7 +12,7 @@ same strategy rules; do not manually cherry-pick profitable signals.
 - `timestamp_ms,symbol,side,market_type,entry_reference,initial_stop,tp1_price,tp2_price,contract_multiplier`
 - `side` is `LONG` or `SHORT`; market type is `spot` for LONG or
   `linear_perpetual` for SHORT.
-- `timestamp_ms` is the close timestamp identity of the 15-minute signal candle.
+- `timestamp_ms` is the open timestamp of the already-closed 15-minute signal candle; it identifies the signal candle. The first forward bar must have a later timestamp.
 
 `bars.csv` columns:
 
