@@ -115,8 +115,15 @@ class UnwindMixin:
         filled_base, order_status = self._resolve_filled_base(client, symbol, order, order_amount, contract_size)
         if filled_base + QTY_EPSILON < base_qty:
             return order, False, f"close_fill_incomplete:{filled_base}/{base_qty}", filled_base
-        if PERP_SUFFIX in symbol and not self._perpetual_position_is_flat(client, symbol):
-            return order, False, "exchange_position_not_flat", filled_base
+        if PERP_SUFFIX in symbol:
+            if not self._perpetual_position_is_flat(client, symbol):
+                return order, False, "exchange_position_not_flat", filled_base
+        else:
+            actual_qty, issue = self._exchange_leg_qty(leg, symbol)
+            if actual_qty is None:
+                return order, False, f"spot_balance_unavailable:{issue or 'unknown'}", filled_base
+            if actual_qty > QTY_EPSILON:
+                return order, False, f"spot_balance_not_flat:{actual_qty}", filled_base
         return order, True, order_status, filled_base
 
     def _safe_close_leg(

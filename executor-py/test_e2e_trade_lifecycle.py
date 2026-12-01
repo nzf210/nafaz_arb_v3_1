@@ -122,6 +122,10 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
     mock_okx.apiKey = "valid_okx"
     mock_okx.has = {"fetchPositions": False}
     del mock_okx.fetch_positions
+    mock_okx.fetch_balance.side_effect = [
+        {"total": {"BLUR": 100.0}},
+        {"total": {"BLUR": 0.0}},
+    ]
     mock_okx.create_order.return_value = {
         "id": "ord_close_a",
         "timestamp": closed_ms,

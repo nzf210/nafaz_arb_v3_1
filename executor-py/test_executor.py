@@ -739,4 +739,4 @@ def test_spot_unwind_is_not_verified_when_exchange_balance_cannot_be_checked():
 
     assert result["verified_flat"] is False
     assert result["status"] != "UNWOUND_VERIFIED"
-    assert "position quantity unavailable" in result["leg_a_detail"]
+    assert "no supported position or balance endpoint" in result["leg_a_detail"]
