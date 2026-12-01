@@ -676,14 +676,14 @@ class PostgresStore:
             return []
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms, status "
+                "SELECT base_asset, profile_id, qty, leg_a, leg_b, status, opened_at_ms "
                 "FROM active_positions WHERE status IN ('OPEN', 'EMERGENCY')"
             )
             rows = cur.fetchall()
         positions: List[Dict[str, Any]] = []
         for row in rows:
             if len(row) == 7:
-                base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms, status = row
+                base_asset, profile_id, qty, leg_a, leg_b, status, opened_at_ms = row
             else:
                 base_asset, profile_id, qty, leg_a, leg_b, opened_at_ms = row
                 status = "OPEN"
