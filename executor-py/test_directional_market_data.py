@@ -25,10 +25,17 @@ def _swing_rows():
 
 class FakeExchange:
     def __init__(self):
+        def append_with_monotonic_timestamps(prefix, tail):
+            return prefix + [
+                [len(prefix) + index, *row[1:]]
+                for index, row in enumerate(tail)
+            ]
+
+        swing = _swing_rows()
         self.data = {
             "4h": _trend_rows(100, 100, 0.5),
-            "1h": _swing_rows() + _trend_rows(50, 100, 0.2),
-            "15m": _swing_rows() + _trend_rows(20, 100, 0.3),
+            "1h": append_with_monotonic_timestamps(swing, _trend_rows(50, 100, 0.2)),
+            "15m": append_with_monotonic_timestamps(swing, _trend_rows(20, 100, 0.3)),
         }
 
     def fetch_ohlcv(self, symbol, timeframe, limit):
@@ -49,10 +56,8 @@ def test_market_data_provider_uses_closed_multitimeframe_candles():
         FakeExchange(), RegimeThresholds(10, 15, 25, 10), _config()
     )
     result = provider.evaluate("BTC/USDT")
-    # This synthetic sequence may not provide a valid 15m breakout after appending
-    # the trend tail; the provider must return a deterministic no-entry or signal.
-    assert result.signal is None or result.signal.entry_price > 0
-    assert result.reason
+    assert result.signal is None
+    assert result.reason.startswith("entry_not_confirmed:")
 
 
 def test_market_data_provider_fails_closed_on_exchange_fetch_error():

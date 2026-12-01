@@ -37,6 +37,12 @@ class DirectionalMarketDataConfig:
             raise ValueError("EMA periods must satisfy 1 <= fast < slow")
         if self.adx_period < 2 or self.atr_period < 1 or self.slope_lookback < 1:
             raise ValueError("indicator periods must be positive")
+        numeric_values = (
+            self.minimum_volume_ratio_15m, self.stop_buffer_atr,
+            self.cost_per_unit_usdt, self.minimum_net_reward_risk,
+        )
+        if not all(math.isfinite(value) for value in numeric_values):
+            raise ValueError("directional market-data thresholds must be finite")
         if self.volume_lookback < 1 or self.minimum_volume_ratio_15m <= 0:
             raise ValueError("volume confirmation configuration is invalid")
         if self.stop_buffer_atr <= 0 or self.cost_per_unit_usdt < 0 or self.minimum_net_reward_risk <= 0:
