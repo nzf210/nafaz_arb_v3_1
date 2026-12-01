@@ -168,9 +168,13 @@ class DirectionalBacktester:
         daily_net: Dict[str, float] = {}
         trades = []
         skipped = []
+        portfolio_free_after_ms = 0
 
         for signal in sorted(signals, key=lambda item: item.timestamp_ms):
             side = str(signal.side).upper()
+            if signal.timestamp_ms <= portfolio_free_after_ms:
+                skipped.append((signal.symbol, "portfolio_position_already_open"))
+                continue
             if side not in ("LONG", "SHORT"):
                 skipped.append((signal.symbol, "invalid_side"))
                 continue
@@ -222,9 +226,14 @@ class DirectionalBacktester:
                     bar.open, bar.high, bar.low, bar.close, bar.atr_1h,
                     bar.funding_rate_pct,
                 ))
+                or bar.timestamp_ms <= 0
                 or min(bar.open, bar.high, bar.low, bar.close, bar.atr_1h) <= 0
                 or bar.high < max(bar.open, bar.close, bar.low)
                 or bar.low > min(bar.open, bar.close, bar.high)
+                or any(
+                    value is not None and (not math.isfinite(value) or value <= 0)
+                    for value in (bar.swing_low_1h, bar.swing_high_1h)
+                )
                 for bar in bars
             ):
                 skipped.append((signal.symbol, "invalid_historical_bar"))
@@ -384,6 +393,7 @@ class DirectionalBacktester:
             peak_equity = max(peak_equity, equity)
             if peak_equity > 0:
                 max_drawdown = max(max_drawdown, (peak_equity - equity) / peak_equity * 100.0)
+            portfolio_free_after_ms = exit_timestamp
             trades.append(BacktestTrade(
                 symbol=signal.symbol, side=side,
                 entry_timestamp_ms=bars[0].timestamp_ms,

@@ -114,3 +114,28 @@ def test_backtest_rejects_invalid_market_side_and_empty_forward_data():
     assert [reason for _, reason in report.skipped_signals] == [
         "unsupported_market_side", "no_forward_bars"
     ]
+
+
+
+def test_backtest_does_not_overlap_positions_in_sequential_portfolio_mode():
+    report = DirectionalBacktester(_config()).run(
+        [_signal(), _signal(timestamp_ms=2500)],
+        {"BTC/USDT": [
+            _bar(2000, 100, 111, 99, 110),
+            _bar(3000, 110, 116, 109, 115),
+            _bar(4000, 115, 116, 114, 115),
+        ]},
+    )
+    assert report.total_trades == 1
+    assert report.skipped_signals == (("BTC/USDT", "portfolio_position_already_open"),)
+
+
+def test_backtest_rejects_invalid_structure_levels():
+    report = DirectionalBacktester(_config()).run(
+        [_signal()],
+        {"BTC/USDT": [
+            _bar(2000, 100, 111, 99, 110, swing_low_1h=float("nan"))
+        ]},
+    )
+    assert report.total_trades == 0
+    assert report.skipped_signals[0][1] == "invalid_historical_bar"
