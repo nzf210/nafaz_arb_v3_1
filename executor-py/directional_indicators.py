@@ -22,8 +22,14 @@ def normalize_closed_ohlcv(raw: Sequence[Sequence[float]]) -> List[OHLCV]:
         if not all(math.isfinite(value) for value in values):
             raise ValueError("OHLCV values must be finite")
         _, open_price, high, low, close, volume = values
-        if min(open_price, high, low, close) <= 0 or volume < 0 or high < low:
+        if (
+            min(open_price, high, low, close) <= 0 or volume < 0
+            or high < max(open_price, close, low)
+            or low > min(open_price, close, high)
+        ):
             raise ValueError("invalid OHLCV candle")
+        if result and values[0] <= result[-1][0]:
+            raise ValueError("OHLCV timestamps must be strictly increasing")
         result.append(values)
     return result
 
@@ -131,8 +137,12 @@ def build_regime_metrics(
     atr_period: int,
     slope_lookback: int,
 ) -> RegimeMetrics:
-    if slope_lookback < 1 or ema_slow_period <= slope_lookback:
-        raise ValueError("EMA slow period must exceed positive slope lookback")
+    if (
+        ema_fast_period < 1 or ema_slow_period <= ema_fast_period
+        or slope_lookback < 1 or ema_slow_period <= slope_lookback
+        or adx_period < 2 or atr_period < 1
+    ):
+        raise ValueError("indicator periods or slope lookback are invalid")
     if len(closed_ohlcv) < max(ema_slow_period, adx_period * 2, atr_period + 1) + slope_lookback:
         raise ValueError("insufficient closed candles for regime indicators")
     highs = [c[2] for c in closed_ohlcv]
