@@ -112,7 +112,7 @@ def test_directional_sizing_respects_combined_allocation_and_minimums():
             entry_price=100, stop_price=99.99, risk_budget_usdt=0.01,
             cost_per_unit_usdt=0, contract_multiplier=1,
             quantity_step=0.1, minimum_quantity=0.1,
-            minimum_notional_usdt=10, remaining_allocation_usdt=20,
+            minimum_notional_usdt=25, remaining_allocation_usdt=20,
         )
 
 
