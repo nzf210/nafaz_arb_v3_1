@@ -55,10 +55,11 @@ class DirectionalOrderExecutor:
         self, position_id: str, exchange: str, order: NormalizedEntryOrder,
         role: str, reduce_only: bool = False,
     ) -> bool:
-        return self.db_store.upsert_directional_order({
-            "position_id": position_id,
-            "exchange": exchange,
-            "exchange_order_id": order.order_id,
+        try:
+            return self.db_store.upsert_directional_order({
+                "position_id": position_id,
+                "exchange": exchange,
+                "exchange_order_id": order.order_id,
             "client_order_id": order.client_order_id or None,
             "order_role": role,
             "side": order.side,
@@ -68,8 +69,10 @@ class DirectionalOrderExecutor:
             "reduce_only": reduce_only,
             "trigger_price": None,
             "status": order.status,
-            "raw_response": order.raw_response,
-        })
+                "raw_response": order.raw_response,
+            })
+        except Exception:
+            return False
 
     def _record_close_order(
         self, position_id: str, exchange: str, symbol: str, side: str,
@@ -77,13 +80,14 @@ class DirectionalOrderExecutor:
     ) -> bool:
         if not isinstance(order, dict) or not order.get("id"):
             return False
-        raw_filled = float(order.get("filled") or 0.0)
-        filled_base = (
-            self.order_adapter._order_amount_to_base(symbol, raw_filled)
-            if self.order_adapter.market_type == "linear_perpetual"
-            else raw_filled
-        )
-        return self.db_store.upsert_directional_order({
+        try:
+            raw_filled = float(order.get("filled") or 0.0)
+            filled_base = (
+                self.order_adapter._order_amount_to_base(symbol, raw_filled)
+                if self.order_adapter.market_type == "linear_perpetual"
+                else raw_filled
+            )
+            return self.db_store.upsert_directional_order({
             "position_id": position_id,
             "exchange": exchange,
             "exchange_order_id": str(order["id"]),
@@ -96,8 +100,10 @@ class DirectionalOrderExecutor:
             "reduce_only": True,
             "trigger_price": None,
             "status": str(order.get("status") or "unknown"),
-            "raw_response": order,
-        })
+                "raw_response": order,
+            })
+        except Exception:
+            return False
 
     def _mark_emergency(self, position_id: str, reason: str) -> DirectionalExecutionResult:
         try:
@@ -184,7 +190,10 @@ class DirectionalOrderExecutor:
         }
         if average is not None:
             updates["entry_price"] = average
-        return self.db_store.update_directional_position(position_id, updates)
+        try:
+            return self.db_store.update_directional_position(position_id, updates)
+        except Exception:
+            return False
 
     def execute(
         self,
@@ -350,18 +359,34 @@ class DirectionalOrderExecutor:
             "opened_at_ms": self.clock_ms(),
         }):
             return self._mark_emergency(position_id, "entry_fill_persistence_failed")
-        self.position_manager.transition(
-            position_id, PositionState.POSITION_OPEN,
-            {"filled_quantity": filled, "average_price": average},
-        )
-        self.position_manager.transition(
-            position_id, PositionState.PROTECTION_PENDING,
-            {"stop_price": signal.initial_stop},
-        )
-        protection = self.position_manager.protect_position(
-            position_id, self.protection_adapter, filled,
-            signal.initial_stop, f"{client_order_id}-sl", price_tolerance,
-        )
+        try:
+            self.position_manager.transition(
+                position_id, PositionState.POSITION_OPEN,
+                {"filled_quantity": filled, "average_price": average},
+            )
+            self.position_manager.transition(
+                position_id, PositionState.PROTECTION_PENDING,
+                {"stop_price": signal.initial_stop},
+            )
+        except Exception as exc:
+            self._mark_emergency(position_id, f"position_state_persistence_failed:{exc}")
+            return self._emergency_close(
+                position_id, exchange, symbol, position_side, filled, order.order_id
+            )
+        try:
+            protection = self.position_manager.protect_position(
+                position_id, self.protection_adapter, filled,
+                signal.initial_stop, f"{client_order_id}-sl", price_tolerance,
+            )
+        except Exception as exc:
+            protection = ProtectionResult(
+                False, None, "protection_manager_error", str(exc), True
+            )
+            self._mark_emergency(position_id, f"protection_manager_error:{exc}")
+            return self._emergency_close(
+                position_id, exchange, symbol, position_side, filled,
+                order.order_id, protection,
+            )
         if protection.protected:
             return DirectionalExecutionResult(
                 position_id, "PROTECTED", "entry_and_exchange_stop_verified",
