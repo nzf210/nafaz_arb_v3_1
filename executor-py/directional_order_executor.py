@@ -145,7 +145,11 @@ class DirectionalOrderExecutor:
         protection: Optional[ProtectionResult] = None,
     ) -> DirectionalExecutionResult:
         try:
-            close_order, flat = self.order_adapter.close_position(symbol, position_side, quantity)
+            current_position = self.position_manager._load_position(position_id)
+            close_order, flat = self.order_adapter.close_position(
+                symbol, position_side, quantity,
+                current_position.get("pre_entry_base_balance"),
+            )
         except Exception as exc:
             self._halt(f"emergency_close_uncertain:{exc}")
             return DirectionalExecutionResult(
@@ -276,9 +280,10 @@ class DirectionalOrderExecutor:
         if market_type == "spot":
             try:
                 baseline = self.order_adapter.fetch_spot_base_balance(symbol)
-                self.db_store.update_directional_position(
+                if not self.db_store.update_directional_position(
                     position_id, {"pre_entry_base_balance": baseline}
-                )
+                ):
+                    raise RuntimeError("spot base-balance snapshot could not be persisted")
             except Exception as exc:
                 self.position_manager.cancel_position(
                     position_id, self.risk_manager,

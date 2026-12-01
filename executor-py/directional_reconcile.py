@@ -22,7 +22,9 @@ class ReconciliationIssue:
 
 
 class DirectionalExchangeStateProvider(Protocol):
-    def fetch_positions(self, exchange: str, symbol: str) -> Sequence[ExchangePosition]: ...
+    def fetch_positions(
+        self, exchange: str, symbol: str, baseline_base_balance: float = None
+    ) -> Sequence[ExchangePosition]: ...
     def fetch_stop_order(
         self, exchange: str, order_id: str, symbol: str
     ) -> NormalizedProtectiveOrder: ...
@@ -94,7 +96,9 @@ class DirectionalReconciler:
                 ))
                 continue
             try:
-                exchange_positions = self.exchange_provider.fetch_positions(exchange, symbol)
+                exchange_positions = self.exchange_provider.fetch_positions(
+                    exchange, symbol, position.get("pre_entry_base_balance")
+                )
                 if not isinstance(exchange_positions, (list, tuple)):
                     raise TypeError("exchange position provider returned a non-sequence")
                 actual_qty = sum(
