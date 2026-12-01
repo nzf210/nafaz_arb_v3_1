@@ -74,6 +74,14 @@ class DirectionalReconciler:
     def reconcile(self) -> List[ReconciliationIssue]:
         issues: List[ReconciliationIssue] = []
         positions = self.db_store.load_open_directional_positions()
+        if hasattr(self.db_store, "load_unresolved_directional_entry_orders"):
+            for order in self.db_store.load_unresolved_directional_entry_orders():
+                issues.append(ReconciliationIssue(
+                    str(order.get("position_id") or "unknown"),
+                    "ENTRY_ORDER_UNRESOLVED",
+                    f"exchange={order.get('exchange')}, symbol={order.get('symbol')}, "
+                    f"order_id={order.get('exchange_order_id')}, status={order.get('status')}",
+                ))
         for position in positions:
             position_id = str(position["position_id"])
             exchange = str(position["exchange"])

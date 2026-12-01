@@ -21,6 +21,10 @@ class FakeStore:
     def __init__(self, position):
         self.positions = [dict(position)]
         self.events = []
+        self.orders = []
+
+    def load_unresolved_directional_entry_orders(self):
+        return list(self.orders)
 
     def load_open_directional_positions(self):
         return [p for p in self.positions if p["status"] != "CLOSED"]
@@ -145,3 +149,18 @@ def test_directional_recovery_does_not_overwrite_other_automatic_kill_switch_rea
     assert not report.ready_for_new_entries
     assert redis.get("core:kill_switch") == "true"
     assert redis.get("core:kill_switch_reason") == "auto:position_reconciliation_drift"
+
+
+
+def test_directional_recovery_halts_on_unresolved_entry_order_even_without_known_fill():
+    store = FakeStore(_position())
+    store.orders = [{
+        "position_id": "pos-1", "exchange": "okx", "symbol": "BTC/USDT",
+        "exchange_order_id": None, "status": "SUBMISSION_UNKNOWN",
+    }]
+    redis = FakeRedis()
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], _stop())
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert not report.ready_for_new_entries
+    assert any(issue.issue_type == "ENTRY_ORDER_UNRESOLVED" for issue in report.issues)
+    assert redis.get("core:kill_switch") == "true"

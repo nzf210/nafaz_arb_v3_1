@@ -293,6 +293,12 @@ class DirectionalOrderExecutor:
             try:
                 order = self.order_adapter.fetch_order(order.order_id, symbol, quantity)
             except Exception as exc:
+                filled_uncertain = float(order.filled_quantity)
+                if filled_uncertain > 0 and self._persist_filled_exposure(position_id, order, filled_uncertain):
+                    self.position_manager.transition(
+                        position_id, PositionState.POSITION_OPEN,
+                        {"filled_quantity": filled_uncertain, "entry_order_state_unknown": True},
+                    )
                 return self._mark_emergency(
                     position_id, f"entry_cancel_state_unavailable:{cancel_error or exc}"
                 )
@@ -300,7 +306,8 @@ class DirectionalOrderExecutor:
                 self._record_order(position_id, exchange, order, "ENTRY")
                 filled_open = float(order.filled_quantity)
                 if filled_open > 0:
-                    self._persist_filled_exposure(position_id, order, filled_open)
+                    if not self._persist_filled_exposure(position_id, order, filled_open):
+                        return self._mark_emergency(position_id, "open_entry_fill_persistence_failed")
                     self.position_manager.transition(
                         position_id, PositionState.POSITION_OPEN,
                         {"filled_quantity": filled_open, "entry_order_still_open": True},

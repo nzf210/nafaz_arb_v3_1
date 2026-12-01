@@ -417,6 +417,23 @@ class PostgresStore:
             )
             return cur.rowcount > 0
 
+    def load_unresolved_directional_entry_orders(self) -> List[Dict[str, Any]]:
+        conn = self._get_conn()
+        if conn is None:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT * FROM directional_orders
+                WHERE order_role = 'ENTRY'
+                  AND status NOT IN ('closed', 'canceled', 'cancelled', 'expired', 'rejected')
+                ORDER BY created_at
+                """
+            )
+            rows = cur.fetchall()
+            columns = [column.name for column in cur.description]
+        return [dict(zip(columns, row)) for row in rows]
+
     def load_open_directional_positions(self) -> List[Dict[str, Any]]:
         conn = self._get_conn()
         if conn is None:
