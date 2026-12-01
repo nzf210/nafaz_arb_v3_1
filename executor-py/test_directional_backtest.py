@@ -13,7 +13,7 @@ def _config(**overrides):
         fee_pct_per_side=0.1, slippage_pct_per_side=0.0,
         quantity_step=0.01, minimum_quantity=0.01,
         minimum_notional_usdt=1, tp1_fraction=None,
-        trailing_buffer_atr=0.5, max_holding_bars=20,
+        trailing_buffer_atr=0.5, funding_buffer_pct=0.0, max_holding_bars=20,
     )
     values.update(overrides)
     return BacktestConfig(**values)

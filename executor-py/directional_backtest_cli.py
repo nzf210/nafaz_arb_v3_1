@@ -88,14 +88,16 @@ def main(argv: Sequence[str] = None) -> int:
                         help="Actual venue taker fee percentage per side")
     parser.add_argument("--slippage-pct-per-side", type=float, required=True,
                         help="Measured/conservative slippage percentage per side")
-    parser.add_argument("--funding-buffer-pct", type=float, default=0.0)
+    parser.add_argument("--funding-buffer-pct", type=float, required=True,
+                        help="Conservative funding cost buffer percentage")
     parser.add_argument("--quantity-step", type=float, required=True)
     parser.add_argument("--minimum-quantity", type=float, required=True)
     parser.add_argument("--minimum-notional-usdt", type=float, required=True)
     parser.add_argument("--tp1-fraction", type=float)
     parser.add_argument("--trailing-buffer-atr", type=float, required=True,
                         help="Calibrated ATR buffer for trailing stops")
-    parser.add_argument("--max-holding-bars", type=int, default=192)
+    parser.add_argument("--max-holding-bars", type=int,
+                        help="Optional maximum holding bars; omitted means use all supplied bars")
     parser.add_argument("--output", help="Optional JSON output file")
     args = parser.parse_args(argv)
 

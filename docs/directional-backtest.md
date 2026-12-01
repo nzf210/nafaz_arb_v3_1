@@ -35,6 +35,7 @@ python directional_backtest_cli.py \
   --minimum-quantity EXCHANGE_MINIMUM_QUANTITY \
   --minimum-notional-usdt EXCHANGE_MINIMUM_NOTIONAL \
   --trailing-buffer-atr CALIBRATED_ATR_BUFFER \
+  --funding-buffer-pct CONSERVATIVE_FUNDING_BUFFER_PERCENT \
   --allocation-cap-usdt 50 --output backtest-report.json
 ```
 
@@ -47,7 +48,8 @@ python directional_backtest_cli.py \
 - TP1 partial close, TP2, thesis invalidation and ATR-buffered trailing stops are replayed.
 - One trade is simulated at a time across the portfolio, so this is a conservative
   sequential allocation model, not a full multi-position portfolio simulator.
-- Fee, slippage, lot-size, minimum-notional, and trailing-buffer values are
+- No arbitrary holding-period exit is imposed unless `--max-holding-bars` is supplied.
+- Fee, slippage, funding buffer, lot-size, minimum-notional, and trailing-buffer values are
   required inputs; do not use placeholder values. Use the actual venue contract
   specifications and measured/conservative cost assumptions.
 - The report is research evidence only. It does not prove live execution quality,

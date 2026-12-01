@@ -27,7 +27,7 @@ def test_csv_loader_and_json_report(tmp_path):
         max_daily_loss_usdt=10, fee_pct_per_side=0.1,
         slippage_pct_per_side=0.0, allocation_cap_usdt=50,
         quantity_step=0.01, minimum_quantity=0.01,
-        minimum_notional_usdt=1, trailing_buffer_atr=0.5,
+        minimum_notional_usdt=1, trailing_buffer_atr=0.5, funding_buffer_pct=0.0,
     )).run(parsed_signals, parsed_bars)
     output = report_to_dict(report)
     assert output["total_trades"] == 1

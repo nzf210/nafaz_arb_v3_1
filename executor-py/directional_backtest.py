@@ -53,10 +53,10 @@ class BacktestConfig:
     minimum_quantity: float
     minimum_notional_usdt: float
     trailing_buffer_atr: float
+    funding_buffer_pct: float
     allocation_cap_usdt: float = 50.0
-    funding_buffer_pct: float = 0.0
     tp1_fraction: Optional[float] = None
-    max_holding_bars: int = 192
+    max_holding_bars: Optional[int] = None
 
     def __post_init__(self):
         values = (
@@ -76,7 +76,7 @@ class BacktestConfig:
             or min(self.fee_pct_per_side, self.slippage_pct_per_side,
                    self.funding_buffer_pct, self.minimum_quantity,
                    self.minimum_notional_usdt) < 0
-            or self.max_holding_bars < 1
+            or (self.max_holding_bars is not None and self.max_holding_bars < 1)
         ):
             raise ValueError("backtest configuration contains invalid limits")
         if self.tp1_fraction is not None and not 0 < self.tp1_fraction < 1:
@@ -305,7 +305,8 @@ class DirectionalBacktester:
                 exit_price = fill_price
                 return fill_price
 
-            for index, bar in enumerate(bars[:self.config.max_holding_bars], start=1):
+            bar_limit = self.config.max_holding_bars or len(bars)
+            for index, bar in enumerate(bars[:bar_limit], start=1):
                 bars_held = index
                 if signal.market_type == "linear_perpetual":
                     funding += (
@@ -380,7 +381,8 @@ class DirectionalBacktester:
                 close_part(remaining, bars[min(bars_held, len(bars)) - 1].close)
                 exit_reason = (
                     "max_holding_bars"
-                    if bars_held >= self.config.max_holding_bars
+                    if self.config.max_holding_bars is not None
+                    and bars_held >= self.config.max_holding_bars
                     else "end_of_data"
                 )
 
