@@ -66,9 +66,9 @@ def choose_execution_plan(
     mid = (book.best_bid + book.best_ask) / 2
     spread_pct = (book.best_ask - book.best_bid) / mid * 100
     available_depth = book.ask_depth if direction == "BUY" else book.bid_depth
-    if spread_pct > config.max_spread_pct:
+    if spread_pct > config.max_spread_pct + 1e-12:
         return ExecutionPlan(False, "NONE", direction, quantity, None, "spread_above_limit")
-    if book.estimated_slippage_pct > config.max_slippage_pct:
+    if book.estimated_slippage_pct > config.max_slippage_pct + 1e-12:
         return ExecutionPlan(False, "NONE", direction, quantity, None, "slippage_above_limit")
     if available_depth < quantity * config.min_depth_multiple:
         return ExecutionPlan(False, "NONE", direction, quantity, None, "insufficient_depth")
