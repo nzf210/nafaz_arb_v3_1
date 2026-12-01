@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "3.1"
 REDIS_POSITIONS_KEY = "core:positions"
+SIGNAL_CLAIM_TTL_SEC = 7 * 24 * 60 * 60
 REQUIRED_SIGNAL_FIELDS = (
     "schema_version",
     "signal_id",
@@ -197,6 +198,10 @@ class SignalConsumer:
             return res
 
         try:
+            if not self._claim_signal_once(signal):
+                logger.info("Duplicate signal rejected: %s", signal_id)
+                return {"status": "REJECTED", "reason": "duplicate_signal", "signal_id": signal_id}
+
             result = self.executor.execute_signal(
                 signal,
                 dry_run=dry_run,
@@ -208,6 +213,16 @@ class SignalConsumer:
             return result
         finally:
             self.release_asset_lock(base_asset, signal_id)
+
+    def _claim_signal_once(self, signal: Dict[str, Any]) -> bool:
+        """Atomically claim a signal ID before any exchange order is submitted."""
+        if self.db_store is not None and hasattr(self.db_store, "claim_signal"):
+            claimed = self.db_store.claim_signal(signal)
+            if claimed is not None:
+                return bool(claimed)
+        signal_id = str(signal["signal_id"])
+        key = f"core:signal_claim:{signal_id}"
+        return bool(self.redis.set(key, signal_id, nx=True, ex=SIGNAL_CLAIM_TTL_SEC))
 
     def _has_open_position(self, base_asset: str) -> bool:
         if self.db_store is not None and hasattr(self.db_store, "has_open_position"):

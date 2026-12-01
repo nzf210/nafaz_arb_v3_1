@@ -164,6 +164,33 @@ class PostgresStore:
             }
         return profiles
 
+    def claim_signal(self, signal: Dict[str, Any]) -> Optional[bool]:
+        """Durably claim a signal ID; return None only when PostgreSQL is unavailable."""
+        conn = self._get_conn()
+        if conn is None:
+            return None
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO signal_audit (
+                    signal_id, profile_id, route_type, base_asset,
+                    target_notional_usdt, status, reason, payload, result
+                ) VALUES (%s, %s, %s, %s, %s, 'EXECUTION_CLAIMED', NULL, %s, NULL)
+                ON CONFLICT (signal_id) DO NOTHING
+                RETURNING signal_id
+                """,
+                (
+                    str(signal["signal_id"]),
+                    str(signal.get("profile_id", "unknown")),
+                    str(signal.get("route_type", "unknown")),
+                    str(signal.get("base_asset", "unknown")),
+                    float(signal.get("target_notional_usdt", 0.0)),
+                    json.dumps(signal),
+                ),
+            )
+            row = cur.fetchone()
+        return row is not None
+
     def record_signal_outcome(self, signal: Dict[str, Any], result: Dict[str, Any]) -> None:
         conn = self._get_conn()
         if conn is None:

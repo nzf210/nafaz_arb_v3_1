@@ -357,10 +357,20 @@ def test_postgres_store_integration_with_consumer_and_watchdog():
         def execute(self, query, params=None):
             q = query.strip()
             self.conn.queries.append((q, params))
+            if "ON CONFLICT (signal_id) DO NOTHING" in q and params:
+                signal_id = params[0]
+                if signal_id in self.conn.claimed_signals:
+                    self.conn.fetchone_result = None
+                else:
+                    self.conn.claimed_signals.add(signal_id)
+                    self.conn.fetchone_result = (signal_id,)
             if "INSERT INTO active_positions" in q and params:
                 self.conn.active_positions = [tuple(params)]
             elif "UPDATE active_positions" in q and "status = 'CLOSED'" in q:
                 self.conn.active_positions = []
+
+        def fetchone(self):
+            return self.conn.fetchone_result
 
         def fetchall(self):
             last_q = self.conn.queries[-1][0] if self.conn.queries else ""
@@ -374,6 +384,8 @@ def test_postgres_store_integration_with_consumer_and_watchdog():
         def __init__(self):
             self.queries = []
             self.active_positions = []
+            self.claimed_signals = set()
+            self.fetchone_result = None
 
         def cursor(self):
             return FakeCursor(self)
@@ -403,7 +415,7 @@ def test_postgres_store_integration_with_consumer_and_watchdog():
     # Duplicate open position on same base_asset is rejected
     dup_res = consumer.process_signal(sig)
     assert dup_res["status"] == "REJECTED"
-    assert dup_res["reason"] == "position_already_open"
+    assert dup_res["reason"] == "duplicate_signal"
 
     # Watchdog loads positions from Postgres fallback when Redis core:positions is cleared
     redis.delete("core:positions")
@@ -576,3 +588,33 @@ def test_leg_a_emergency_unwind_failure_is_not_reported_as_success():
     assert result["unwind_verified"] is False
     assert result["unwind_error"] == "reduce-only unwind rejected"
     assert result["unwound_qty_a"] == 0.0
+
+
+
+def test_signal_claim_is_atomic_and_redis_fallback_is_idempotent():
+    class ClaimStore:
+        def __init__(self, result):
+            self.result = result
+            self.calls = 0
+
+        def claim_signal(self, signal):
+            self.calls += 1
+            return self.result
+
+    redis = MockRedis()
+    ex_okx = MockExchange("okx")
+    ex_bybit = MockExchange("bybit")
+    store = ClaimStore(False)
+    consumer = SignalConsumer(
+        redis, DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit}),
+        db_store=store,
+    )
+    sig = make_valid_signal()
+    assert consumer._claim_signal_once(sig) is False
+    assert store.calls == 1
+    assert len(ex_okx.orders) == 0
+
+    # If PostgreSQL is unavailable, Redis SET NX is the fallback idempotency guard.
+    store.result = None
+    assert consumer._claim_signal_once(sig) is True
+    assert consumer._claim_signal_once(sig) is False
