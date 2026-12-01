@@ -607,9 +607,10 @@ def test_signal_claim_is_atomic_and_redis_fallback_is_idempotent():
     store = ClaimStore(False)
     consumer = SignalConsumer(
         redis, DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit}),
+        clock_ms=lambda: 1_700_000_000_000,
         db_store=store,
     )
-    sig = make_valid_signal()
+    sig = make_valid_signal(now_ms=1_700_000_000_000)
     result = consumer.process_signal(sig)
     assert result["status"] == "REJECTED"
     assert result["reason"] == "duplicate_signal"
