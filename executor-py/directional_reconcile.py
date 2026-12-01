@@ -74,17 +74,24 @@ class DirectionalReconciler:
             symbol = str(position["symbol"])
             expected_side = str(position["side"]).upper()
             expected_qty = float(position.get("quantity") or 0.0)
+            if not math.isfinite(expected_qty) or expected_qty < 0:
+                issues.append(ReconciliationIssue(
+                    position_id, "INVALID_DATABASE_QUANTITY", str(position.get("quantity")),
+                ))
+                continue
             try:
                 exchange_positions = self.exchange_provider.fetch_positions(exchange, symbol)
+                if not isinstance(exchange_positions, (list, tuple)):
+                    raise TypeError("exchange position provider returned a non-sequence")
+                actual_qty = sum(
+                    float(item.quantity)
+                    for item in exchange_positions
+                    if item.symbol == symbol and item.side.upper() == expected_side
+                )
             except Exception as exc:
                 issues.append(ReconciliationIssue(position_id, "EXCHANGE_POSITION_UNAVAILABLE", str(exc)))
                 continue
 
-            actual_qty = sum(
-                float(item.quantity)
-                for item in exchange_positions
-                if item.symbol == symbol and item.side.upper() == expected_side
-            )
             if not math.isfinite(actual_qty) or actual_qty < 0:
                 issues.append(ReconciliationIssue(position_id, "INVALID_EXCHANGE_QUANTITY", str(actual_qty)))
                 continue
@@ -127,15 +134,25 @@ class DirectionalReconciler:
 
         if issues:
             self._halt_new_entries(issues[0].issue_type)
+            persistence_issues = []
             for issue in issues:
-                self.db_store.update_directional_position(
-                    issue.position_id,
-                    {"status": "EMERGENCY_EXIT"},
-                )
-                self.db_store.record_directional_event(
+                updates = {"status": "EMERGENCY_EXIT"}
+                if issue.issue_type.startswith("PROTECTIVE_STOP") or issue.issue_type == "POSITION_NOT_PROTECTED":
+                    updates["protection_status"] = "FAILED"
+                if not self.db_store.update_directional_position(issue.position_id, updates):
+                    persistence_issues.append(ReconciliationIssue(
+                        issue.position_id, "RECONCILIATION_STATE_PERSISTENCE_FAILED",
+                        "failed to persist EMERGENCY_EXIT state",
+                    ))
+                if not self.db_store.record_directional_event(
                     issue.position_id, "RECONCILIATION_ISSUE",
                     {"issue_type": issue.issue_type, "details": issue.details},
-                )
+                ):
+                    persistence_issues.append(ReconciliationIssue(
+                        issue.position_id, "RECONCILIATION_EVENT_PERSISTENCE_FAILED",
+                        "failed to persist reconciliation event",
+                    ))
+            issues.extend(persistence_issues)
         else:
             self._clear_own_halt()
         return issues
