@@ -77,6 +77,12 @@ class DirectionalOrderExecutor:
     ) -> bool:
         if not isinstance(order, dict) or not order.get("id"):
             return False
+        raw_filled = float(order.get("filled") or 0.0)
+        filled_base = (
+            self.order_adapter._order_amount_to_base(symbol, raw_filled)
+            if self.order_adapter.market_type == "linear_perpetual"
+            else raw_filled
+        )
         return self.db_store.upsert_directional_order({
             "position_id": position_id,
             "exchange": exchange,
@@ -86,8 +92,8 @@ class DirectionalOrderExecutor:
             "side": side,
             "order_type": str(order.get("type") or "market"),
             "requested_qty": requested_qty,
-            "filled_qty": float(order.get("filled") or 0.0),
-            "reduce_only": self.order_adapter.market_type == "linear_perpetual",
+            "filled_qty": filled_base,
+            "reduce_only": True,
             "trigger_price": None,
             "status": str(order.get("status") or "unknown"),
             "raw_response": order,
@@ -98,9 +104,87 @@ class DirectionalOrderExecutor:
             self.position_manager.transition(
                 position_id, PositionState.EMERGENCY_EXIT, {"reason": reason}
             )
+        except Exception:
+            pass
         finally:
             self._halt(reason)
         return DirectionalExecutionResult(position_id, "EMERGENCY_EXIT", reason)
+
+    def _record_unknown_entry(
+        self, position_id: str, exchange: str, symbol: str, side: str,
+        quantity: float, client_order_id: str, order_type: str, error: str,
+    ) -> None:
+        try:
+            self.db_store.upsert_directional_order({
+                "position_id": position_id,
+                "exchange": exchange,
+                "exchange_order_id": None,
+                "client_order_id": client_order_id,
+                "order_role": "ENTRY",
+                "side": side,
+                "order_type": order_type,
+                "requested_qty": quantity,
+                "filled_qty": 0,
+                "reduce_only": False,
+                "trigger_price": None,
+                "status": "SUBMISSION_UNKNOWN",
+                "raw_response": {"error": error, "symbol": symbol},
+            })
+        except Exception:
+            pass
+
+    def _emergency_close(
+        self, position_id: str, exchange: str, symbol: str,
+        position_side: str, quantity: float, entry_order_id: Optional[str],
+        protection: Optional[ProtectionResult] = None,
+    ) -> DirectionalExecutionResult:
+        try:
+            close_order, flat = self.order_adapter.close_position(symbol, position_side, quantity)
+        except Exception as exc:
+            self._halt(f"emergency_close_uncertain:{exc}")
+            return DirectionalExecutionResult(
+                position_id, "EMERGENCY_EXIT", "emergency_close_uncertain",
+                quantity, entry_order_id, protection, False,
+            )
+        close_side = "sell" if position_side == "LONG" else "buy"
+        recorded = self._record_close_order(
+            position_id, exchange, symbol, close_side, quantity, close_order
+        )
+        if flat and recorded:
+            try:
+                self.position_manager.close_position(
+                    position_id, self.risk_manager,
+                    {"exit_reason": "emergency_close_verified"},
+                )
+            except Exception as exc:
+                self._halt(f"risk_release_after_close_failed:{exc}")
+                return DirectionalExecutionResult(
+                    position_id, "CLOSED_RISK_RELEASE_PENDING",
+                    "position_flat_but_budget_release_failed",
+                    quantity, entry_order_id, protection, True,
+                )
+            return DirectionalExecutionResult(
+                position_id, "CLOSED", "emergency_close_verified",
+                quantity, entry_order_id, protection, True,
+            )
+        self._halt("emergency_close_not_verified_or_not_persisted")
+        return DirectionalExecutionResult(
+            position_id, "EMERGENCY_EXIT", "emergency_close_not_verified_or_not_persisted",
+            quantity, entry_order_id, protection, False,
+        )
+
+    def _persist_filled_exposure(
+        self, position_id: str, order: NormalizedEntryOrder, filled: float
+    ) -> bool:
+        average = order.average_price
+        updates = {
+            "quantity": filled,
+            "opened_at_ms": self.clock_ms(),
+            "notional_usdt": filled * average if average is not None else 0.0,
+        }
+        if average is not None:
+            updates["entry_price"] = average
+        return self.db_store.update_directional_position(position_id, updates)
 
     def execute(
         self,
@@ -186,21 +270,44 @@ class DirectionalOrderExecutor:
                 symbol, order_side, quantity, execution_plan, client_order_id
             )
         except Exception as exc:
+            self._record_unknown_entry(
+                position_id, exchange, symbol, order_side, quantity,
+                client_order_id, execution_plan.order_type, str(exc),
+            )
             return self._mark_emergency(position_id, f"entry_submission_uncertain:{exc}")
         if not order.order_id:
+            self._record_unknown_entry(
+                position_id, exchange, symbol, order_side, quantity,
+                client_order_id, execution_plan.order_type, "exchange response missing order id",
+            )
             return self._mark_emergency(position_id, "entry_order_id_missing")
         if not self._record_order(position_id, exchange, order, "ENTRY"):
             return self._mark_emergency(position_id, "entry_order_persistence_failed")
 
         if order.status not in self.TERMINAL_ORDER_STATES:
+            cancel_error = None
             try:
                 self.order_adapter.cancel_entry(order.order_id, symbol)
+            except Exception as exc:
+                cancel_error = str(exc)
+            try:
                 order = self.order_adapter.fetch_order(order.order_id, symbol, quantity)
             except Exception as exc:
-                return self._mark_emergency(position_id, f"entry_cancel_or_refresh_uncertain:{exc}")
+                return self._mark_emergency(
+                    position_id, f"entry_cancel_state_unavailable:{cancel_error or exc}"
+                )
             if order.status not in self.TERMINAL_ORDER_STATES:
                 self._record_order(position_id, exchange, order, "ENTRY")
-                return self._mark_emergency(position_id, "entry_order_remains_open_after_cancel")
+                filled_open = float(order.filled_quantity)
+                if filled_open > 0:
+                    self._persist_filled_exposure(position_id, order, filled_open)
+                    self.position_manager.transition(
+                        position_id, PositionState.POSITION_OPEN,
+                        {"filled_quantity": filled_open, "entry_order_still_open": True},
+                    )
+                return self._mark_emergency(
+                    position_id, "entry_order_remains_open_after_cancel"
+                )
 
         if not self._record_order(position_id, exchange, order, "ENTRY"):
             return self._mark_emergency(position_id, "final_entry_order_persistence_failed")
@@ -214,7 +321,19 @@ class DirectionalOrderExecutor:
                 entry_order_id=order.order_id,
             )
         if filled > quantity + 1e-9 or order.average_price is None:
-            return self._mark_emergency(position_id, "entry_overfill_or_average_price_unavailable")
+            if not self._persist_filled_exposure(position_id, order, filled):
+                return self._mark_emergency(position_id, "abnormal_fill_persistence_failed")
+            self.position_manager.transition(
+                position_id, PositionState.POSITION_OPEN,
+                {"filled_quantity": filled, "entry_average_price": order.average_price},
+            )
+            self.position_manager.transition(
+                position_id, PositionState.EMERGENCY_EXIT,
+                {"reason": "entry_overfill_or_average_price_unavailable"},
+            )
+            return self._emergency_close(
+                position_id, exchange, symbol, position_side, filled, order.order_id
+            )
 
         average = float(order.average_price)
         if not self.db_store.update_directional_position(position_id, {
@@ -242,29 +361,7 @@ class DirectionalOrderExecutor:
                 filled, order.order_id, protection,
             )
 
-        try:
-            close_order, flat = self.order_adapter.close_position(symbol, position_side, filled)
-        except Exception as exc:
-            self._halt(f"emergency_close_uncertain:{exc}")
-            return DirectionalExecutionResult(
-                position_id, "EMERGENCY_EXIT", "protection_failed_and_close_uncertain",
-                filled, order.order_id, protection, False,
-            )
-        close_side = "sell" if position_side == "LONG" else "buy"
-        close_recorded = self._record_close_order(
-            position_id, exchange, symbol, close_side, filled, close_order
-        )
-        if flat and close_recorded:
-            self.position_manager.close_position(
-                position_id, self.risk_manager,
-                {"exit_reason": "protective_stop_verification_failed"},
-            )
-            return DirectionalExecutionResult(
-                position_id, "CLOSED", "emergency_close_verified_after_protection_failure",
-                filled, order.order_id, protection, True,
-            )
-        self._halt("emergency_close_not_verified_or_not_persisted")
-        return DirectionalExecutionResult(
-            position_id, "EMERGENCY_EXIT", "emergency_close_not_verified_or_not_persisted",
-            filled, order.order_id, protection, False,
+        return self._emergency_close(
+            position_id, exchange, symbol, position_side, filled,
+            order.order_id, protection,
         )
