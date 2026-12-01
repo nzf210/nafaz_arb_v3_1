@@ -249,3 +249,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_directional_orders_client_order
     WHERE client_order_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_directional_orders_position
     ON directional_orders (position_id, created_at);
+
+
+-- Atomic parent/child risk reservations and one shared directional allocation cap.
+CREATE TABLE IF NOT EXISTS directional_risk_groups (
+    risk_group_id TEXT PRIMARY KEY,
+    budget_usdt NUMERIC NOT NULL CHECK (budget_usdt > 0),
+    reserved_risk_usdt NUMERIC NOT NULL DEFAULT 0 CHECK (reserved_risk_usdt >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS directional_risk_reservations (
+    position_id TEXT PRIMARY KEY REFERENCES directional_positions(position_id) ON DELETE RESTRICT,
+    risk_group_id TEXT NOT NULL REFERENCES directional_risk_groups(risk_group_id) ON DELETE RESTRICT,
+    reserved_risk_usdt NUMERIC NOT NULL CHECK (reserved_risk_usdt > 0),
+    released_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS directional_portfolio_allocation (
+    singleton_id SMALLINT PRIMARY KEY CHECK (singleton_id = 1),
+    cap_usdt NUMERIC NOT NULL CHECK (cap_usdt > 0),
+    allocated_notional_usdt NUMERIC NOT NULL DEFAULT 0 CHECK (allocated_notional_usdt >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO directional_portfolio_allocation (singleton_id, cap_usdt, allocated_notional_usdt)
+VALUES (1, 50, 0)
+ON CONFLICT (singleton_id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS directional_allocation_reservations (
+    position_id TEXT PRIMARY KEY REFERENCES directional_positions(position_id) ON DELETE RESTRICT,
+    notional_usdt NUMERIC NOT NULL CHECK (notional_usdt > 0),
+    released_at TIMESTAMPTZ
+);

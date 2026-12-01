@@ -164,6 +164,180 @@ class PostgresStore:
             }
         return profiles
 
+    def reserve_directional_budget(
+        self,
+        position_id: str,
+        risk_group_id: str,
+        group_budget_usdt: float,
+        risk_amount_usdt: float,
+        notional_usdt: float,
+    ) -> bool:
+        """Atomically reserve shared parent/child risk and the portfolio-wide notional cap."""
+        import math
+
+        values = (group_budget_usdt, risk_amount_usdt, notional_usdt)
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("directional budget values must be finite")
+        if group_budget_usdt <= 0 or risk_amount_usdt <= 0 or notional_usdt <= 0:
+            raise ValueError("directional budget reservations must be > 0")
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO directional_risk_groups (risk_group_id, budget_usdt)
+                    VALUES (%s, %s)
+                    ON CONFLICT (risk_group_id) DO NOTHING
+                    """,
+                    (str(risk_group_id), group_budget_usdt),
+                )
+                cur.execute(
+                    """
+                    SELECT budget_usdt, reserved_risk_usdt
+                    FROM directional_risk_groups
+                    WHERE risk_group_id = %s
+                    FOR UPDATE
+                    """,
+                    (str(risk_group_id),),
+                )
+                group = cur.fetchone()
+                if group is None:
+                    raise RuntimeError("directional risk group disappeared during reservation")
+                if abs(float(group[0]) - group_budget_usdt) > 1e-9:
+                    raise ValueError("shared risk group budget cannot be changed during an active group")
+                if float(group[1]) + risk_amount_usdt > group_budget_usdt + 1e-9:
+                    return False
+
+                cur.execute(
+                    """
+                    SELECT cap_usdt, allocated_notional_usdt
+                    FROM directional_portfolio_allocation
+                    WHERE singleton_id = 1
+                    FOR UPDATE
+                    """
+                )
+                allocation = cur.fetchone()
+                if allocation is None:
+                    raise RuntimeError("directional portfolio allocation row is missing")
+                cap, allocated = float(allocation[0]), float(allocation[1])
+                if allocated + notional_usdt > cap + 1e-9:
+                    return False
+
+                cur.execute(
+                    """
+                    INSERT INTO directional_risk_reservations (
+                        position_id, risk_group_id, reserved_risk_usdt
+                    ) VALUES (%s, %s, %s)
+                    """,
+                    (str(position_id), str(risk_group_id), risk_amount_usdt),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO directional_allocation_reservations (position_id, notional_usdt)
+                    VALUES (%s, %s)
+                    """,
+                    (str(position_id), notional_usdt),
+                )
+                cur.execute(
+                    """
+                    UPDATE directional_risk_groups
+                    SET reserved_risk_usdt = reserved_risk_usdt + %s, updated_at = NOW()
+                    WHERE risk_group_id = %s
+                    """,
+                    (risk_amount_usdt, str(risk_group_id)),
+                )
+                cur.execute(
+                    """
+                    UPDATE directional_portfolio_allocation
+                    SET allocated_notional_usdt = allocated_notional_usdt + %s, updated_at = NOW()
+                    WHERE singleton_id = 1
+                    """,
+                    (notional_usdt,),
+                )
+        return True
+
+    def release_directional_budget(self, position_id: str) -> bool:
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT risk_group_id, reserved_risk_usdt
+                    FROM directional_risk_reservations
+                    WHERE position_id = %s AND released_at IS NULL
+                    FOR UPDATE
+                    """,
+                    (str(position_id),),
+                )
+                risk_row = cur.fetchone()
+                cur.execute(
+                    """
+                    SELECT notional_usdt
+                    FROM directional_allocation_reservations
+                    WHERE position_id = %s AND released_at IS NULL
+                    FOR UPDATE
+                    """,
+                    (str(position_id),),
+                )
+                allocation_row = cur.fetchone()
+                if risk_row is None or allocation_row is None:
+                    return False
+                cur.execute(
+                    """
+                    UPDATE directional_risk_groups
+                    SET reserved_risk_usdt = GREATEST(0, reserved_risk_usdt - %s), updated_at = NOW()
+                    WHERE risk_group_id = %s
+                    """,
+                    (float(risk_row[1]), str(risk_row[0])),
+                )
+                cur.execute(
+                    """
+                    UPDATE directional_portfolio_allocation
+                    SET allocated_notional_usdt = GREATEST(0, allocated_notional_usdt - %s),
+                        updated_at = NOW()
+                    WHERE singleton_id = 1
+                    """,
+                    (float(allocation_row[0]),),
+                )
+                cur.execute(
+                    "UPDATE directional_risk_reservations SET released_at = NOW() WHERE position_id = %s",
+                    (str(position_id),),
+                )
+                cur.execute(
+                    "UPDATE directional_allocation_reservations SET released_at = NOW() WHERE position_id = %s",
+                    (str(position_id),),
+                )
+        return True
+
+    def directional_budget_state(self, risk_group_id: str) -> Dict[str, float]:
+        conn = self._get_conn()
+        if conn is None:
+            return {}
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT budget_usdt, reserved_risk_usdt FROM directional_risk_groups WHERE risk_group_id = %s",
+                (str(risk_group_id),),
+            )
+            group = cur.fetchone()
+            cur.execute(
+                "SELECT cap_usdt, allocated_notional_usdt FROM directional_portfolio_allocation WHERE singleton_id = 1"
+            )
+            allocation = cur.fetchone()
+        if group is None or allocation is None:
+            return {}
+        return {
+            "group_budget_usdt": float(group[0]),
+            "reserved_risk_usdt": float(group[1]),
+            "group_remaining_risk_usdt": max(0.0, float(group[0]) - float(group[1])),
+            "allocation_cap_usdt": float(allocation[0]),
+            "allocated_notional_usdt": float(allocation[1]),
+            "allocation_remaining_usdt": max(0.0, float(allocation[0]) - float(allocation[1])),
+        }
+
     def create_directional_position(self, position: Dict[str, Any]) -> bool:
         conn = self._get_conn()
         if conn is None:
