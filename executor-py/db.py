@@ -418,6 +418,27 @@ class PostgresStore:
             )
             return cur.rowcount > 0
 
+    def update_directional_order_status(
+        self, exchange_order_id: str, status: str, raw_response: Optional[Dict[str, Any]] = None
+    ) -> bool:
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.cursor() as cur:
+            if raw_response is None:
+                cur.execute(
+                    "UPDATE directional_orders SET status = %s, updated_at = NOW() "
+                    "WHERE exchange_order_id = %s",
+                    (status, exchange_order_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE directional_orders SET status = %s, raw_response = %s::jsonb, updated_at = NOW() "
+                    "WHERE exchange_order_id = %s",
+                    (status, json.dumps(raw_response), exchange_order_id),
+                )
+            return cur.rowcount > 0
+
     def load_unresolved_directional_entry_orders(self) -> List[Dict[str, Any]]:
         conn = self._get_conn()
         if conn is None:

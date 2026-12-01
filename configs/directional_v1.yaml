@@ -36,6 +36,7 @@ stop:
 
 take_profit:
   minimum_net_reward_risk: null
+  tp1_fraction: null
 
 risk:
   risk_pct: null

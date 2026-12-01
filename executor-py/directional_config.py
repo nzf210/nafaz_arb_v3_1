@@ -75,6 +75,12 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
         <= config["regime"]["adx_strong_min"]
     ):
         raise ValueError("ADX thresholds must satisfy sideways < weak <= strong")
+    tp1_fraction = config.get("take_profit", {}).get("tp1_fraction")
+    if tp1_fraction is not None and (
+        isinstance(tp1_fraction, bool) or not isinstance(tp1_fraction, (int, float))
+        or not math.isfinite(tp1_fraction) or not 0 < tp1_fraction < 1
+    ):
+        raise ValueError("take_profit.tp1_fraction must be null or in (0, 1)")
     if config.get("risk", {}).get("total_allocation_usdt") != 50:
         raise ValueError("combined directional allocation is fixed at USD 50")
     indicators = config.get("indicators") or {}

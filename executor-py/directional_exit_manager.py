@@ -129,7 +129,7 @@ class DirectionalExitManager:
             return False
         updater = getattr(self.db_store, "update_directional_order_status", None)
         if callable(updater) and not updater(order_id, "canceled"):
-            return False
+            self._halt("stop_cancel_persistence_failed")
         return True
 
     def _place_stop(self, position: dict, quantity: float, stop_price: float, client_id: str):
@@ -155,6 +155,12 @@ class DirectionalExitManager:
             "status": order.status,
             "raw_response": {"verified": True, "reason": result.reason},
         }):
+            cancel = getattr(self.protection_adapter, "cancel_stop_order", None)
+            if callable(cancel):
+                try:
+                    cancel(order.order_id, position["symbol"])
+                except Exception:
+                    pass
             return None, result
         return order, result
 
