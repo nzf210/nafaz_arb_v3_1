@@ -103,6 +103,7 @@ def _runtime_config():
             "candle_limit_4h": 30, "candle_limit_1h": 30,
             "candle_limit_15m": 30, "candle_limit_5m": 10, "orderbook_limit": 10,
             "max_candle_staleness_intervals": 2,
+            "max_ticker_staleness_ms": 30000,
         },
         "regime": {
             "adx_sideways_max": 10, "adx_weak_min": 15,
