@@ -58,7 +58,7 @@ def resolve_direction(leg: Dict[str, Any]) -> Optional[float]:
 
 
 def order_price(order: Optional[Dict[str, Any]]) -> Optional[float]:
-    """Best available fill price inside a ccxt order payload."""
+    """Best available order reference price; may include an unfilled limit price."""
     if not isinstance(order, dict):
         return None
     for key in ("average", "price"):
@@ -72,27 +72,35 @@ def order_price(order: Optional[Dict[str, Any]]) -> Optional[float]:
     return None
 
 
+def order_fill_price(order: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Return a price supported by positive executed quantity, never an order/market quote."""
+    if not isinstance(order, dict):
+        return None
+    filled = _positive(order.get("filled"))
+    if filled is None:
+        return None
+    average = _positive(order.get("average"))
+    if average is not None:
+        return average
+    cost = _positive(order.get("cost"))
+    return cost / filled if cost is not None else None
+
+
 def resolve_fill_price(
     client: Optional[Any], symbol: str, order: Optional[Dict[str, Any]]
 ) -> Optional[float]:
-    """Resolve a fill price, falling back to fetch_order then the live ticker."""
-    price = order_price(order)
+    """Resolve an actual fill price from the order or exchange order history only."""
+    price = order_fill_price(order)
     if price:
         return price
     order_id = (order or {}).get("id")
     if client is not None and order_id and hasattr(client, "fetch_order"):
         try:
-            price = order_price(client.fetch_order(order_id, symbol))
+            price = order_fill_price(client.fetch_order(order_id, symbol))
             if price:
                 return price
         except Exception as exc:
             logger.warning("fetch_order price fallback failed for %s (%s): %s", order_id, symbol, exc)
-    if client is not None and hasattr(client, "fetch_ticker"):
-        try:
-            ticker = client.fetch_ticker(symbol) or {}
-            return _positive(ticker.get("last") or ticker.get("close") or ticker.get("mark"))
-        except Exception as exc:
-            logger.warning("ticker price fallback failed for %s: %s", symbol, exc)
     return None
 
 
