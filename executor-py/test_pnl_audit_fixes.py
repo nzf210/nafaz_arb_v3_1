@@ -105,6 +105,8 @@ def test_compute_realized_pnl_fallback_fees():
     }
     
     result = {
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "verified_flat": True,
         "order_a": {
             "average": 0.2505,  # Leg A buy 0.2500 -> sell 0.2505: +0.05 USDT gross
@@ -171,6 +173,8 @@ def test_net_pnl_loss_when_gross_smaller_than_fees():
     
     # Gross is only +0.0014 USDT (just like the live trade on VPS)
     result = {
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "verified_flat": True,
         "order_a": {
             "average": 0.250014,
@@ -214,6 +218,8 @@ def test_pnl_status_verified_with_actual_fees_and_funding():
         },
     }
     result = {
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "verified_flat": True,
         "order_a": {
             "average": 50200.0,
@@ -412,3 +418,49 @@ def test_leg_b_retry_adverse_slippage_guard():
     assert filled_b == 0.0
 
 
+
+
+
+def test_realized_pnl_rejects_reference_price_without_actual_fill():
+    position = {
+        "qty": 2.0,
+        "leg_a": {"side": "buy", "entry_avg_price": 100.0, "entry_fee_usdt": 0.0},
+        "leg_b": {"side": "sell", "entry_avg_price": 100.0, "entry_fee_usdt": 0.0},
+    }
+    unwind = {
+        "closed_qty_a": 2.0,
+        "closed_qty_b": 2.0,
+        "order_a": {"price": 110.0, "filled": 0.0},
+        "order_b": {"price": 90.0, "filled": 2.0, "average": 90.0},
+        "funding_usdt": 0.0,
+    }
+    pnl = compute_realized_pnl(position, unwind, fallback_estimated_fees=True)
+    assert pnl["pnl_status"] == "incomplete"
+    assert pnl["realized_pnl_usdt"] is None
+
+
+def test_already_flat_leg_is_not_assumed_zero_realized_pnl():
+    position = {
+        "qty": 2.0,
+        "leg_a": {"side": "buy", "entry_avg_price": 100.0, "entry_fee_usdt": 0.0},
+        "leg_b": {"side": "sell", "entry_avg_price": 100.0, "entry_fee_usdt": 0.0},
+    }
+    unwind = {
+        "closed_qty_a": 0.0,
+        "closed_qty_b": 2.0,
+        "order_a": {"status": "already_flat"},
+        "order_b": {"filled": 2.0, "average": 99.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "funding_usdt": 0.0,
+    }
+    pnl = compute_realized_pnl(position, unwind, fallback_estimated_fees=True)
+    assert pnl["pnl_status"] == "incomplete"
+    assert pnl["realized_pnl_usdt"] is None
+    assert pnl["legs"]["leg_a"]["realized_pnl_usdt"] is None
+
+
+def test_missing_closed_quantity_is_not_replaced_by_position_quantity():
+    from pnl import leg_closed_qty
+
+    position = {"qty": 10.0}
+    assert leg_closed_qty(position, {}, "a") == 0.0
+    assert leg_closed_qty(position, {"closed_qty_a": 0.0}, "a") == 0.0
