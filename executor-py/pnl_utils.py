@@ -72,12 +72,19 @@ def order_price(order: Optional[Dict[str, Any]]) -> Optional[float]:
     return None
 
 
-def order_fill_price(order: Optional[Dict[str, Any]]) -> Optional[float]:
-    """Return a price supported by positive executed quantity, never an order/market quote."""
+def order_fill_price(
+    order: Optional[Dict[str, Any]], allow_recorded_average: bool = False
+) -> Optional[float]:
+    """Return an executed price; legacy average-only data needs verified-flat evidence."""
     if not isinstance(order, dict):
         return None
-    filled = _positive(order.get("filled"))
+    raw_filled = order.get("filled")
+    filled = _positive(raw_filled)
     if filled is None:
+        # Compatibility for persisted records predating the filled-quantity field.
+        # An explicit zero is never overridden by a recorded average.
+        if raw_filled is None and allow_recorded_average:
+            return _positive(order.get("average"))
         return None
     average = _positive(order.get("average"))
     if average is not None:
