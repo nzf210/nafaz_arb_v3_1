@@ -12,8 +12,15 @@ from pnl_utils import (
 logger = logging.getLogger(__name__)
 
 def leg_closed_qty(position: Dict[str, Any], unwind: Dict[str, Any], suffix: str) -> float:
-    """Use only the exchange-reported close fill quantity; unknown is not full size."""
-    return _positive(unwind.get(f"closed_qty_{suffix}")) or 0.0
+    """Use reported close quantity; legacy fallback requires explicit verified-flat evidence."""
+    key = f"closed_qty_{suffix}"
+    reported = _positive(unwind.get(key))
+    if reported is not None:
+        return reported
+    if key in unwind or unwind.get("verified_flat") is not True:
+        return 0.0
+    leg = position.get(f"leg_{suffix}") or {}
+    return _positive(leg.get("qty")) or _positive(position.get("qty")) or 0.0
 
 
 def _leg_pnl(
@@ -22,12 +29,13 @@ def _leg_pnl(
     qty: float,
     fee_rates: Optional[Dict[str, float]] = None,
     fallback_estimated_fees: bool = False,
+    verified_flat: bool = False,
 ) -> tuple[Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], str, str, str]:
     taker_fee_rate = get_taker_fee_rate(leg, fee_rates=fee_rates)
 
     direction = resolve_direction(leg)
     entry = leg_entry_price(leg)
-    exit_price = order_fill_price(order)
+    exit_price = order_fill_price(order, allow_recorded_average=verified_flat)
     order_status = str((order or {}).get("status") or "").lower()
 
     if order_status == "already_flat":
@@ -92,7 +100,7 @@ def compute_realized_pnl(
     legs, gross, priced_legs, fees, fee_data_available, entry_fees, exit_fees, fee_status = resolve_leg_pnl(
         position, unwind, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
     )
-    realized = gross if priced_legs else None
+    realized = gross if priced_legs == 2 else None
     net = compute_net_pnl(realized, fees, funding_usdt, fee_data_available, funding_data_available)
     pnl_status = determine_pnl_status(priced_legs, fee_status, funding_data_available, funding_source)
 
@@ -147,7 +155,8 @@ def resolve_leg_pnl(
         order = unwind.get(order_key)
         qty = leg_closed_qty(position, unwind, suffix)
         res = _leg_pnl(
-            leg, order, qty, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
+            leg, order, qty, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees,
+            verified_flat=unwind.get("verified_flat") is True,
         )
         leg_pnl, entry, exit_price, fee, entry_fee, exit_fee, leg_fee_src, entry_src, exit_src = res
         if fee is None or leg_fee_src == "missing":
