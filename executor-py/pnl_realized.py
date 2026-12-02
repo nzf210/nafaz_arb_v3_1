@@ -100,7 +100,8 @@ def compute_realized_pnl(
     legs, gross, priced_legs, fees, fee_data_available, entry_fees, exit_fees, fee_status = resolve_leg_pnl(
         position, unwind, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
     )
-    realized = gross if priced_legs == 2 else None
+    # Preserve PnL from confirmed closed legs; pnl_status remains incomplete unless both legs price.
+    realized = gross if priced_legs > 0 else None
     net = compute_net_pnl(realized, fees, funding_usdt, fee_data_available, funding_data_available)
     pnl_status = determine_pnl_status(priced_legs, fee_status, funding_data_available, funding_source)
 
