@@ -102,6 +102,7 @@ def _runtime_config():
             "swing_left_bars": 2, "swing_right_bars": 2,
             "candle_limit_4h": 30, "candle_limit_1h": 30,
             "candle_limit_15m": 30, "candle_limit_5m": 10, "orderbook_limit": 10,
+            "max_candle_staleness_intervals": 2,
         },
         "regime": {
             "adx_sideways_max": 10, "adx_weak_min": 15,
