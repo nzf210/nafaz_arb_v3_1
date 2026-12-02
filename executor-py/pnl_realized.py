@@ -6,16 +6,14 @@ from typing import Any, Dict, Optional
 
 from pnl_utils import (
     QTY_EPSILON, _positive, _non_negative, _convert_fee_to_usdt,
-    get_taker_fee_rate, resolve_direction, leg_entry_price, order_price, order_fee_usdt,
+    get_taker_fee_rate, resolve_direction, leg_entry_price, order_fill_price, order_fee_usdt,
 )
 
 logger = logging.getLogger(__name__)
 
 def leg_closed_qty(position: Dict[str, Any], unwind: Dict[str, Any], suffix: str) -> float:
-    qty = _positive(unwind.get(f"closed_qty_{suffix}"))
-    if qty:
-        return qty
-    return _positive(position.get("qty")) or 0.0
+    """Use only the exchange-reported close fill quantity; unknown is not full size."""
+    return _positive(unwind.get(f"closed_qty_{suffix}")) or 0.0
 
 
 def _leg_pnl(
@@ -29,11 +27,12 @@ def _leg_pnl(
 
     direction = resolve_direction(leg)
     entry = leg_entry_price(leg)
-    exit_price = order_price(order)
+    exit_price = order_fill_price(order)
     order_status = str((order or {}).get("status") or "").lower()
 
     if order_status == "already_flat":
-        return 0.0, entry, exit_price, 0.0, 0.0, 0.0, "actual", "actual", "actual"
+        # Exchange exposure being flat does not establish how it was closed or its PnL.
+        return None, entry, None, None, None, None, "missing", "missing", "missing"
 
     # 1. Resolve Exit Fee (exact from order, fallback to estimated taker fee if enabled)
     exit_fee = order_fee_usdt(order, fill_price=exit_price, symbol=leg.get("symbol"))
