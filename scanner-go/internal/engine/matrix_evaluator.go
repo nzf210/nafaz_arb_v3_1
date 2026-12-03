@@ -277,6 +277,26 @@ func ComputeMetrics(grossFunding24h, feeLegA, feeLegB, slipLegA, slipLegB, targe
 	}
 }
 
+// ComputeBasisMetrics treats basis convergence as a one-time expected spread
+// move over the configured holding horizon, then subtracts round-trip fees/slippage.
+func ComputeBasisMetrics(expectedBasisSpread, targetBasisSpread, feeLegA, feeLegB, slipLegA, slipLegB, targetHoldDays float64) (domain.SignalMetrics, bool) {
+	values := []float64{expectedBasisSpread, targetBasisSpread, feeLegA, feeLegB, slipLegA, slipLegB, targetHoldDays}
+	for _, value := range values {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return domain.SignalMetrics{}, false
+		}
+	}
+	if expectedBasisSpread <= targetBasisSpread || targetBasisSpread < 0 || feeLegA < 0 || feeLegB < 0 ||
+		slipLegA < 0 || slipLegB < 0 || targetHoldDays <= 0 {
+		return domain.SignalMetrics{}, false
+	}
+	expectedMove := expectedBasisSpread - targetBasisSpread
+	metrics := ComputeMetrics(expectedMove/targetHoldDays, feeLegA, feeLegB, slipLegA, slipLegB, targetHoldDays)
+	metrics.GrossFunding24h = 0
+	metrics.ExpectedBasisSpread = expectedBasisSpread
+	return metrics, true
+}
+
 type routeInputStamp struct {
 	bookA      *domain.OrderBookSnapshot
 	bookB      *domain.OrderBookSnapshot
