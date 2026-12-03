@@ -109,4 +109,4 @@ def test_single_leg_repair_uses_coordinated_unwind_path():
     assert len(coordinated) == 1
     repaired_position, trigger = coordinated[0]
     assert repaired_position["qty"] == 15900.0
-    assert trigger == "DRIFT_SINGLE_LEG_REPAIR"
+    assert trigger == "drift_single_leg_auto_repair"
