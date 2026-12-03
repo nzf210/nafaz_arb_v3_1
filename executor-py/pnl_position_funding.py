@@ -1,14 +1,30 @@
 """Aggregate verified funding settlements across position legs."""
 
 import logging
+import math
 import time
 from typing import Any, Dict, Optional
 
 from pnl_utils import _positive, is_spot_leg, resolve_direction, leg_entry_price
-from pnl_funding_schedule import parse_interval_hours, count_expected_settlements
+from pnl_funding_schedule import count_expected_settlements
 from pnl_funding_history import get_real_leg_funding
 
 logger = logging.getLogger(__name__)
+
+
+def _positive_interval_hours(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    raw = str(value).strip().lower()
+    if raw.endswith("h"):
+        raw = raw[:-1]
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(parsed) or parsed <= 0 or not parsed.is_integer():
+        return None
+    return int(parsed)
 
 class PositionFundingResult(tuple):
     """Backwards-compatible tuple (funding_total, all_available) with funding_source attribute."""
@@ -63,10 +79,10 @@ def calculate_position_funding(
         direction = resolve_direction(leg)
         leg_qty = _positive(leg.get("qty")) or _positive(leg.get("entry_qty")) or qty
 
-        try:
-            interval_hours = max(parse_interval_hours(leg.get("interval_hours"), 8), 1)
-        except (TypeError, ValueError, OverflowError):
-            interval_hours = 8
+        interval_hours = _positive_interval_hours(leg.get("interval_hours"))
+        if interval_hours is None:
+            all_available = False
+            continue
 
         offset_ms = 0
         if leg.get("next_funding_time") is not None:
@@ -99,12 +115,6 @@ def calculate_position_funding(
                         if isinstance(fr_res, dict):
                             if fr_res.get("fundingRate") is not None:
                                 funding_rate = float(fr_res["fundingRate"])
-                            live_int = fr_res.get("interval") or fr_res.get("intervalHours")
-                            if live_int:
-                                interval_hours = max(parse_interval_hours(live_int, interval_hours), 1)
-                            nft = fr_res.get("nextFundingTime") or fr_res.get("fundingTimestamp")
-                            if nft:
-                                offset_ms = int(nft) % (interval_hours * 3600_000)
                     except Exception as exc:
                         logger.debug("Failed to fetch funding rate for %s: %s", symbol, exc)
 
