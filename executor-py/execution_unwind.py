@@ -227,7 +227,7 @@ class UnwindMixin:
                 "fee_source_a": pnl.get("fee_source_a", "missing"),
                 "fee_source_b": pnl.get("fee_source_b", "missing"),
                 "funding_source": pnl.get("funding_source", "missing"),
-                "unwind_cost_usdt": float(result.get("unwind_cost_usdt") or 0.0),
+                "unwind_cost_usdt": result.get("unwind_cost_usdt"),
                 "pnl_legs": pnl["legs"],
             }
         )
