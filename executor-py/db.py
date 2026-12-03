@@ -1167,7 +1167,7 @@ class PostgresStore:
                         "fee_source_a": r[16] if len(r) > 16 else "missing",
                         "fee_source_b": r[17] if len(r) > 17 else "missing",
                         "funding_source": r[18] if len(r) > 18 else "missing",
-                        "unwind_cost_usdt": float(r[19] or 0.0) if len(r) > 19 else 0.0,
+                        "unwind_cost_usdt": float(r[19]) if len(r) > 19 and r[19] is not None else None,
                     }
                     for r in rows
                 ]
