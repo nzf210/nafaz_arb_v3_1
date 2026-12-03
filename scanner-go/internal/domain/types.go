@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
@@ -306,7 +307,17 @@ func (c *ScannerConfig) Validate() error {
 		return errors.New("at least one profile must be configured")
 	}
 	for _, p := range c.Profiles {
-		if p.ID == "" || p.TargetNotionalUSDT <= 0 || p.TargetHoldDays <= 0 || p.MaxBreakevenDays <= 0 {
+		values := []float64{
+			p.TargetNotionalUSDT, p.TargetHoldDays, p.MaxBreakevenDays,
+			p.MinNetDailyYield, p.MinVolume24hUSDT, p.MaxInitialBasisSpread, p.BasisTargetSpread,
+		}
+		for _, value := range values {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				return fmt.Errorf("non-finite profile config value for id %q", p.ID)
+			}
+		}
+		if p.ID == "" || p.TargetNotionalUSDT <= 0 || p.TargetHoldDays <= 0 || p.MaxBreakevenDays <= 0 ||
+			p.MinVolume24hUSDT < 0 || p.MaxInitialBasisSpread < 0 || p.BasisTargetSpread < 0 {
 			return fmt.Errorf("invalid profile config for id %q", p.ID)
 		}
 	}
