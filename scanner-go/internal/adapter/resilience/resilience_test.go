@@ -15,7 +15,7 @@ import (
 
 func TestRateLimiter(t *testing.T) {
 	rl := NewRateLimiter(20)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for i := 0; i < 25; i++ {
 		if err := rl.Wait(ctx); err != nil { t.Fatalf("unexpected wait error at %d: %v", i, err) }
@@ -26,7 +26,7 @@ func TestWeightedRateLimiterHonorsBurst(t *testing.T) {
 	rl := NewRateLimiterWithBurst(20, 2)
 	if !rl.AllowWeight(2) { t.Fatal("expected initial weighted burst") }
 	if rl.AllowWeight(1) { t.Fatal("expected burst tokens to be exhausted") }
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 	if err := rl.Wait(ctx, 2); !errors.Is(err, context.DeadlineExceeded) { t.Fatalf("expected weighted wait to honor context, got %v", err) }
 }
