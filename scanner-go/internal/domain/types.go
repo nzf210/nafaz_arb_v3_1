@@ -348,6 +348,8 @@ type ExchangeConfig struct {
 	SpotTakerFee            float64               `yaml:"spot_taker_fee"`
 	PerpTakerFee            float64               `yaml:"perp_taker_fee"`
 	RateLimitRPS            float64               `yaml:"rate_limit_rps"`
+	RateLimitBurst          float64               `yaml:"rate_limit_burst"`
+	MaxConcurrentRequests   int                   `yaml:"max_concurrent_requests"`
 	MaxRetries              int                   `yaml:"max_retries"`
 	CircuitBreakerThreshold int                   `yaml:"circuit_breaker_threshold"`
 	SymbolAllowlist         []string              `yaml:"symbol_allowlist"`
