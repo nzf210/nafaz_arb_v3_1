@@ -46,6 +46,31 @@ func BuildDefaultRegistry() *adapter.Registry {
 	return reg
 }
 
+const maxPollBasesPerTick = 8
+
+type exchangePollStats struct {
+	MatchedTargets           int   `json:"matched_targets"`
+	SelectedTargets          int   `json:"selected_targets"`
+	ScheduledTargets         int   `json:"scheduled_targets"`
+	SkippedInFlight          int   `json:"skipped_in_flight"`
+	CancelledBeforeStart     int   `json:"cancelled_before_start"`
+	BookRequests             int   `json:"book_requests"`
+	BookSuccess              int   `json:"book_success"`
+	BookErrors               int   `json:"book_errors"`
+	BookLatencyTotalMs       int64 `json:"book_latency_total_ms"`
+	BookLatencyMaxMs         int64 `json:"book_latency_max_ms"`
+	FundingRequests          int   `json:"funding_requests"`
+	FundingSuccess           int   `json:"funding_success"`
+	FundingErrors            int   `json:"funding_errors"`
+	FundingLatencyTotalMs    int64 `json:"funding_latency_total_ms"`
+	FundingLatencyMaxMs      int64 `json:"funding_latency_max_ms"`
+	CollateralRequests       int   `json:"collateral_requests"`
+	CollateralSuccess        int   `json:"collateral_success"`
+	CollateralErrors         int   `json:"collateral_errors"`
+	CollateralLatencyTotalMs int64 `json:"collateral_latency_total_ms"`
+	CollateralLatencyMaxMs   int64 `json:"collateral_latency_max_ms"`
+}
+
 type Runner struct {
 	ScannerCfg          *domain.ScannerConfig
 	ExchangesCfg        *domain.ExchangesConfig
@@ -61,6 +86,8 @@ type Runner struct {
 	lastFundingPollMs   map[string]int64
 	lastCollatPollMs    map[string]int64
 	inFlightTasks       map[string]struct{}
+	pollStatsMu         sync.Mutex
+	pollStats           map[string]*exchangePollStats
 }
 
 func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesConfig, reg *adapter.Registry, kv sink.KVStore) (*Runner, error) {
@@ -142,6 +169,67 @@ func (r *Runner) releaseTask(taskKey string) {
 	r.pollMu.Lock()
 	delete(r.inFlightTasks, taskKey)
 	r.pollMu.Unlock()
+}
+
+func (r *Runner) resetPollStats() {
+	r.pollStatsMu.Lock()
+	r.pollStats = make(map[string]*exchangePollStats)
+	r.pollStatsMu.Unlock()
+}
+
+func (r *Runner) updatePollStats(exchange string, update func(*exchangePollStats)) {
+	r.pollStatsMu.Lock()
+	defer r.pollStatsMu.Unlock()
+	if r.pollStats == nil {
+		r.pollStats = make(map[string]*exchangePollStats)
+	}
+	stats := r.pollStats[exchange]
+	if stats == nil {
+		stats = &exchangePollStats{}
+		r.pollStats[exchange] = stats
+	}
+	update(stats)
+}
+
+func (r *Runner) pollStatsSnapshot() map[string]exchangePollStats {
+	r.pollStatsMu.Lock()
+	defer r.pollStatsMu.Unlock()
+	out := make(map[string]exchangePollStats, len(r.pollStats))
+	for exchange, stats := range r.pollStats {
+		out[exchange] = *stats
+	}
+	return out
+}
+
+func (r *Runner) recordPollFetch(exchange, kind string, started time.Time, success bool) {
+	elapsed := time.Since(started).Milliseconds()
+	r.updatePollStats(exchange, func(stats *exchangePollStats) {
+		var requests, successes, failures *int
+		var totalMs, maxMs *int64
+		switch kind {
+		case "book":
+			requests, successes, failures = &stats.BookRequests, &stats.BookSuccess, &stats.BookErrors
+			totalMs, maxMs = &stats.BookLatencyTotalMs, &stats.BookLatencyMaxMs
+		case "funding":
+			requests, successes, failures = &stats.FundingRequests, &stats.FundingSuccess, &stats.FundingErrors
+			totalMs, maxMs = &stats.FundingLatencyTotalMs, &stats.FundingLatencyMaxMs
+		case "collateral":
+			requests, successes, failures = &stats.CollateralRequests, &stats.CollateralSuccess, &stats.CollateralErrors
+			totalMs, maxMs = &stats.CollateralLatencyTotalMs, &stats.CollateralLatencyMaxMs
+		default:
+			return
+		}
+		(*requests)++
+		if success {
+			(*successes)++
+		} else {
+			(*failures)++
+		}
+		*totalMs += elapsed
+		if elapsed > *maxMs {
+			*maxMs = elapsed
+		}
+	})
 }
 
 func (r *Runner) DiscoverMarkets(ctx context.Context, force bool) {
@@ -252,11 +340,14 @@ func (r *Runner) shouldPollFunding(key string, sym domain.CanonSymbol, exName st
 }
 
 func (r *Runner) PollOnce(ctx context.Context) {
+	r.resetPollStats()
+	discoveryStarted := time.Now()
 	r.DiscoverMarkets(ctx, false)
+	discoveryDuration := time.Since(discoveryStarted)
 	matchRes := r.MatchMarkets()
 
 	r.pollMu.Lock()
-	batchTargets, nextCursor := engine.SelectSynchronizedPollBatch(matchRes, r.minProfileVolume(), 8, r.batchCursor)
+	batchTargets, nextCursor := engine.SelectSynchronizedPollBatch(matchRes, r.minProfileVolume(), maxPollBasesPerTick, r.batchCursor)
 	r.batchCursor = nextCursor
 	r.pollMu.Unlock()
 
@@ -264,8 +355,16 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	if pollTimeout <= 0 {
 		pollTimeout = 2 * time.Second
 	}
+	pollStarted := time.Now()
 	pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
 	defer cancel()
+
+	selectedBases := make(map[string]struct{})
+	for _, targets := range batchTargets {
+		for _, target := range targets {
+			selectedBases[target.BaseAsset] = struct{}{}
+		}
+	}
 
 	var wg sync.WaitGroup
 	for name, ad := range r.Adapters {
@@ -274,6 +373,16 @@ func (r *Runner) PollOnce(ctx context.Context) {
 		r.scheduleExchangePoll(pollCtx, &wg, name, ad, batchTargets[name], len(fullTargets))
 	}
 	wg.Wait()
+
+	logJSON("info", "poll cycle completed", map[string]any{
+		"matched_bases":          len(matchRes.MatchedBaseAssets),
+		"selected_bases":         len(selectedBases),
+		"discovery_duration_ms":  discoveryDuration.Milliseconds(),
+		"poll_duration_ms":       time.Since(pollStarted).Milliseconds(),
+		"poll_timeout_ms":        pollTimeout.Milliseconds(),
+		"poll_deadline_exceeded": pollCtx.Err() == context.DeadlineExceeded,
+		"exchanges":               r.pollStatsSnapshot(),
+	})
 }
 
 func (r *Runner) minProfileVolume() float64 {
@@ -297,6 +406,10 @@ func (r *Runner) scheduleExchangePoll(
 	exCfg := r.ExchangesCfg.Exchanges[name]
 	caps := ad.Capabilities()
 	nowMs := time.Now().UnixMilli()
+	r.updatePollStats(name, func(stats *exchangePollStats) {
+		stats.MatchedTargets = totalMatched
+		stats.SelectedTargets = len(targets)
+	})
 
 	if caps.HasCollateralInfo && r.shouldPollCollateral(name, exCfg.Polling.CollateralIntervalSec, nowMs) {
 		colKey := "collat:" + name
@@ -318,8 +431,10 @@ func (r *Runner) scheduleExchangePoll(
 	for _, desc := range targets {
 		taskKey := name + ":" + string(desc.CanonSymbol)
 		if !r.tryAcquireTask(taskKey) {
+			r.updatePollStats(name, func(stats *exchangePollStats) { stats.SkippedInFlight++ })
 			continue
 		}
+		r.updatePollStats(name, func(stats *exchangePollStats) { stats.ScheduledTargets++ })
 		wg.Add(1)
 		go func(d domain.MarketDescriptor, key string) {
 			defer r.releaseTask(key)
@@ -327,6 +442,7 @@ func (r *Runner) scheduleExchangePoll(
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
+				r.updatePollStats(name, func(stats *exchangePollStats) { stats.CancelledBeforeStart++ })
 				wg.Done()
 				return
 			}
@@ -347,7 +463,7 @@ func (r *Runner) pollTargetDescriptor(
 ) {
 	switch desc.MarketType {
 	case domain.MarketTypeSpot:
-		r.pollSpotSymbol(ctx, wg, ad, desc.BaseAsset)
+		r.pollSpotSymbol(ctx, wg, exName, ad, desc.BaseAsset)
 	case domain.MarketTypeLinearPerp:
 		r.pollPerpSymbol(ctx, wg, exName, ad, desc.BaseAsset, pollCfg, nowMs)
 	default:
@@ -357,19 +473,25 @@ func (r *Runner) pollTargetDescriptor(
 
 func (r *Runner) pollCollateral(ctx context.Context, wg *sync.WaitGroup, ad adapter.ExchangeAdapter) {
 	defer wg.Done()
-	if col, err := ad.FetchCollateralRatio(ctx); err == nil && col != nil {
+	started := time.Now()
+	col, err := ad.FetchCollateralRatio(ctx)
+	r.recordPollFetch(ad.Name(), "collateral", started, err == nil && col != nil)
+	if err == nil && col != nil {
 		r.Store.UpdateCollateral(col)
 		_ = r.Publisher.UpdateCollateralSnapshot(ctx, col)
 	}
 }
 
-func (r *Runner) pollSpotSymbol(ctx context.Context, wg *sync.WaitGroup, ad adapter.ExchangeAdapter, base string) {
+func (r *Runner) pollSpotSymbol(ctx context.Context, wg *sync.WaitGroup, exName string, ad adapter.ExchangeAdapter, base string) {
 	defer wg.Done()
 	sym, err := domain.NewCanonSymbol(base, domain.MarketTypeSpot)
 	if err != nil {
 		return
 	}
-	if book, err := ad.FetchOrderBook(ctx, sym); err == nil && book != nil {
+	started := time.Now()
+	book, err := ad.FetchOrderBook(ctx, sym)
+	r.recordPollFetch(exName, "book", started, err == nil && book != nil)
+	if err == nil && book != nil {
 		r.Store.UpdateOrderBook(book)
 	}
 }
@@ -380,11 +502,17 @@ func (r *Runner) pollPerpSymbol(ctx context.Context, wg *sync.WaitGroup, exName 
 	if err != nil {
 		return
 	}
-	if book, err := ad.FetchOrderBook(ctx, sym); err == nil && book != nil {
+	started := time.Now()
+	book, err := ad.FetchOrderBook(ctx, sym)
+	r.recordPollFetch(exName, "book", started, err == nil && book != nil)
+	if err == nil && book != nil {
 		r.Store.UpdateOrderBook(book)
 	}
 	if r.shouldPollFunding(exName+":"+string(sym), sym, exName, pollCfg, nowMs) {
-		if fund, err := ad.FetchFundingRate(ctx, sym); err == nil && fund != nil {
+		fundingStarted := time.Now()
+		fund, fundingErr := ad.FetchFundingRate(ctx, sym)
+		r.recordPollFetch(exName, "funding", fundingStarted, fundingErr == nil && fund != nil)
+		if fundingErr == nil && fund != nil {
 			r.Store.UpdateFunding(fund)
 		}
 	}
@@ -438,8 +566,12 @@ func main() {
 	defer stop()
 
 	logJSON("info", "nafaz_arb v3.1 scanner started", map[string]any{
-		"dry_run":   scannerCfg.Engine.DryRun,
-		"exchanges": runner.Registry.Names(),
+		"dry_run":                    scannerCfg.Engine.DryRun,
+		"tick_interval_ms":           scannerCfg.Engine.TickIntervalMs,
+		"max_book_age_ms":             scannerCfg.Freshness.MaxBookAgeMs,
+		"max_funding_age_sec":         scannerCfg.Freshness.MaxFundingAgeSec,
+		"max_bases_per_poll_batch":    maxPollBasesPerTick,
+		"exchanges":                   runner.Registry.Names(),
 	})
 
 	if *onceFlag {
