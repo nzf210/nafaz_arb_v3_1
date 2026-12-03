@@ -2,6 +2,7 @@
 
 import json
 import pytest
+from unittest.mock import MagicMock
 
 from execution import (
     DeltaNeutralExecutor,
@@ -254,3 +255,54 @@ def test_canary_min_lot_missing_credentials_and_okx_posside_fallback():
     assert metrics_txt.index("negative_gross") < metrics_txt.index("low_volume")
 
 
+
+
+
+def test_watchdog_marks_missing_adl_fetch_as_unknown_without_auto_unwind():
+    client = MagicMock()
+    client.fetch_positions.side_effect = RuntimeError("exchange unavailable")
+    notifier = MagicMock()
+    unwind_callback = MagicMock()
+    watchdog = RiskWatchdog(
+        MockRedis(),
+        exchanges={"okx": client},
+        notifier=notifier,
+        unwind_callback=unwind_callback,
+    )
+    position = {
+        "base_asset": "BTC",
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT:USDT"},
+        "leg_b": {"exchange": "okx", "symbol": "BTC/USDT", "market_type": "spot"},
+    }
+
+    result = watchdog.check_adl_indicators([position])
+
+    assert result == [{
+        "base_asset": "BTC",
+        "status": "ADL_UNKNOWN",
+        "adl_rank_a": None,
+        "adl_rank_b": 0,
+        "position_adl_rank": 0,
+    }]
+    unwind_callback.assert_not_called()
+    notifier.send.assert_called_once()
+    assert "ADL STATUS UNKNOWN" in notifier.send.call_args.args[0]
+
+
+def test_watchdog_does_not_treat_missing_adl_field_as_zero():
+    client = MagicMock()
+    client.fetch_positions.return_value = [{"symbol": "BTC/USDT:USDT"}]
+    watchdog = RiskWatchdog(MockRedis(), exchanges={"okx": client})
+
+    assert watchdog._extract_leg_adl_rank({
+        "exchange": "okx",
+        "symbol": "BTC/USDT:USDT",
+    }) is None
+
+
+def test_watchdog_accepts_only_adl_ranks_one_through_five():
+    watchdog = RiskWatchdog(MockRedis())
+
+    assert watchdog._parse_position_adl({"adl": 4}) == 4
+    assert watchdog._parse_position_adl({"adl": 0}) is None
+    assert watchdog._parse_position_adl({"info": {"adlLevel": "unknown"}}) is None
