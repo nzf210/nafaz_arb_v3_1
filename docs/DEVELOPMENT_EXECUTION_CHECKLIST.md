@@ -39,6 +39,8 @@
   - [x] Require funding provenance and paginate MEXC (page number), OKX (bill cursor), and Bybit (CCXT cursor); fail closed on unverified pagination.
   - [x] Preserve unknown emergency unwind cost as NULL when no measured cost evidence exists.
   - [x] Verify unknown fee-token PnL is incomplete without fee estimation and estimated (never verified) with fallback fee rates.
+  - [x] Deduplicate exit trade-fee backfill by stable trade ID and require complete trade amount to match the closed order fill before persisting the fee.
+  - [ ] Verify historical fee-trade retrieval pagination and payload semantics for each enabled CEX; incomplete trade history must remain unavailable.
   - [ ] Add timestamped historical conversion for fee tokens outside stablecoin/base-asset support; until then retain estimated/incomplete status.
   - [ ] Complete exchange-specific fee payload and funding endpoint validation for every enabled market.
 - [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection; concurrent PostgreSQL signal claims are covered in CI.
