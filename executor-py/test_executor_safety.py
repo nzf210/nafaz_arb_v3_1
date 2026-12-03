@@ -416,3 +416,35 @@ def test_watchdog_does_not_use_partial_net_pnl_for_exit_gates():
     }
 
     assert watchdog._estimate_exit_pnl(position, curr_ms=1_700_000_000_000) is None
+
+
+
+def test_consumer_serializes_entries_sharing_an_exchange_balance():
+    from consumer import SignalConsumer
+
+    class CountingExecutor:
+        def __init__(self):
+            self.calls = 0
+
+        def execute_signal(self, *args, **kwargs):
+            self.calls += 1
+            return {"status": "FILLED_1TO1", "qty": 0.01}
+
+    redis = MockRedis()
+    signal = make_valid_signal(target_notional_usdt=20.0)
+    signal.setdefault("generated_at_ms", 1_700_000_000_000)
+    signal["expires_at_ms"] = signal["generated_at_ms"] + 10_000
+    redis.set("core:balance_lock:okx", "another-signal", nx=True, ex=120)
+    executor = CountingExecutor()
+    consumer = SignalConsumer(
+        redis,
+        executor,
+        clock_ms=lambda: signal["generated_at_ms"] + 1,
+    )
+
+    result = consumer.process_signal(signal)
+
+    assert result["status"] == "REJECTED"
+    assert result["reason"] == "exchange_balance_lock_busy"
+    assert executor.calls == 0
+    assert redis.get("core:lock:BTC") is None
