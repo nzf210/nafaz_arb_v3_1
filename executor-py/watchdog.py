@@ -275,8 +275,14 @@ class RiskWatchdog(ReconcileMixin):
         verified = result.get("verified_flat") is True and status in ("UNWOUND_VERIFIED", "STALE_FLAT")
         if not verified:
             return False
-        self._finalize_position(position, result, close_reason)
-        self._unwind_attempts.pop(position.get("base_asset", ""), None)
+        if not self._finalize_position(position, result, close_reason):
+            return False
+        base_asset = position.get("base_asset", "")
+        self._unwind_attempts.pop(base_asset, None)
+        try:
+            self.redis.delete(self._unwind_state_key(base_asset))
+        except Exception as exc:
+            logger.warning("Could not clear persisted unwind retry state for %s: %s", base_asset, exc)
         return True
 
     def check_adl_indicators(self, positions: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
