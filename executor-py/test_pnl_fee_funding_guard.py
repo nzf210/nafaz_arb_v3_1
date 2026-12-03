@@ -54,6 +54,7 @@ def test_close_fee_backfill_rejects_partial_trade_fee_history():
     from execution_unwind import UnwindMixin, _aggregate_order_trade_fees
 
     client = MagicMock()
+    client.fetch_order_trades = None
     client.fetch_my_trades.return_value = [
         {"id": "trade-1", "order": "close-1", "price": 100.0, "amount": 1.0, "fee": {"cost": 0.1, "currency": "USDT"}},
         {"id": "trade-2", "order": "close-1", "price": 101.0, "amount": 1.0, "fee": None},
@@ -73,6 +74,7 @@ def test_close_fee_backfill_sums_all_supported_trade_fee_currencies():
     from execution_unwind import UnwindMixin
 
     client = MagicMock()
+    client.fetch_order_trades = None
     client.fetch_my_trades.return_value = [
         {"id": "trade-3", "order": "close-2", "price": 100.0, "amount": 1.0, "fee": {"cost": 0.1, "currency": "USDT"}},
         {"id": "trade-4", "order": "close-2", "price": 100.0, "amount": 1.0, "fee": {"cost": 0.001, "currency": "BTC"}},
@@ -230,3 +232,33 @@ def test_order_trade_fee_backfill_rejects_incomplete_fill_quantity():
     assert _aggregate_order_trade_fees(
         trades, "close-6", {"average": 100.0, "filled": 1.0}, "BTC/USDT"
     ) is None
+
+
+
+def test_close_fee_backfill_prefers_order_scoped_trade_history():
+    client = MagicMock()
+    client.fetch_order_trades.return_value = [{
+        "id": "trade-order-scoped",
+        "order": "close-7",
+        "price": 100.0,
+        "amount": 1.0,
+        "fee": {"cost": 0.1, "currency": "USDT"},
+    }]
+    mixin = UnwindMixin()
+    mixin.exchanges = {"okx": client}
+    order = {
+        "id": "close-7",
+        "timestamp": 1_700_000_000_000,
+        "filled": 1.0,
+        "average": 100.0,
+    }
+
+    mixin._refresh_close_prices(
+        order, None, {"leg_a": {"exchange": "okx", "symbol": "BTC/USDT:USDT"}}
+    )
+
+    assert order["fee"] == {"currency": "USDT", "cost": pytest.approx(0.1)}
+    client.fetch_order_trades.assert_called_once_with(
+        "close-7", "BTC/USDT:USDT", since=1_699_999_940_000, limit=100
+    )
+    client.fetch_my_trades.assert_not_called()
