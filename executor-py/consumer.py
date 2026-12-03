@@ -115,7 +115,13 @@ class SignalConsumer:
         ttl = max(int(self.lock_ttl_sec), 120)
         for exchange in exchanges:
             key = f"core:balance_lock:{exchange}"
-            if not self.redis.set(key, signal_id, nx=True, ex=ttl):
+            try:
+                locked = self.redis.set(key, signal_id, nx=True, ex=ttl)
+            except Exception as exc:
+                logger.error("Could not acquire exchange balance lock for %s: %s", exchange, exc)
+                self.release_exchange_locks(acquired, signal_id)
+                return None
+            if not locked:
                 self.release_exchange_locks(acquired, signal_id)
                 return None
             acquired.append(exchange)
