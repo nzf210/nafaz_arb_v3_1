@@ -474,3 +474,5 @@ def test_asymmetric_closed_quantities_cannot_be_verified():
 
     result = compute_realized_pnl(position, unwind)
     assert result["pnl_status"] == "incomplete"
+    assert result["realized_pnl_usdt"] is None
+    assert result["net_pnl_usdt"] is None
