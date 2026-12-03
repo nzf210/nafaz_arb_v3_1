@@ -400,6 +400,7 @@ def test_leg_b_retry_adverse_slippage_guard():
     from execution import DeltaNeutralExecutor
 
     mock_client = MagicMock()
+    mock_client.cancel_order.return_value = {"status": "canceled"}
     mock_client.create_order.return_value = {"id": "ord_limit_1", "filled": 0.0, "status": "open"}
     # Market on Exchange B has dumped: best bid is 49000 when Leg A bought at 50000 (-2.0% spread)
     mock_client.fetch_order_book.return_value = {
