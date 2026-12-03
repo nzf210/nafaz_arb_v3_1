@@ -57,6 +57,13 @@ def test_unwind_lock_prevents_concurrent_duplicate_close():
         return {"status": "UNWIND_PENDING", "verified_flat": False}
 
     watchdog = make_watchdog(unwind)
+    # A second watchdog instance shares only Redis, as separate worker processes do.
+    watchdog_peer = RiskWatchdog(
+        redis_client=watchdog.redis,
+        exchanges={},
+        notifier=Notifier(),
+        unwind_callback=unwind,
+    )
     position = {"base_asset": "MEME", "qty": 15900}
     first_result = []
     thread = threading.Thread(
@@ -67,7 +74,7 @@ def test_unwind_lock_prevents_concurrent_duplicate_close():
     thread.start()
     assert entered.wait(timeout=2)
 
-    second = watchdog._execute_unwind_and_finalize(position, "DRIFT_SINGLE_LEG_REPAIR")
+    second = watchdog_peer._execute_unwind_and_finalize(position, "DRIFT_SINGLE_LEG_REPAIR")
     assert second["status"] == "UNWIND_IN_PROGRESS"
     assert calls == ["MEME"]
 
