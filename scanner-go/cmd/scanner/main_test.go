@@ -275,3 +275,16 @@ func TestPollFetchStatsTrackSuccessAndFailure(t *testing.T) {
 		t.Fatalf("expected positive book latency measurements: %+v", stats)
 	}
 }
+
+
+func TestPollTimeoutIsIndependentFromFastEvaluationTick(t *testing.T) {
+	if got := pollTimeoutForTick(1000); got != 8*time.Second {
+		t.Fatalf("poll timeout for 1s tick = %v, want 8s", got)
+	}
+	if got := pollTimeoutForTick(2000); got != 10*time.Second {
+		t.Fatalf("poll timeout for 2s tick = %v, want 10s", got)
+	}
+	if got := pollTimeoutForTick(0); got != 8*time.Second {
+		t.Fatalf("poll timeout for invalid tick = %v, want 8s", got)
+	}
+}
