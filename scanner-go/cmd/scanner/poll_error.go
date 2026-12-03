@@ -43,7 +43,7 @@ func classifyPollFetchError(err error, success bool) string {
 	if errors.As(err, &statusProvider) {
 		code := statusProvider.HTTPStatusCode()
 		if code >= 400 && code <= 599 {
-			return "http_status_" + itoa(code)
+			return "http_status_" + strconv.Itoa(code)
 		}
 	}
 	var netErr net.Error
