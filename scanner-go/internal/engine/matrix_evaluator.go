@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"sync"
 
 	"nafaz_arb/internal/adapter"
@@ -12,6 +13,7 @@ import (
 
 var (
 	ErrInsufficientDepth = errors.New("insufficient orderbook depth for target notional")
+	ErrInvalidOrderBook    = errors.New("invalid or crossed order book")
 	ErrEmptyOrderBook    = errors.New("orderbook has no bids or asks")
 )
 
@@ -192,34 +194,40 @@ func ComputeVWAP(book *domain.OrderBookSnapshot, action domain.LegAction, target
 	if book == nil || len(book.Bids) == 0 || len(book.Asks) == 0 {
 		return VWAPResult{}, ErrEmptyOrderBook
 	}
-	if targetNotionalUSDT <= 0 {
-		return VWAPResult{}, errors.New("targetNotionalUSDT must be > 0")
+	if targetNotionalUSDT <= 0 || math.IsNaN(targetNotionalUSDT) || math.IsInf(targetNotionalUSDT, 0) {
+		return VWAPResult{}, errors.New("targetNotionalUSDT must be finite and > 0")
 	}
 
-	bestBid := book.Bids[0].Price
-	bestAsk := book.Asks[0].Price
-	if bestBid <= 0 || bestAsk <= 0 {
-		return VWAPResult{}, ErrEmptyOrderBook
+	// Exchange payloads should be price-sorted, but never rely on that assumption
+	// when calculating executable VWAP. Work on copies so shared snapshots stay immutable.
+	bids := append([]domain.OrderBookLevel(nil), book.Bids...)
+	asks := append([]domain.OrderBookLevel(nil), book.Asks...)
+	if !validOrderBookLevels(bids) || !validOrderBookLevels(asks) {
+		return VWAPResult{}, ErrInvalidOrderBook
+	}
+	sort.Slice(bids, func(i, j int) bool { return bids[i].Price > bids[j].Price })
+	sort.Slice(asks, func(i, j int) bool { return asks[i].Price < asks[j].Price })
+
+	bestBid := bids[0].Price
+	bestAsk := asks[0].Price
+	if bestBid >= bestAsk {
+		return VWAPResult{}, ErrInvalidOrderBook
 	}
 	midPrice := (bestBid + bestAsk) / 2.0
 
 	var levels []domain.OrderBookLevel
 	switch action {
 	case domain.ActionBuySpot, domain.ActionBuyLong:
-		levels = book.Asks
+		levels = asks
 	case domain.ActionSellShort:
-		levels = book.Bids
+		levels = bids
 	default:
 		return VWAPResult{}, fmt.Errorf("unsupported action %q", action)
 	}
 
 	remainingNotional := targetNotionalUSDT
 	var accumNotional, accumQty float64
-
 	for _, lvl := range levels {
-		if lvl.Price <= 0 || lvl.Quantity <= 0 {
-			continue
-		}
 		lvlNotional := lvl.Price * lvl.Quantity
 		if lvlNotional >= remainingNotional {
 			takeQty := remainingNotional / lvl.Price
@@ -239,13 +247,23 @@ func ComputeVWAP(book *domain.OrderBookSnapshot, action domain.LegAction, target
 
 	vwap := accumNotional / accumQty
 	slippage := math.Abs(vwap-midPrice) / midPrice
-
 	return VWAPResult{
 		VWAPPrice: vwap,
 		MidPrice:  midPrice,
 		Slippage:  slippage,
 		BaseQty:   accumQty,
 	}, nil
+}
+
+func validOrderBookLevels(levels []domain.OrderBookLevel) bool {
+	for _, level := range levels {
+		if level.Price <= 0 || level.Quantity <= 0 ||
+			math.IsNaN(level.Price) || math.IsInf(level.Price, 0) ||
+			math.IsNaN(level.Quantity) || math.IsInf(level.Quantity, 0) {
+			return false
+		}
+	}
+	return len(levels) > 0
 }
 
 func NormalizeGrossFunding24h(longRate float64, longIntervalHours int, isSpotLong bool, shortRate float64, shortIntervalHours int) float64 {
