@@ -313,6 +313,7 @@ def test_allow_loss_on_hold_applies_even_when_pnl_is_unavailable():
 def test_watchdog_does_not_use_partial_exit_pnl_for_profit_or_loss_gates():
     position = _basis_position()
     position["opened_at_ms"] = 1_000
+    position.pop("funding_usdt", None)
     watchdog, _store = _watchdog(
         {"min_profit_usdt": 0.0, "max_loss_usdt": 0.05},
         {"BTC/USDT:USDT": 101.0},
