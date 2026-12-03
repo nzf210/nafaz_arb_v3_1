@@ -279,3 +279,31 @@ def test_okx_order_trade_backfill_fails_closed_at_pagination_cap():
         "close-8", "BTC/USDT:USDT", since=1, limit=100,
         params={"paginate": True, "paginationCalls": 100},
     )
+
+
+@pytest.mark.parametrize("interval", [None, 0, -1, 1.5, "invalid"])
+def test_funding_is_unavailable_without_a_valid_persisted_interval(interval):
+    position = {
+        "opened_at_ms": 1_000,
+        "qty": 1.0,
+        "leg_a": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT:USDT",
+            "side": "buy",
+            "current_funding_rate": 0.001,
+            "interval_hours": interval,
+        },
+        "leg_b": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT",
+            "market_type": "spot",
+            "side": "buy",
+        },
+    }
+
+    funding, available = calculate_position_funding(
+        position, exchanges=None, curr_ms=28_801_000
+    )
+
+    assert funding is None
+    assert available is False
