@@ -134,7 +134,7 @@ class ReconcileMixin:
         # Route every repair through the same lock, retry throttle, and finalizer
         # used by auto-exit. Funding-flip confirmation is intentionally irrelevant
         # here: a one-legged position is an immediate exposure-reduction condition.
-        result = self._execute_unwind_and_finalize(repaired_pos, "DRIFT_SINGLE_LEG_REPAIR")
+        result = self._execute_unwind_and_finalize(repaired_pos, "drift_single_leg_auto_repair")
         if str(result.get("status", "")).startswith("DRY_RUN"):
             return None
         if result.get("status") == "UNWOUND_VERIFIED" and result.get("verified_flat") is True:
