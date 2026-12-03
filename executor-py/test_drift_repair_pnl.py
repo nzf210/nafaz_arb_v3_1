@@ -31,6 +31,7 @@ class RecordingStore:
                 "fees_usdt": pnl["fees_usdt"],
                 "net_pnl_usdt": pnl["net_pnl_usdt"],
                 "pnl_status": pnl["pnl_status"],
+                "pnl_legs": pnl.get("legs", {}),
                 "close_reason": close_reason,
                 "leg_a_exchange": position["leg_a"]["exchange"],
                 "leg_b_exchange": position["leg_b"]["exchange"],
@@ -101,8 +102,14 @@ def test_reconcile_flattens_single_leg_and_records_realized_pnl():
     assert store.closed_trades, "closed trade must land in history"
     trade = store.closed_trades[0]
     assert trade["close_reason"] == "drift_single_leg_auto_repair"
-    assert trade["realized_pnl_usdt"] == pytest.approx(0.05 * (99.0 - 100.0) * -1)
-    assert trade["pnl_status"] in ("verified", "estimated", "incomplete", "complete", "partial", "unavailable", "fee_unavailable", "funding_unavailable")
+    # Leg A was already flat before repair: its historical exit is unknown.
+    # Preserve the verified Leg B result, but never label one-leg PnL as paired realized PnL.
+    assert trade["realized_pnl_usdt"] is None
+    assert trade["pnl_legs"]["leg_a"]["realized_pnl_usdt"] is None
+    assert trade["pnl_legs"]["leg_b"]["realized_pnl_usdt"] == pytest.approx(
+        0.05 * (99.0 - 100.0) * -1
+    )
+    assert trade["pnl_status"] == "incomplete"
 
 
 def test_reconcile_closes_stale_flat_position_without_orders():
