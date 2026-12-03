@@ -215,10 +215,11 @@ type SignalLegs struct {
 }
 
 type SignalMetrics struct {
-	GrossFunding24h float64 `json:"gross_funding_24h"`
-	RoundTripCost   float64 `json:"round_trip_cost"`
-	NetDailyYield   float64 `json:"net_daily_yield"`
-	BreakevenDays   float64 `json:"breakeven_days"`
+	GrossFunding24h    float64 `json:"gross_funding_24h"`
+	ExpectedBasisSpread float64 `json:"expected_basis_spread,omitempty"`
+	RoundTripCost      float64 `json:"round_trip_cost"`
+	NetDailyYield      float64 `json:"net_daily_yield"`
+	BreakevenDays      float64 `json:"breakeven_days"`
 }
 
 type SignalPayload struct {
@@ -284,6 +285,7 @@ type ProfileConfig struct {
 	MinNetDailyYield      float64 `yaml:"min_net_daily_yield"`
 	MinVolume24hUSDT      float64 `yaml:"min_volume_24h_usdt"`
 	MaxInitialBasisSpread float64 `yaml:"max_initial_basis_spread"`
+	BasisTargetSpread     float64 `yaml:"basis_target_spread"`
 }
 
 type ScannerConfig struct {
