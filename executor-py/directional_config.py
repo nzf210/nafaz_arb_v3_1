@@ -147,6 +147,11 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
 
 def load_directional_config(path: str = "configs/directional_v1.yaml", enabled_override=None):
     config_path = Path(path)
+    if not config_path.is_file() and not config_path.is_absolute():
+        # Tests and local entrypoints may run from executor-py rather than repo root.
+        parent_relative = Path("..") / config_path
+        if parent_relative.is_file():
+            config_path = parent_relative
     if not config_path.is_file():
         raise FileNotFoundError(f"Directional Trading config not found: {config_path}")
     with config_path.open("r", encoding="utf-8") as handle:
