@@ -212,6 +212,7 @@ def test_pnl_status_verified_with_actual_fees_and_funding():
             "price": 50000.0,
             "entry_avg_price": 50000.0,
             "entry_fee": 1.5,
+            "entry_fee_currency": "USDT",
         },
         "leg_b": {
             "exchange": "bybit",
@@ -220,6 +221,7 @@ def test_pnl_status_verified_with_actual_fees_and_funding():
             "price": 50100.0,
             "entry_avg_price": 50100.0,
             "entry_fee": 1.5,
+            "entry_fee_currency": "USDT",
         },
     }
     result = {
