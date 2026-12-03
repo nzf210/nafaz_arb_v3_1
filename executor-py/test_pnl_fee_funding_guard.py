@@ -124,11 +124,11 @@ def _unknown_fee_realized_case(fallback_estimated_fees):
         "qty": 1.0,
         "leg_a": {
             "exchange": "okx", "symbol": "BTC/USDT", "side": "buy",
-            "market_type": "spot", "entry_price": 100.0,
+            "market_type": "spot", "entry_avg_price": 100.0,
         },
         "leg_b": {
             "exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "sell",
-            "market_type": "perp", "entry_price": 100.0,
+            "market_type": "perp", "entry_avg_price": 100.0,
         },
     }
     unwind = {
