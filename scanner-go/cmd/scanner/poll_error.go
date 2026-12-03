@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 )
 
 type httpStatusCoder interface {
@@ -35,7 +36,7 @@ func classifyPollFetchError(err error, success bool) string {
 	if errors.As(err, &statusErr) {
 		code := statusErr.StatusCode()
 		if code >= 400 && code <= 599 {
-			return "http_status_" + itoa(code)
+			return "http_status_" + strconv.Itoa(code)
 		}
 	}
 	var statusProvider httpStatusCodeProvider
@@ -50,33 +51,4 @@ func classifyPollFetchError(err error, success bool) string {
 		return "network_timeout"
 	}
 	return "other"
-}
-
-func itoa(value int) string {
-	if value == 429 {
-		return "429"
-	}
-	if value == 408 {
-		return "408"
-	}
-	if value == 500 {
-		return "500"
-	}
-	if value == 502 {
-		return "502"
-	}
-	if value == 503 {
-		return "503"
-	}
-	if value == 504 {
-		return "504"
-	}
-	// Status codes are bounded integers; avoid another dependency for formatting.
-	if value < 10 {
-		return "00" + string(rune('0'+value))
-	}
-	if value < 100 {
-		return "0" + string(rune('0'+value/10)) + string(rune('0'+value%10))
-	}
-	return string(rune('0'+value/100)) + string(rune('0'+(value/10)%10)) + string(rune('0'+value%10))
 }
