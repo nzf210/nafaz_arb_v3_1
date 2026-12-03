@@ -4,7 +4,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from pnl import resolve_funding_usdt, calculate_position_funding
-from execution_unwind import _aggregate_order_trade_fees
+from execution_unwind import UnwindMixin, _aggregate_order_trade_fees
 
 
 def test_funding_amount_without_provenance_is_not_treated_as_settlement():
