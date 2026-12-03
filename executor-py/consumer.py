@@ -300,6 +300,7 @@ class SignalConsumer:
             "profile_id": signal["profile_id"],
             "qty": qty,
             "opened_at_ms": int(result["opened_at_ms"]),
+            "recovery_required": result.get("status") in {"UNWIND_PENDING", "ENTRY_STATE_UNKNOWN"},
             "leg_a": {
                 **leg_a,
                 "interval_hours": signal["legs"]["leg_a"].get("interval_hours", 8),
