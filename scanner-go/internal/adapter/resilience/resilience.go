@@ -341,11 +341,12 @@ func (c *Client) GetJSONWithWeight(ctx context.Context, rawURL string, weight fl
 		if err := c.breaker.Allow(); err != nil {
 			return nil, 0, err
 		}
-		if err := c.acquire(ctx); err != nil {
+		// Reserve the rate-limit token before taking a scarce HTTP slot. Waiting
+		// for pacing must not block unrelated requests from using free slots.
+		if err := c.rateLimiter.Wait(ctx, weight); err != nil {
 			return nil, 0, err
 		}
-		if err := c.rateLimiter.Wait(ctx, weight); err != nil {
-			c.release()
+		if err := c.acquire(ctx); err != nil {
 			return nil, 0, err
 		}
 
