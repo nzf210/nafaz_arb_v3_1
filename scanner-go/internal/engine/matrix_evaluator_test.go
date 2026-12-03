@@ -440,3 +440,31 @@ func TestMatrixEvaluatorRejectsFutureAndInvalidSnapshots(t *testing.T) {
 		t.Fatal("non-finite collateral ratio must be rejected")
 	}
 }
+
+
+
+func TestComputeBasisMetricsIncludesRoundTripCosts(t *testing.T) {
+	metrics, ok := ComputeBasisMetrics(0.006, 0.001, 0.0005, 0.0005, 0.0001, 0.0001, 1.0)
+	if !ok {
+		t.Fatal("expected valid basis metrics")
+	}
+	if !almostEqual(metrics.ExpectedBasisSpread, 0.006, 1e-12) {
+		t.Fatalf("expected basis spread 0.006, got %.8f", metrics.ExpectedBasisSpread)
+	}
+	if !almostEqual(metrics.RoundTripCost, 0.0024, 1e-12) {
+		t.Fatalf("expected round-trip cost 0.0024, got %.8f", metrics.RoundTripCost)
+	}
+	if !almostEqual(metrics.NetDailyYield, 0.0026, 1e-12) {
+		t.Fatalf("expected net daily yield 0.0026, got %.8f", metrics.NetDailyYield)
+	}
+	if !almostEqual(metrics.BreakevenDays, 0.48, 1e-12) {
+		t.Fatalf("expected breakeven 0.48 days, got %.8f", metrics.BreakevenDays)
+	}
+
+	if _, ok := ComputeBasisMetrics(0.001, 0.001, 0.0005, 0.0005, 0, 0, 1); ok {
+		t.Fatal("basis at target must not create a convergence signal")
+	}
+	if _, ok := ComputeBasisMetrics(0.006, 0.001, -0.0001, 0.0005, 0, 0, 1); ok {
+		t.Fatal("negative fee input must be rejected")
+	}
+}
