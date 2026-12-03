@@ -85,16 +85,24 @@ def _aggregate_order_trade_fees(
 
 
 def _fetch_close_order_trades(
-    client: Any, order_id: Any, symbol: str, since_ms: int
+    client: Any, exchange_id: str, order_id: Any, symbol: str, since_ms: int
 ) -> Optional[list]:
-    """Prefer exchange-native order-scoped trade history, then fall back to account trades."""
+    """Prefer order-scoped history and use OKX cursor pagination when supported."""
     fetch_order_trades = getattr(client, "fetch_order_trades", None)
     if callable(fetch_order_trades):
+        params = (
+            {"paginate": True, "paginationCalls": 100}
+            if exchange_id.lower() == "okx" else {}
+        )
         try:
             trades = fetch_order_trades(
-                order_id, symbol, since=since_ms, limit=100
+                order_id, symbol, since=since_ms, limit=100, params=params
             )
-            if isinstance(trades, list) and trades:
+            if not isinstance(trades, list):
+                return None
+            if exchange_id.lower() == "okx" and len(trades) >= 10_000:
+                return None
+            if trades:
                 return trades
         except Exception as exc:
             logger.debug("Order-scoped trade history unavailable for %s: %s", symbol, exc)
@@ -339,7 +347,8 @@ class UnwindMixin:
                     order_timestamp = _normalize_timestamp_ms(order.get("timestamp"))
                     if order_id and order_timestamp is not None:
                         trades = _fetch_close_order_trades(
-                            client, order_id, symbol, max(0, order_timestamp - 60_000)
+                            client, str(leg.get("exchange") or ""), order_id, symbol,
+                            max(0, order_timestamp - 60_000)
                         )
                         total_fee = _aggregate_order_trade_fees(
                             trades, order_id, order, symbol
