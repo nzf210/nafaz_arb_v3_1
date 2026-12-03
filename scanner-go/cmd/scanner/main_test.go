@@ -250,3 +250,27 @@ func jsonNumber(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestPollFetchStatsTrackSuccessAndFailure(t *testing.T) {
+	runner := &Runner{}
+	runner.resetPollStats()
+
+	started := time.Now().Add(-10 * time.Millisecond)
+	runner.recordPollFetch("okx", "book", started, true)
+	runner.recordPollFetch("okx", "book", started, false)
+	runner.recordPollFetch("okx", "funding", started, false)
+
+	stats, ok := runner.pollStatsSnapshot()["okx"]
+	if !ok {
+		t.Fatal("expected OKX poll stats")
+	}
+	if stats.BookRequests != 2 || stats.BookSuccess != 1 || stats.BookErrors != 1 {
+		t.Fatalf("unexpected book stats: %+v", stats)
+	}
+	if stats.FundingRequests != 1 || stats.FundingSuccess != 0 || stats.FundingErrors != 1 {
+		t.Fatalf("unexpected funding stats: %+v", stats)
+	}
+	if stats.BookLatencyTotalMs <= 0 || stats.BookLatencyMaxMs <= 0 {
+		t.Fatalf("expected positive book latency measurements: %+v", stats)
+	}
+}
