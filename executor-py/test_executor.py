@@ -238,7 +238,7 @@ def test_partial_fill_leg_a_adjusts_leg_b_1to1():
     assert ex_bybit.orders[0]["amount"] == pytest.approx(0.012)
 
 
-def test_leg_b_failure_triggers_emergency_unwind_on_leg_a():
+def test_leg_b_uncertain_submission_requires_reconciliation_without_blind_unwind():
     ex_okx = MockExchange("okx", fill_ratio=1.0)
     ex_bybit = MockExchange("bybit", fail_create=True)
     alerts = []
@@ -250,15 +250,13 @@ def test_leg_b_failure_triggers_emergency_unwind_on_leg_a():
     sig = make_valid_signal(target_notional_usdt=1000.2)
     res = executor.execute_signal(sig)
 
-    assert res["status"] == "EMERGENCY_UNWOUND"
-    assert res["unwound_qty_a"] == pytest.approx(res["qty_filled_a"])
-    # okx should have 2 orders: initial limit buy and emergency market sell
-    assert len(ex_okx.orders) == 2
+    assert res["status"] == "ENTRY_RECONCILIATION_REQUIRED"
+    assert res["reason"] == "entry_order_submission_uncertain"
+    # The second exchange may have accepted the order despite a timeout. Do not
+    # retry or blindly unwind until its final state is reconciled.
+    assert len(ex_okx.orders) == 1
     assert ex_okx.orders[0]["side"] == "buy"
-    assert ex_okx.orders[1]["type"] == "market"
-    assert ex_okx.orders[1]["side"] == "sell"
-    assert ex_okx.orders[1]["amount"] == pytest.approx(res["qty_filled_a"])
-    assert any("Emergency unwind" in a for a in alerts)
+    assert alerts == []
 
 
 def test_unwind_route_closes_both_legs():
