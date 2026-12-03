@@ -381,3 +381,55 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		t.Fatalf("expected 0 new rejections on unchanged round-robin snapshots, got %v", delta2)
 	}
 }
+
+
+func TestComputeVWAP_RejectsMalformedOrderBooks(t *testing.T) {
+	valid := &domain.OrderBookSnapshot{
+		Bids: []domain.OrderBookLevel{{Price: 100, Quantity: 2}, {Price: 99, Quantity: 2}},
+		Asks: []domain.OrderBookLevel{{Price: 101, Quantity: 2}, {Price: 102, Quantity: 2}},
+	}
+	cases := []struct {
+		name string
+		mutate func(*domain.OrderBookSnapshot)
+	}{
+		{name: "crossed book", mutate: func(b *domain.OrderBookSnapshot) { b.Asks[0].Price = 99 }},
+		{name: "unsorted bids", mutate: func(b *domain.OrderBookSnapshot) { b.Bids[1].Price = 101 }},
+		{name: "nan ask", mutate: func(b *domain.OrderBookSnapshot) { b.Asks[0].Price = math.NaN() }},
+		{name: "infinite quantity", mutate: func(b *domain.OrderBookSnapshot) { b.Bids[0].Quantity = math.Inf(1) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			book := &domain.OrderBookSnapshot{
+				Bids: append([]domain.OrderBookLevel(nil), valid.Bids...),
+				Asks: append([]domain.OrderBookLevel(nil), valid.Asks...),
+			}
+			tc.mutate(book)
+			if _, err := ComputeVWAP(book, domain.ActionBuyLong, 100); err == nil {
+				t.Fatal("expected malformed orderbook to be rejected")
+			}
+		})
+	}
+}
+
+func TestMarketDataFreshness_RejectsFutureAndMissingTimestamps(t *testing.T) {
+	ev := &MatrixEvaluator{cfg: &domain.ScannerConfig{
+		Freshness: domain.FreshnessConfig{
+			MaxBookAgeMs: 1000, MaxFundingAgeSec: 10, MaxCollateralAgeSec: 10,
+		},
+	}}
+	now := int64(100_000)
+	if ev.isBookFresh(&domain.OrderBookSnapshot{TimestampMs: now + 1}, now) {
+		t.Fatal("future orderbook timestamp must be rejected")
+	}
+	if ev.isFundingFresh(&domain.FundingSnapshot{TimestampMs: now + 1}, now) {
+		t.Fatal("future funding timestamp must be rejected")
+	}
+	if ev.isCollateralFresh(&domain.CollateralSnapshot{TimestampMs: now + 1}, now) {
+		t.Fatal("future collateral timestamp must be rejected")
+	}
+	if ev.isBookFresh(&domain.OrderBookSnapshot{TimestampMs: 0}, now) ||
+		ev.isFundingFresh(&domain.FundingSnapshot{TimestampMs: 0}, now) ||
+		ev.isCollateralFresh(&domain.CollateralSnapshot{TimestampMs: 0}, now) {
+		t.Fatal("missing timestamps must be rejected")
+	}
+}
