@@ -36,6 +36,7 @@ def _aggregate_order_trade_fees(
 
     seen: Dict[str, tuple] = {}
     total_fee = 0.0
+    total_filled = 0.0
     for trade in matched:
         info = trade.get("info") if isinstance(trade.get("info"), dict) else {}
         trade_id = trade.get("id") or info.get("tradeId") or info.get("execId")
@@ -46,6 +47,7 @@ def _aggregate_order_trade_fees(
             fee.get("cost") if isinstance(fee, dict) else None,
             fee.get("currency") if isinstance(fee, dict) else None,
             trade.get("price"),
+            trade.get("amount"),
         )
         key = str(trade_id)
         if key in seen:
@@ -60,10 +62,25 @@ def _aggregate_order_trade_fees(
             return None
         if not math.isfinite(price) or price <= 0:
             return None
+        try:
+            trade_amount = float(trade.get("amount"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(trade_amount) or trade_amount <= 0:
+            return None
         converted = order_fee_usdt(trade, fill_price=price, symbol=symbol)
         if converted is None:
             return None
         total_fee += converted
+        total_filled += trade_amount
+    try:
+        order_filled = float(order.get("filled"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(order_filled) or order_filled <= 0:
+        return None
+    if not math.isclose(total_filled, order_filled, rel_tol=1e-8, abs_tol=1e-10):
+        return None
     return total_fee if seen else None
 
 
