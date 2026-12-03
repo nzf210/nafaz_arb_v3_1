@@ -285,7 +285,8 @@ def compute_realized_pnl(
     legs, gross, priced_legs, fees, fee_data_available, entry_fees, exit_fees, fee_status = resolve_leg_pnl(
         position, unwind, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
     )
-    realized = gross if priced_legs else None
+    # A delta-neutral route is only realized when both legs have matched close data.
+    realized = gross if priced_legs == 2 else None
     net = compute_net_pnl(realized, fees, funding_usdt, fee_data_available, funding_data_available)
     pnl_status = determine_pnl_status(priced_legs, fee_status, funding_data_available, funding_source)
 
