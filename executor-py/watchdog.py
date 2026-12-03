@@ -209,15 +209,39 @@ class RiskWatchdog(ReconcileMixin):
             self._margin_status[ex_name] = statuses[ex_name]
         return statuses
 
+    def _unwind_state_key(self, base_asset: str) -> str:
+        return f"core:unwind_retry:{base_asset}"
+
+    def _load_unwind_attempt_state(self, base_asset: str) -> tuple[int, int]:
+        if base_asset in self._unwind_attempts:
+            return self._unwind_attempts[base_asset]
+        try:
+            raw = self.redis.get(self._unwind_state_key(base_asset))
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            if raw:
+                data = json.loads(raw)
+                state = (max(0, int(data.get("attempts", 0))), max(0, int(data.get("last_ms", 0))))
+                self._unwind_attempts[base_asset] = state
+                return state
+        except Exception as exc:
+            logger.warning("Could not load persisted unwind retry state for %s: %s", base_asset, exc)
+        return (0, 0)
+
     def _unwind_attempt_allowed(self, base_asset: str) -> bool:
-        attempts, last_ms = self._unwind_attempts.get(base_asset, (0, 0))
+        attempts, last_ms = self._load_unwind_attempt_state(base_asset)
         if attempts == 0:
             return True
         return int(time.time() * 1000) - last_ms >= UNWIND_RETRY_INTERVAL_MS
 
     def _register_unwind_attempt(self, base_asset: str) -> int:
-        attempts = self._unwind_attempts.get(base_asset, (0, 0))[0] + 1
-        self._unwind_attempts[base_asset] = (attempts, int(time.time() * 1000))
+        attempts = self._load_unwind_attempt_state(base_asset)[0] + 1
+        last_ms = int(time.time() * 1000)
+        self._unwind_attempts[base_asset] = (attempts, last_ms)
+        try:
+            self.redis.set(self._unwind_state_key(base_asset), json.dumps({"attempts": attempts, "last_ms": last_ms}))
+        except Exception as exc:
+            logger.warning("Could not persist unwind retry state for %s: %s", base_asset, exc)
         return attempts
 
     def _execute_unwind_and_finalize(self, position: Dict[str, Any], trigger: str) -> Dict[str, Any]:
@@ -422,13 +446,4 @@ class RiskWatchdog(ReconcileMixin):
     ) -> None:
         if self.db_store is not None and hasattr(self.db_store, "close_active_position"):
             self.db_store.close_active_position(base_asset, realized_pnl_usdt, close_reason)
-        raw = self.redis.get(REDIS_POSITIONS_KEY)
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        if not raw:
-            return
-        try:
-            positions = [p for p in json.loads(raw) if p.get("base_asset") != base_asset]
-            self.redis.set(REDIS_POSITIONS_KEY, json.dumps(positions))
-        except Exception:
-            pass
+        self._remove_position_from_redis(base_asset)
