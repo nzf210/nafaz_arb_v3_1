@@ -286,6 +286,7 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 				MinNetDailyYield:      0.001,
 				MinVolume24hUSDT:      1_000_000,
 				MaxInitialBasisSpread: 0.02,
+				BasisTargetSpread:     0.001,
 			},
 		},
 	}
@@ -319,8 +320,8 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		CanonSymbol:   "ETH/USDT:USDT",
 		RawSymbol:     "ETHUSDT",
 		MarketType:    domain.MarketTypeLinearPerp,
-		Bids:          []domain.OrderBookLevel{{Price: 2000.4, Quantity: 10}},
-		Asks:          []domain.OrderBookLevel{{Price: 2000.6, Quantity: 10}},
+		Bids:          []domain.OrderBookLevel{{Price: 2008.4, Quantity: 10}},
+		Asks:          []domain.OrderBookLevel{{Price: 2008.6, Quantity: 10}},
 		Volume24hUSDT: 25_000_000,
 		TimestampMs:   nowMs - 200,
 	})
