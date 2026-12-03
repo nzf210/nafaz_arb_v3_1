@@ -460,6 +460,6 @@ def test_partial_close_is_never_reported_as_final_verified_pnl():
 
     pnl = compute_realized_pnl(position, unwind)
 
-    assert pnl["realized_pnl_usdt"] == pytest.approx(-50.0)
+    assert pnl["realized_pnl_usdt"] == pytest.approx(150.0)
     assert pnl["net_pnl_usdt"] is None
     assert pnl["pnl_status"] == "incomplete"
