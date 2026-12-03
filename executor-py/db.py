@@ -260,6 +260,10 @@ class PostgresStore:
                         opened_at_ms,
                     ),
                 )
+                if getattr(cur, "rowcount", None) == 0:
+                    raise RuntimeError(
+                        f"Refusing to overwrite an existing OPEN position for {signal.get('base_asset')}"
+                    )
 
     def has_open_position(self, base_asset: str) -> bool:
         for pos in self.load_active_positions():
