@@ -115,6 +115,44 @@ def opposite_side(side: str) -> str:
     return "sell" if side.lower() == "buy" else "buy"
 
 
+def _resolve_entry_order_fees(
+    client: Any, exchange: str, symbol: str, order: Optional[Dict[str, Any]]
+) -> tuple[Optional[float], str]:
+    """Resolve all retry-attempt fees; never count only the last partial order."""
+    if not isinstance(order, dict):
+        return None, "missing"
+    attempts = order.get("attempt_orders")
+    if not isinstance(attempts, list) or not attempts:
+        attempts = [order]
+    total = 0.0
+    source = "actual"
+    for attempt_order in attempts:
+        if not isinstance(attempt_order, dict):
+            return None, "missing"
+        fee = order_fee_usdt(
+            attempt_order,
+            fill_price=attempt_order.get("average"),
+            symbol=symbol,
+        )
+        if fee is None:
+            order_id = attempt_order.get("id")
+            since_ms = attempt_order.get("timestamp") or (
+                int(time.time() * 1000) - 15_000
+            )
+            trades = _fetch_close_order_trades(
+                client, exchange, order_id, symbol, since_ms
+            )
+            fee = _aggregate_order_trade_fees(
+                trades, order_id, attempt_order, symbol, client=client
+            )
+        if fee is None:
+            return None, "missing"
+        total += fee
+        if attempt_order.get("fee_source") == "historical_conversion":
+            source = "historical_conversion"
+    return total, source
+
+
 class DeltaNeutralExecutor(UnwindMixin):
     """Executes 1:1 delta-neutral dual-leg routes with partial-fill & unwind protection."""
 
@@ -492,39 +530,12 @@ class DeltaNeutralExecutor(UnwindMixin):
         average_a = resolve_fill_price(self.exchanges.get(leg_a["exchange"]), sym_a, order_a)
         average_b = resolve_fill_price(self.exchanges.get(leg_b["exchange"]), sym_b, order_b) if order_b else None
 
-        fee_a = order_fee_usdt(order_a, fill_price=average_a, symbol=sym_a)
-        fee_source_a = "actual" if fee_a is not None else "missing"
-        if fee_a is None:
-            try:
-                order_id_a = order_a.get("id")
-                since_a = order_a.get("timestamp") or (int(time.time() * 1000) - 15_000)
-                trades_a = _fetch_close_order_trades(
-                    client_a, str(leg_a["exchange"]), order_id_a, sym_a, since_a
-                )
-                fee_a = _aggregate_order_trade_fees(
-                    trades_a, order_id_a, order_a, sym_a, client=client_a
-                )
-                if fee_a is not None:
-                    fee_source_a = order_a.get("fee_source") or "actual"
-            except Exception as exc:
-                logger.debug("Failed to backfill entry fee for leg_a: %s", exc)
-
-        fee_b = order_fee_usdt(order_b, fill_price=average_b, symbol=sym_b)
-        fee_source_b = "actual" if fee_b is not None else "missing"
-        if fee_b is None and isinstance(order_b, dict):
-            try:
-                order_id_b = order_b.get("id")
-                since_b = order_b.get("timestamp") or (int(time.time() * 1000) - 15_000)
-                trades_b = _fetch_close_order_trades(
-                    client_b, str(leg_b["exchange"]), order_id_b, sym_b, since_b
-                )
-                fee_b = _aggregate_order_trade_fees(
-                    trades_b, order_id_b, order_b, sym_b, client=client_b
-                )
-                if fee_b is not None:
-                    fee_source_b = order_b.get("fee_source") or "actual"
-            except Exception as exc:
-                logger.debug("Failed to backfill entry fee for leg_b: %s", exc)
+        fee_a, fee_source_a = _resolve_entry_order_fees(
+            client_a, str(leg_a["exchange"]), sym_a, order_a
+        )
+        fee_b, fee_source_b = _resolve_entry_order_fees(
+            client_b, str(leg_b["exchange"]), sym_b, order_b
+        )
 
         if self.notifier:
             self.notifier(f"[EXEC] {status} {signal['base_asset']} qty={filled_a}")
