@@ -146,7 +146,7 @@ def test_unknown_fill_state_aborts_instead_of_assuming_hedge():
     executor = DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit})
     res = executor.execute_signal(make_valid_signal(target_notional_usdt=1000.2), dry_run=False)
 
-    assert res["status"] == "ABORTED_ZERO_FILL_A"
+    assert res["status"] == "ENTRY_STATE_UNKNOWN"
     assert res["qty_filled_a"] == 0.0
     assert len(ex_bybit.orders) == 0
 
