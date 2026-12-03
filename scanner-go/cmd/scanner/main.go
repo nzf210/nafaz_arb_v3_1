@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"flag"
 	"fmt"
 	"os"
@@ -56,17 +58,20 @@ type exchangePollStats struct {
 	CancelledBeforeStart     int   `json:"cancelled_before_start"`
 	BookRequests             int   `json:"book_requests"`
 	BookSuccess              int   `json:"book_success"`
-	BookErrors               int   `json:"book_errors"`
+	BookErrors               int            `json:"book_errors"`
+	BookErrorReasons         map[string]int `json:"book_error_reasons,omitempty"`
 	BookLatencyTotalMs       int64 `json:"book_latency_total_ms"`
 	BookLatencyMaxMs         int64 `json:"book_latency_max_ms"`
 	FundingRequests          int   `json:"funding_requests"`
 	FundingSuccess           int   `json:"funding_success"`
-	FundingErrors            int   `json:"funding_errors"`
+	FundingErrors            int            `json:"funding_errors"`
+	FundingErrorReasons      map[string]int `json:"funding_error_reasons,omitempty"`
 	FundingLatencyTotalMs    int64 `json:"funding_latency_total_ms"`
 	FundingLatencyMaxMs      int64 `json:"funding_latency_max_ms"`
 	CollateralRequests       int   `json:"collateral_requests"`
 	CollateralSuccess        int   `json:"collateral_success"`
-	CollateralErrors         int   `json:"collateral_errors"`
+	CollateralErrors         int            `json:"collateral_errors"`
+	CollateralErrorReasons   map[string]int `json:"collateral_error_reasons,omitempty"`
 	CollateralLatencyTotalMs int64 `json:"collateral_latency_total_ms"`
 	CollateralLatencyMaxMs   int64 `json:"collateral_latency_max_ms"`
 }
@@ -201,21 +206,25 @@ func (r *Runner) pollStatsSnapshot() map[string]exchangePollStats {
 	return out
 }
 
-func (r *Runner) recordPollFetch(exchange, kind string, started time.Time, success bool) {
+func (r *Runner) recordPollFetch(exchange, kind string, started time.Time, success bool, fetchErr error) {
 	elapsed := time.Since(started).Milliseconds()
 	r.updatePollStats(exchange, func(stats *exchangePollStats) {
 		var requests, successes, failures *int
 		var totalMs, maxMs *int64
+		var errorReasons *map[string]int
 		switch kind {
 		case "book":
 			requests, successes, failures = &stats.BookRequests, &stats.BookSuccess, &stats.BookErrors
 			totalMs, maxMs = &stats.BookLatencyTotalMs, &stats.BookLatencyMaxMs
+			errorReasons = &stats.BookErrorReasons
 		case "funding":
 			requests, successes, failures = &stats.FundingRequests, &stats.FundingSuccess, &stats.FundingErrors
 			totalMs, maxMs = &stats.FundingLatencyTotalMs, &stats.FundingLatencyMaxMs
+			errorReasons = &stats.FundingErrorReasons
 		case "collateral":
 			requests, successes, failures = &stats.CollateralRequests, &stats.CollateralSuccess, &stats.CollateralErrors
 			totalMs, maxMs = &stats.CollateralLatencyTotalMs, &stats.CollateralLatencyMaxMs
+			errorReasons = &stats.CollateralErrorReasons
 		default:
 			return
 		}
@@ -224,6 +233,11 @@ func (r *Runner) recordPollFetch(exchange, kind string, started time.Time, succe
 			(*successes)++
 		} else {
 			(*failures)++
+			reason := classifyPollFetchError(fetchErr, success)
+			if *errorReasons == nil {
+				*errorReasons = make(map[string]int)
+			}
+			(*errorReasons)[reason]++
 		}
 		*totalMs += elapsed
 		if elapsed > *maxMs {
@@ -475,7 +489,7 @@ func (r *Runner) pollCollateral(ctx context.Context, wg *sync.WaitGroup, ad adap
 	defer wg.Done()
 	started := time.Now()
 	col, err := ad.FetchCollateralRatio(ctx)
-	r.recordPollFetch(ad.Name(), "collateral", started, err == nil && col != nil)
+	r.recordPollFetch(ad.Name(), "collateral", started, err == nil && col != nil, err)
 	if err == nil && col != nil {
 		r.Store.UpdateCollateral(col)
 		_ = r.Publisher.UpdateCollateralSnapshot(ctx, col)
@@ -490,7 +504,7 @@ func (r *Runner) pollSpotSymbol(ctx context.Context, wg *sync.WaitGroup, exName 
 	}
 	started := time.Now()
 	book, err := ad.FetchOrderBook(ctx, sym)
-	r.recordPollFetch(exName, "book", started, err == nil && book != nil)
+	r.recordPollFetch(exName, "book", started, err == nil && book != nil, err)
 	if err == nil && book != nil {
 		r.Store.UpdateOrderBook(book)
 	}
@@ -511,7 +525,7 @@ func (r *Runner) pollPerpSymbol(ctx context.Context, wg *sync.WaitGroup, exName 
 	if r.shouldPollFunding(exName+":"+string(sym), sym, exName, pollCfg, nowMs) {
 		fundingStarted := time.Now()
 		fund, fundingErr := ad.FetchFundingRate(ctx, sym)
-		r.recordPollFetch(exName, "funding", fundingStarted, fundingErr == nil && fund != nil)
+		r.recordPollFetch(exName, "funding", fundingStarted, fundingErr == nil && fund != nil, fundingErr)
 		if fundingErr == nil && fund != nil {
 			r.Store.UpdateFunding(fund)
 		}
