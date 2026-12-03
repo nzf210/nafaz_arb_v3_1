@@ -124,3 +124,22 @@ def test_spot_reduce_refuses_to_sell_pre_existing_inventory():
     with pytest.raises(RuntimeError, match="bot-owned spot inventory is insufficient"):
         adapter.reduce_position("BTC/USDT", "LONG", 0.01, 0.005)
     assert exchange.orders == []
+
+
+
+def test_reduce_position_canceled_order_refetch_uses_requested_quantity():
+    class PendingReduce(FakeExchange):
+        def create_order(self, symbol, order_type, side, amount, price, params):
+            order = super().create_order(symbol, order_type, side, amount, price, params)
+            order["status"] = "open"
+            order["filled"] = amount * 0.5
+            return order
+
+    exchange = PendingReduce()
+    adapter = CCXTDirectionalOrderAdapter(exchange, "linear_perpetual")
+
+    order = adapter.reduce_position("BTC/USDT:USDT", "SHORT", 0.01)
+
+    assert order.status == "canceled"
+    assert order.filled_quantity == pytest.approx(0.005)
+    assert exchange.orders[-1]["info"]["reduceOnly"] is True
