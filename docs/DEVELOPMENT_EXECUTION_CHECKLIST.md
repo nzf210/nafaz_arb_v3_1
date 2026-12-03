@@ -44,6 +44,7 @@
   - [ ] Add timestamped historical conversion for fee tokens outside stablecoin/base-asset support; until then retain estimated/incomplete status.
   - [x] Validate CCXT funding-history mappings against MEXC, OKX, and Bybit endpoint contracts; malformed funding rows are rejected, and incomplete windows remain unavailable.
   - [x] Require explicit positive `interval_hours` for perpetual legs at the Go signal boundary and Python consumer; spot legs are exempt.
+  - [x] Reject missing or invalid persisted perpetual-leg intervals in funding PnL math instead of silently assuming an 8-hour cycle.
   - [x] Validate exchange-specific funding and fee-history payload contracts for enabled OKX/MEXC markets; Bybit remains disabled in `configs/exchanges.yaml` but its funding history uses bounded 7-day windows.
 - [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection; concurrent PostgreSQL signal claims are covered in CI.
 - [ ] Confirm kill-switch blocks new entries but never blocks monitoring or exits.
