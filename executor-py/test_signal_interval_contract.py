@@ -37,7 +37,7 @@ def test_signal_schema_accepts_explicit_positive_intervals():
     validate_signal_schema(_signal())
 
 
-@pytest.mark.parametrize("interval", [None, 0, -1, 1.5, "invalid", True])
+@pytest.mark.parametrize("interval", [None, 0, -1, 1.5, "8", "invalid", True])
 def test_signal_schema_rejects_missing_or_invalid_funding_interval(interval):
     with pytest.raises(ValueError, match="interval_hours"):
         validate_signal_schema(_signal(interval_a=interval))
