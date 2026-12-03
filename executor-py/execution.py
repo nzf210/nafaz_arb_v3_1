@@ -8,6 +8,7 @@ import time
 from typing import Any, Callable, Dict, Optional
 
 from execution_unwind import UnwindMixin
+from pnl_fee_conversion import convert_fee_to_usdt_historically
 from pnl import _convert_fee_to_usdt, order_fee_usdt, resolve_fill_price, get_taker_fee_rate
 
 logger = logging.getLogger(__name__)
@@ -456,7 +457,8 @@ class DeltaNeutralExecutor(UnwindMixin):
         average_a = resolve_fill_price(self.exchanges.get(leg_a["exchange"]), sym_a, order_a)
         average_b = resolve_fill_price(self.exchanges.get(leg_b["exchange"]), sym_b, order_b) if order_b else None
 
-        fee_a = order_fee_usdt(order_a)
+        fee_a = order_fee_usdt(order_a, fill_price=average_a, symbol=sym_a)
+        fee_source_a = "actual" if fee_a is not None else "missing"
         if fee_a is None and hasattr(client_a, "fetch_my_trades"):
             try:
                 order_id_a = order_a.get("id")
@@ -466,23 +468,34 @@ class DeltaNeutralExecutor(UnwindMixin):
                 if match_trades_a:
                     total_fee_a = 0.0
                     all_conv_a = True
+                    historical_a = False
                     for t in match_trades_a:
                         fee_obj = t.get("fee")
-                        if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
-                            cost = float(fee_obj["cost"])
-                            curr = fee_obj.get("currency")
-                            t_price = float(t.get("price") or average_a or price_a or 0.0)
-                            converted = _convert_fee_to_usdt(cost, curr, t_price, sym_a)
-                            if converted is not None:
-                                total_fee_a += converted
-                            else:
+                        if not isinstance(fee_obj, dict) or fee_obj.get("cost") is None:
+                            all_conv_a = False
+                            break
+                        cost = float(fee_obj["cost"])
+                        curr = fee_obj.get("currency")
+                        t_price = float(t.get("price") or average_a or price_a or 0.0)
+                        converted = _convert_fee_to_usdt(cost, curr, t_price, sym_a)
+                        if converted is None:
+                            historical = convert_fee_to_usdt_historically(
+                                client_a, cost, curr, t.get("timestamp")
+                            )
+                            if historical is None:
                                 all_conv_a = False
+                                break
+                            converted, source = historical
+                            historical_a |= source == "historical_conversion"
+                        total_fee_a += converted
                     if all_conv_a:
                         fee_a = total_fee_a
+                        fee_source_a = "historical_conversion" if historical_a else "actual"
             except Exception as exc:
                 logger.debug("Failed to backfill entry fee for leg_a: %s", exc)
 
-        fee_b = order_fee_usdt(order_b)
+        fee_b = order_fee_usdt(order_b, fill_price=average_b, symbol=sym_b)
+        fee_source_b = "actual" if fee_b is not None else "missing"
         if fee_b is None and hasattr(client_b, "fetch_my_trades"):
             try:
                 order_id_b = order_b.get("id") if order_b else None
@@ -492,19 +505,29 @@ class DeltaNeutralExecutor(UnwindMixin):
                 if match_trades_b:
                     total_fee_b = 0.0
                     all_conv_b = True
+                    historical_b = False
                     for t in match_trades_b:
                         fee_obj = t.get("fee")
-                        if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
-                            cost = float(fee_obj["cost"])
-                            curr = fee_obj.get("currency")
-                            t_price = float(t.get("price") or average_b or price_b or 0.0)
-                            converted = _convert_fee_to_usdt(cost, curr, t_price, sym_b)
-                            if converted is not None:
-                                total_fee_b += converted
-                            else:
+                        if not isinstance(fee_obj, dict) or fee_obj.get("cost") is None:
+                            all_conv_b = False
+                            break
+                        cost = float(fee_obj["cost"])
+                        curr = fee_obj.get("currency")
+                        t_price = float(t.get("price") or average_b or price_b or 0.0)
+                        converted = _convert_fee_to_usdt(cost, curr, t_price, sym_b)
+                        if converted is None:
+                            historical = convert_fee_to_usdt_historically(
+                                client_b, cost, curr, t.get("timestamp")
+                            )
+                            if historical is None:
                                 all_conv_b = False
+                                break
+                            converted, source = historical
+                            historical_b |= source == "historical_conversion"
+                        total_fee_b += converted
                     if all_conv_b:
                         fee_b = total_fee_b
+                        fee_source_b = "historical_conversion" if historical_b else "actual"
             except Exception as exc:
                 logger.debug("Failed to backfill entry fee for leg_b: %s", exc)
 
@@ -514,8 +537,8 @@ class DeltaNeutralExecutor(UnwindMixin):
             "status": status, "signal_id": signal["signal_id"], "base_asset": signal["base_asset"],
             "qty": filled_a, "qty_requested": qty, "qty_filled_a": filled_a, "qty_filled_b": filled_b,
             "price_a": price_a, "price_b": price_b,
-            "leg_a": {"exchange": leg_a["exchange"], "symbol": sym_a, "side": side_a, "price": price_a, "entry_avg_price": average_a, "qty": filled_a, "entry_fee_usdt": fee_a},
-            "leg_b": {"exchange": leg_b["exchange"], "symbol": sym_b, "side": side_b, "price": price_b, "entry_avg_price": average_b, "qty": filled_b, "entry_fee_usdt": fee_b},
+            "leg_a": {"exchange": leg_a["exchange"], "symbol": sym_a, "side": side_a, "price": price_a, "entry_avg_price": average_a, "qty": filled_a, "entry_fee_usdt": fee_a, "entry_fee_source": fee_source_a},
+            "leg_b": {"exchange": leg_b["exchange"], "symbol": sym_b, "side": side_b, "price": price_b, "entry_avg_price": average_b, "qty": filled_b, "entry_fee_usdt": fee_b, "entry_fee_source": fee_source_b},
             "cancelled_unfilled_a": cancelled_unfilled_a, "order_a": order_a, "order_b": order_b,
         }
 
