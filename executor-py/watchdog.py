@@ -265,10 +265,29 @@ class RiskWatchdog(ReconcileMixin):
         for pos in active_positions:
             adl_a = self._extract_leg_adl_rank(pos.get("leg_a", {}))
             adl_b = self._extract_leg_adl_rank(pos.get("leg_b", {}))
-            max_adl = max(adl_a, adl_b, int(pos.get("adl_rank", 0)))
+            position_adl = (
+                self._parse_position_adl({"adl": pos.get("adl_rank")})
+                if pos.get("adl_rank") is not None else 0
+            )
+            base_asset = pos.get("base_asset", "UNKNOWN")
+            if adl_a is None or adl_b is None or position_adl is None:
+                details = {
+                    "base_asset": base_asset,
+                    "adl_rank_a": adl_a,
+                    "adl_rank_b": adl_b,
+                    "position_adl_rank": position_adl,
+                }
+                logger.warning("ADL indicator unavailable for %s: %s", base_asset, details)
+                self.notifier.send(
+                    f"[ADL STATUS UNKNOWN] {base_asset}: unable to verify ADL rank; "
+                    "manual risk review required"
+                )
+                self._record_risk("ADL_DATA_UNAVAILABLE", "WARNING", details)
+                unwound.append({"base_asset": base_asset, "status": "ADL_UNKNOWN", **details})
+                continue
+            max_adl = max(adl_a, adl_b, position_adl)
             if max_adl < self.adl_threshold:
                 continue
-            base_asset = pos.get("base_asset", "UNKNOWN")
             self.notifier.send(
                 f"[ADL WARNING] {base_asset} ADL rank={max_adl}/5 >= {self.adl_threshold}; triggering early unwind"
             )
@@ -277,27 +296,43 @@ class RiskWatchdog(ReconcileMixin):
             unwound.append({"base_asset": base_asset, "adl_rank": max_adl, "unwind": unwind_res})
         return unwound
 
-    def _parse_position_adl(self, p: Dict[str, Any]) -> int:
-        info = p.get("info") or {}
-        raw_adl = p.get("adl") or info.get("adl") or info.get("adlRankIndicator") or info.get("adlLevel") or 0
-        return int(float(raw_adl))
+    def _parse_position_adl(self, p: Dict[str, Any]) -> Optional[int]:
+        info = p.get("info") if isinstance(p.get("info"), dict) else {}
+        raw_adl = p.get("adl")
+        if raw_adl is None:
+            for key in ("adl", "adlRankIndicator", "adlLevel"):
+                if info.get(key) is not None:
+                    raw_adl = info[key]
+                    break
+        if raw_adl is None:
+            return None
+        try:
+            rank = int(float(raw_adl))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return rank if 1 <= rank <= 5 else None
 
-    def _extract_leg_adl_rank(self, leg: Dict[str, Any]) -> int:
+    def _extract_leg_adl_rank(self, leg: Dict[str, Any]) -> Optional[int]:
         if leg.get("adl_rank") is not None:
-            return int(leg["adl_rank"])
+            return self._parse_position_adl({"adl": leg["adl_rank"]})
         ex_name = leg.get("exchange", "")
         symbol = str(leg.get("symbol") or leg.get("canon_symbol") or leg.get("raw_symbol") or "")
-        client = self.exchanges.get(ex_name)
-        if not client or not hasattr(client, "fetch_positions") or PERP_SUFFIX not in symbol:
+        if PERP_SUFFIX not in symbol:
             return 0
+        client = self.exchanges.get(ex_name)
+        if not client or not hasattr(client, "fetch_positions"):
+            return None
         try:
-            for p in client.fetch_positions([symbol]):
+            positions = client.fetch_positions([symbol])
+            if not isinstance(positions, list):
+                return None
+            for p in positions:
                 p_sym = p.get("symbol") or (p.get("info") or {}).get("symbol")
                 if p_sym == symbol:
                     return self._parse_position_adl(p)
         except Exception as exc:
             logger.warning("Failed to fetch ADL indicator for %s on %s: %s", symbol, ex_name, exc)
-        return 0
+        return None
 
     def _should_exit_position(
         self, pos: Dict[str, Any], now_ms: int, settings: Dict[str, Any]
