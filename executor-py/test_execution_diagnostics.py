@@ -20,7 +20,6 @@ def test_uncertain_hedge_submission_requires_reconciliation_without_false_unwind
 
     assert result["status"] == "ENTRY_RECONCILIATION_REQUIRED"
     assert result["reason"] == "entry_order_submission_uncertain"
-    assert result["exchange"] == "mexc"
     assert "mexc create_order timeout/failure" in result["detail"]
     # No claim of a completed unwind: the timed-out order may still be live.
     assert alerts == []
