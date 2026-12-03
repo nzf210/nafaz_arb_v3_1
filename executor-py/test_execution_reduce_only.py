@@ -4,13 +4,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from execution_unwind import UnwindMixin
+from execution import DeltaNeutralExecutor
 
 
 def test_perpetual_close_always_sets_reduce_only():
     client = MagicMock()
     client.create_order.return_value = {"id": "close-1"}
-    mixin = UnwindMixin()
+    mixin = DeltaNeutralExecutor()
 
     result = mixin._create_close_order(
         "okx", client, "BTC/USDT:USDT", "sell", 0.25
