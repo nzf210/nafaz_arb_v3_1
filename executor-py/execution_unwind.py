@@ -6,6 +6,8 @@ import time
 from typing import Any, Dict, Optional
 
 
+from pnl_fee_conversion import convert_fee_to_usdt_historically
+
 from pnl import (
     order_fee_usdt,
     compute_realized_pnl,
@@ -22,7 +24,8 @@ QTY_EPSILON = 1e-10
 
 
 def _aggregate_order_trade_fees(
-    trades: Any, order_id: Any, order: Dict[str, Any], symbol: str
+    trades: Any, order_id: Any, order: Dict[str, Any], symbol: str,
+    client: Any = None,
 ) -> Optional[float]:
     """Return complete deduplicated fees for one order, or None if evidence is ambiguous."""
     if not order_id or not isinstance(trades, list):
@@ -37,6 +40,7 @@ def _aggregate_order_trade_fees(
     seen: Dict[str, tuple] = {}
     total_fee = 0.0
     total_filled = 0.0
+    used_historical_conversion = False
     for trade in matched:
         info = trade.get("info") if isinstance(trade.get("info"), dict) else {}
         trade_id = trade.get("id") or info.get("tradeId") or info.get("execId")
@@ -69,6 +73,17 @@ def _aggregate_order_trade_fees(
         if not math.isfinite(trade_amount) or trade_amount <= 0:
             return None
         converted = order_fee_usdt(trade, fill_price=price, symbol=symbol)
+        if converted is None and client is not None:
+            fee_obj = trade.get("fee")
+            historical = convert_fee_to_usdt_historically(
+                client,
+                fee_obj.get("cost") if isinstance(fee_obj, dict) else None,
+                fee_obj.get("currency") if isinstance(fee_obj, dict) else None,
+                trade.get("timestamp"),
+            )
+            if historical is not None:
+                converted, conversion_source = historical
+                used_historical_conversion |= conversion_source == "historical_conversion"
         if converted is None:
             return None
         total_fee += converted
@@ -81,6 +96,8 @@ def _aggregate_order_trade_fees(
         return None
     if not math.isclose(total_filled, order_filled, rel_tol=1e-8, abs_tol=1e-10):
         return None
+    if used_historical_conversion:
+        order["fee_source"] = "historical_conversion"
     return total_fee if seen else None
 
 
@@ -341,7 +358,7 @@ class UnwindMixin:
                 price = resolve_fill_price(client, symbol or "", order)
                 if price:
                     order["average"] = price
-            if order.get("fee") is None and client and symbol:
+            if order_fee_usdt(order, symbol=symbol) is None and client and symbol:
                 try:
                     order_id = order.get("id")
                     order_timestamp = _normalize_timestamp_ms(order.get("timestamp"))
@@ -351,7 +368,7 @@ class UnwindMixin:
                             max(0, order_timestamp - 60_000)
                         )
                         total_fee = _aggregate_order_trade_fees(
-                            trades, order_id, order, symbol
+                            trades, order_id, order, symbol, client=client
                         )
                         if total_fee is not None:
                             order["fee"] = {"currency": "USDT", "cost": total_fee}
