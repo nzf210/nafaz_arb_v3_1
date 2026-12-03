@@ -32,10 +32,10 @@ def test_leg_b_retry_uses_only_remaining_qty_after_cancel_race_fill():
     client = MagicMock()
     client.create_order.side_effect = [
         {"id": "entry-b-1", "filled": 0.5, "status": "open"},
-        {"id": "entry-b-2", "filled": 0.4, "status": "closed"},
+        {"id": "entry-b-2", "filled": 0.4, "average": 102.0, "status": "closed"},
     ]
     client.fetch_order.return_value = {
-        "id": "entry-b-1", "filled": 0.6, "status": "canceled"
+        "id": "entry-b-1", "filled": 0.6, "average": 100.5, "status": "canceled"
     }
     client.fetch_order_book.return_value = {
         "bids": [[102.0, 5.0]], "asks": [[102.1, 5.0]]
@@ -57,6 +57,9 @@ def test_leg_b_retry_uses_only_remaining_qty_after_cancel_race_fill():
 
     assert filled == pytest.approx(1.0)
     assert order["id"] == "entry-b-2"
+    assert order["filled"] == pytest.approx(1.0)
+    assert order["average"] == pytest.approx(101.1)
+    assert len(order["attempt_orders"]) == 2
     assert error is None
     assert client.create_order.call_args_list[0].args[3] == pytest.approx(1.0)
     assert client.create_order.call_args_list[1].args[3] == pytest.approx(0.4)
@@ -111,3 +114,45 @@ def test_leg_a_cancel_failure_is_not_reported_as_cancelled():
 
     assert filled == pytest.approx(0.5)
     assert cancelled is False
+
+
+def test_entry_fee_aggregation_includes_all_retry_orders():
+    from execution import _resolve_entry_order_fees
+
+    order = {
+        "attempt_orders": [
+            {"id": "b-1", "filled": 0.6, "average": 100.0,
+             "fee": {"cost": 0.1, "currency": "USDT"}},
+            {"id": "b-2", "filled": 0.4, "average": 101.0,
+             "fee": {"cost": 0.2, "currency": "USDT"}},
+        ],
+    }
+
+    total, source = _resolve_entry_order_fees(
+        MagicMock(), "okx", "BTC/USDT", order
+    )
+
+    assert total == pytest.approx(0.3)
+    assert source == "actual"
+
+
+def test_entry_fee_aggregation_fails_closed_if_one_retry_fee_is_missing():
+    from execution import _resolve_entry_order_fees
+
+    client = MagicMock()
+    client.fetch_order_trades = None
+    client.fetch_my_trades.return_value = []
+    order = {
+        "attempt_orders": [
+            {"id": "b-1", "filled": 0.6, "average": 100.0,
+             "fee": {"cost": 0.1, "currency": "USDT"}},
+            {"id": "b-2", "filled": 0.4, "average": 101.0},
+        ],
+    }
+
+    total, source = _resolve_entry_order_fees(
+        client, "okx", "BTC/USDT", order
+    )
+
+    assert total is None
+    assert source == "missing"
