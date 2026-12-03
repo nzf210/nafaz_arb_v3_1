@@ -40,6 +40,7 @@ def test_leg_b_retry_aborted_on_negative_net_edge():
     The guard must abort the market retry to prevent executing into a guaranteed loss.
     """
     mock_client = MagicMock()
+    mock_client.cancel_order.return_value = {"status": "canceled"}
     mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
     mock_client.fetch_order_book.return_value = {
         "bids": [[100.08, 10.0]],
@@ -73,6 +74,7 @@ def test_leg_b_retry_fail_closed_when_price_unverifiable():
     the guard must fail-closed (abort market retry) instead of blindly submitting market order.
     """
     mock_client = MagicMock()
+    mock_client.cancel_order.return_value = {"status": "canceled"}
     mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
     mock_client.fetch_order_book.side_effect = Exception("network timeout connecting to exchange B")
     mock_client.fetch_ticker.side_effect = Exception("network timeout")
@@ -101,6 +103,7 @@ def test_leg_b_retry_fail_closed_when_price_a_missing_or_invalid():
     abort the market retry without executing, failing closed with a clear reason.
     """
     mock_client = MagicMock()
+    mock_client.cancel_order.return_value = {"status": "canceled"}
     mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
     executor = DeltaNeutralExecutor()
     executor.max_leg_b_retries = 1
@@ -167,6 +170,7 @@ def test_leg_b_retry_fail_closed_when_side_missing_or_invalid():
     If side_a or side_b is missing or not in ('buy', 'sell'), the guard MUST abort market retry.
     """
     mock_client = MagicMock()
+    mock_client.cancel_order.return_value = {"status": "canceled"}
     mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
     executor = DeltaNeutralExecutor()
     executor.max_leg_b_retries = 1
@@ -219,6 +223,7 @@ def test_leg_b_retry_fail_closed_when_curr_b_nan_or_inf():
     If orderbook/ticker returns NaN or Inf for curr_b, the guard must fail closed.
     """
     mock_client = MagicMock()
+    mock_client.cancel_order.return_value = {"status": "canceled"}
     mock_client.create_order.return_value = {"id": "ord_lim_1", "filled": 0.0, "status": "open"}
     mock_client.fetch_order_book.return_value = {"bids": [[float("nan"), 10.0]]}
     mock_client.fetch_ticker.return_value = {"bid": float("nan")}
@@ -247,6 +252,7 @@ def test_leg_b_retry_proceeds_when_net_edge_positive():
     Retry attempt 1 should proceed and execute market order.
     """
     mock_client = MagicMock()
+    mock_client.cancel_order.return_value = {"status": "canceled"}
     # Attempt 0 (limit) returns unfilled:
     # Attempt 1 (market) fills:
     def create_order(symbol, ord_type, side, amount, price=None, params=None):
