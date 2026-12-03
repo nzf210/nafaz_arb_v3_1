@@ -129,7 +129,8 @@ ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS exit_fees_usdt DOUBLE PRECISI
 ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS fee_source_a TEXT DEFAULT 'missing';
 ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS fee_source_b TEXT DEFAULT 'missing';
 ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS funding_source TEXT DEFAULT 'missing';
-ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS unwind_cost_usdt DOUBLE PRECISION DEFAULT 0.0;
+ALTER TABLE closed_trades ADD COLUMN IF NOT EXISTS unwind_cost_usdt DOUBLE PRECISION;
+ALTER TABLE closed_trades ALTER COLUMN unwind_cost_usdt DROP DEFAULT;
 
 -- Clean up any legacy duplicate records before enforcing unique index
 DELETE FROM closed_trades a USING closed_trades b
