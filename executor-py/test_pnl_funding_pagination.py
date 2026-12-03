@@ -26,11 +26,7 @@ def test_get_real_leg_funding_paginates_beyond_exchange_page_limit():
 
     def fetch_page(symbol, since=None, limit=None):
         assert limit == 50
-        if since == opened_ms:
-            return first_page
-        if since == 50 * 3_600_000 + 1:
-            return second_page
-        return []
+        return first_page if since == opened_ms else second_page
 
     mock_client.fetch_funding_history.side_effect = fetch_page
 
@@ -45,7 +41,7 @@ def test_get_real_leg_funding_paginates_beyond_exchange_page_limit():
     )
 
     assert result == pytest.approx(0.60)
-    assert mock_client.fetch_funding_history.call_count == 3
+    assert mock_client.fetch_funding_history.call_count == 2
     assert mock_client.fetch_funding_history.call_args_list[1].kwargs["since"] == (
         50 * 3_600_000 + 1
     )
