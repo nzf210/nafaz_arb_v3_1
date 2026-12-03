@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional
 
 
 from pnl import (
-    _convert_fee_to_usdt,
+    order_fee_usdt,
     compute_realized_pnl,
     resolve_direction,
     resolve_fill_price,
@@ -258,17 +258,15 @@ class UnwindMixin:
                     if match_trades:
                         total_fee = 0.0
                         all_converted = True
-                        for t in match_trades:
-                            fee_obj = t.get("fee")
-                            if isinstance(fee_obj, dict) and fee_obj.get("cost") is not None:
-                                cost = float(fee_obj["cost"])
-                                curr = fee_obj.get("currency")
-                                price = float(t.get("price") or order.get("average") or order.get("price") or 0.0)
-                                converted = _convert_fee_to_usdt(cost, curr, price, symbol)
-                                if converted is not None:
-                                    total_fee += converted
-                                else:
-                                    all_converted = False
+                        for trade in match_trades:
+                            price = float(
+                                trade.get("price") or order.get("average") or order.get("price") or 0.0
+                            )
+                            converted = order_fee_usdt(trade, fill_price=price, symbol=symbol)
+                            if converted is None:
+                                all_converted = False
+                                break
+                            total_fee += converted
                         if all_converted:
                             order["fee"] = {"currency": "USDT", "cost": total_fee}
                 except Exception as exc:
