@@ -320,8 +320,8 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		CanonSymbol:   "ETH/USDT:USDT",
 		RawSymbol:     "ETHUSDT",
 		MarketType:    domain.MarketTypeLinearPerp,
-		Bids:          []domain.OrderBookLevel{{Price: 2008.4, Quantity: 10}},
-		Asks:          []domain.OrderBookLevel{{Price: 2008.6, Quantity: 10}},
+		Bids:          []domain.OrderBookLevel{{Price: 2010.4, Quantity: 10}},
+		Asks:          []domain.OrderBookLevel{{Price: 2010.6, Quantity: 10}},
 		Volume24hUSDT: 25_000_000,
 		TimestampMs:   nowMs - 200,
 	})
