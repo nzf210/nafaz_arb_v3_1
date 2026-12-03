@@ -13,6 +13,7 @@ def _position(profile_id="basis_convergence_fast", opened_at_ms=1_700_000_000_00
         "profile_id": profile_id,
         "qty": 0.1,
         "opened_at_ms": opened_at_ms,
+        "funding_usdt": 0.0,
         "leg_a": {
             "exchange": "okx",
             "symbol": "BTC/USDT:USDT",
@@ -80,6 +81,8 @@ def test_realized_pnl_falls_back_to_recorded_entry_and_exit_prices():
     position = _position("funding_carry_core")
     result = {
         "verified_flat": True,
+        "closed_qty_a": 0.1,
+        "closed_qty_b": 0.1,
         "order_a": {"average": 101.0},
         "order_b": {"average": 100.0},
     }
@@ -87,7 +90,7 @@ def test_realized_pnl_falls_back_to_recorded_entry_and_exit_prices():
     # No close average: cost/filled fallback derives the exit price.
     fallback = compute_realized_pnl(
         position,
-        {"order_a": {"filled": 0.1, "cost": 10.1}, "order_b": {"filled": 0.1, "cost": 10.2}},
+        {"closed_qty_a": 0.1, "closed_qty_b": 0.1, "order_a": {"filled": 0.1, "cost": 10.1}, "order_b": {"filled": 0.1, "cost": 10.2}},
     )
     assert fallback["realized_pnl_usdt"] == pytest.approx(0.1)
     # Missing fill data still reports a leg without PnL instead of silently blanking the trade.
@@ -104,6 +107,8 @@ def test_missing_exit_fee_is_not_reported_as_zero():
     position = _position("funding_carry_core")
     result = {
         "verified_flat": True,
+        "closed_qty_a": 0.1,
+        "closed_qty_b": 0.1,
         "order_a": {"average": 101.0},
         "order_b": {"average": 100.0},
     }

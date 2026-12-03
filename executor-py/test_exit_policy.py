@@ -105,6 +105,7 @@ def _basis_position():
         "profile_id": "basis_convergence_fast",
         "qty": 0.1,
         "opened_at_ms": 1_700_000_000_000,
+        "funding_usdt": 0.0,
         "leg_a": {"exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "buy", "price": 100.0},
         "leg_b": {"exchange": "mexc", "symbol": "BTC/USDT:USDT", "side": "sell", "price": 102.0},
     }
@@ -300,3 +301,24 @@ def test_emergency_hold_exceeded_triggers_risk_exit():
     assert allowed is True
     assert note == "risk_exit"
 
+
+
+
+def test_allow_loss_on_hold_applies_even_when_pnl_is_unavailable():
+    allowed, note = decide_exit("target_hold_days_reached", None, {"allow_loss_on_hold": True})
+    assert allowed is True
+    assert note == "loss_allowed_by_setting"
+
+
+def test_watchdog_does_not_use_partial_exit_pnl_for_profit_or_loss_gates():
+    position = _basis_position()
+    position["opened_at_ms"] = 1_000
+    position.pop("funding_usdt", None)
+    watchdog, _store = _watchdog(
+        {"min_profit_usdt": 0.0, "max_loss_usdt": 0.05},
+        {"BTC/USDT:USDT": 101.0},
+        [],
+    )
+    # More than one funding interval elapsed, but the exchange provides neither
+    # settlement history nor a current funding rate for the perp legs.
+    assert watchdog._estimate_exit_pnl(position, curr_ms=30_000_000) is None

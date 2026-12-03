@@ -710,11 +710,25 @@ class PostgresStore:
                        COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND closed_at >= NOW() - INTERVAL '24 hours' THEN net_pnl_usdt ELSE 0 END), 0),
                        COALESCE(SUM(CASE WHEN pnl_status = 'estimated' THEN 1 ELSE 0 END), 0),
                        COALESCE(SUM(CASE WHEN pnl_status = 'estimated' THEN net_pnl_usdt ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status NOT IN ('verified', 'estimated') THEN 1 ELSE 0 END), 0)
+                       COALESCE(SUM(CASE WHEN COALESCE(pnl_status, '') NOT IN ('verified', 'estimated') THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN funding_usdt ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified'
+                           AND (realized_pnl_usdt IS NULL OR fees_usdt IS NULL OR funding_usdt IS NULL OR net_pnl_usdt IS NULL)
+                           THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified'
+                           AND realized_pnl_usdt IS NOT NULL AND fees_usdt IS NOT NULL
+                           AND funding_usdt IS NOT NULL AND net_pnl_usdt IS NOT NULL
+                           AND ABS(net_pnl_usdt - (realized_pnl_usdt - fees_usdt + funding_usdt)) > 0.000001
+                           THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified'
+                           AND realized_pnl_usdt IS NOT NULL AND fees_usdt IS NOT NULL
+                           AND funding_usdt IS NOT NULL AND net_pnl_usdt IS NOT NULL
+                           THEN net_pnl_usdt - (realized_pnl_usdt - fees_usdt + funding_usdt)
+                           ELSE 0 END), 0)
                 FROM closed_trades
                 """
             )
-            row = cur.fetchone() or (0, 0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0, 0.0, 0)
+            row = cur.fetchone() or (0, 0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0, 0.0)
         (
             total_count,
             v_count,
@@ -727,6 +741,10 @@ class PostgresStore:
             est_count,
             est_net,
             inc_count,
+            v_funding,
+            v_incomplete_components,
+            v_mismatch_count,
+            v_component_delta,
         ) = row
 
         return {
@@ -741,6 +759,10 @@ class PostgresStore:
             "estimated_trades": int(est_count),
             "estimated_net_pnl_usdt": float(est_net),
             "incomplete_trades": int(inc_count),
+            "verified_funding_usdt": float(v_funding),
+            "verified_incomplete_component_trades": int(v_incomplete_components),
+            "verified_pnl_mismatch_trades": int(v_mismatch_count),
+            "verified_component_delta_usdt": float(v_component_delta),
             # Backwards compatibility keys: net_pnl_usdt reflects ONLY verified net PnL!
             "net_pnl_usdt": float(v_net),
             "realized_pnl_usdt": float(v_gross),
