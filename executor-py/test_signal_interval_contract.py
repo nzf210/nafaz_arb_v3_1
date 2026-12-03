@@ -49,3 +49,11 @@ def test_signal_schema_rejects_missing_interval_field():
 
     with pytest.raises(ValueError, match="interval_hours"):
         validate_signal_schema(signal)
+
+
+def test_signal_schema_allows_spot_leg_without_funding_interval():
+    signal = _signal()
+    signal["legs"]["leg_a"]["market_type"] = "spot"
+    del signal["legs"]["leg_a"]["interval_hours"]
+
+    validate_signal_schema(signal)
