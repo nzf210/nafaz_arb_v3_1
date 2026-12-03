@@ -20,7 +20,7 @@ REQUIRED_SIGNAL_FIELDS = (
     "legs",
     "expires_at_ms",
 )
-REQUIRED_LEG_FIELDS = ("exchange", "raw_symbol", "action", "vwap_price", "interval_hours")
+REQUIRED_LEG_FIELDS = ("exchange", "raw_symbol", "action", "vwap_price")
 
 
 def validate_signal_schema(signal: Dict[str, Any]) -> None:
@@ -43,10 +43,12 @@ def validate_signal_schema(signal: Dict[str, Any]) -> None:
         missing_leg = [f for f in REQUIRED_LEG_FIELDS if f not in leg or leg[f] is None]
         if missing_leg:
             raise ValueError(f"Missing {leg_key} fields: {', '.join(missing_leg)}")
-        raw_interval = leg["interval_hours"]
-        is_numeric = isinstance(raw_interval, (int, float)) and not isinstance(raw_interval, bool)
-        if not is_numeric or not float(raw_interval).is_integer() or raw_interval <= 0:
-            raise ValueError(f"{leg_key}.interval_hours must be a positive integer")
+        market_type = str(leg.get("market_type") or "").lower()
+        if market_type not in ("spot", "spot_market"):
+            raw_interval = leg.get("interval_hours")
+            is_numeric = isinstance(raw_interval, (int, float)) and not isinstance(raw_interval, bool)
+            if not is_numeric or not float(raw_interval).is_integer() or raw_interval <= 0:
+                raise ValueError(f"{leg_key}.interval_hours must be a positive integer")
 
 
 def is_signal_expired(signal: Dict[str, Any], now_ms: Optional[int] = None) -> bool:
@@ -322,11 +324,11 @@ class SignalConsumer:
             "status": "EMERGENCY" if result.get("status") == "EMERGENCY_UNWIND_UNVERIFIED" else "OPEN",
             "leg_a": {
                 **leg_a,
-                "interval_hours": signal["legs"]["leg_a"]["interval_hours"],
+                "interval_hours": signal["legs"]["leg_a"].get("interval_hours"),
             },
             "leg_b": {
                 **leg_b,
-                "interval_hours": signal["legs"]["leg_b"]["interval_hours"],
+                "interval_hours": signal["legs"]["leg_b"].get("interval_hours"),
             },
         }
         positions = [p for p in positions if p.get("base_asset") != base_asset]
