@@ -20,7 +20,7 @@ REQUIRED_SIGNAL_FIELDS = (
     "legs",
     "expires_at_ms",
 )
-REQUIRED_LEG_FIELDS = ("exchange", "raw_symbol", "action", "vwap_price")
+REQUIRED_LEG_FIELDS = ("exchange", "raw_symbol", "action", "vwap_price", "interval_hours")
 
 
 def validate_signal_schema(signal: Dict[str, Any]) -> None:
@@ -43,6 +43,15 @@ def validate_signal_schema(signal: Dict[str, Any]) -> None:
         missing_leg = [f for f in REQUIRED_LEG_FIELDS if f not in leg or leg[f] is None]
         if missing_leg:
             raise ValueError(f"Missing {leg_key} fields: {', '.join(missing_leg)}")
+        raw_interval = leg["interval_hours"]
+        try:
+            interval_hours = int(raw_interval)
+            is_integral = float(raw_interval) == interval_hours
+        except (TypeError, ValueError, OverflowError):
+            is_integral = False
+            interval_hours = 0
+        if isinstance(raw_interval, bool) or not is_integral or interval_hours <= 0:
+            raise ValueError(f"{leg_key}.interval_hours must be a positive integer")
 
 
 def is_signal_expired(signal: Dict[str, Any], now_ms: Optional[int] = None) -> bool:
@@ -318,11 +327,11 @@ class SignalConsumer:
             "status": "EMERGENCY" if result.get("status") == "EMERGENCY_UNWIND_UNVERIFIED" else "OPEN",
             "leg_a": {
                 **leg_a,
-                "interval_hours": signal["legs"]["leg_a"].get("interval_hours", 8),
+                "interval_hours": signal["legs"]["leg_a"]["interval_hours"],
             },
             "leg_b": {
                 **leg_b,
-                "interval_hours": signal["legs"]["leg_b"].get("interval_hours", 8),
+                "interval_hours": signal["legs"]["leg_b"]["interval_hours"],
             },
         }
         positions = [p for p in positions if p.get("base_asset") != base_asset]
