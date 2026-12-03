@@ -34,6 +34,13 @@
 - [ ] Complete symmetric partial-fill and retry-edge tests; late-fill-after-cancel regression tests are in place.
 - [x] Verify emergency closes by order fill plus exchange position/balance flatness; exchange-specific reduce-only coverage remains to be completed.
 - [ ] Complete PnL, fee-currency conversion, funding settlement, and estimated-vs-verified accounting audit.
+  - [x] Require executed close fills for realized prices; paired realized total requires both legs priced.
+  - [x] Keep unsupported or partial fee-currency histories unavailable rather than assuming USDT or summing partial fees.
+  - [x] Require funding provenance and paginate MEXC (page number), OKX (bill cursor), and Bybit (CCXT cursor); fail closed on unverified pagination.
+  - [x] Preserve unknown emergency unwind cost as NULL when no measured cost evidence exists.
+  - [x] Verify unknown fee-token PnL is incomplete without fee estimation and estimated (never verified) with fallback fee rates.
+  - [ ] Add timestamped historical conversion for fee tokens outside stablecoin/base-asset support; until then retain estimated/incomplete status.
+  - [ ] Complete exchange-specific fee payload and funding endpoint validation for every enabled market.
 - [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection; concurrent PostgreSQL signal claims are covered in CI.
 - [ ] Confirm kill-switch blocks new entries but never blocks monitoring or exits.
 - [x] Re-run full suite after current hardening batch; [ ] complete remaining fault-injection matrix.
