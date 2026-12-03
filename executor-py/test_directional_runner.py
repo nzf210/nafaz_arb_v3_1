@@ -34,7 +34,7 @@ class FakeMarketProvider:
 
 class FakeRiskProvider:
     def snapshot(self, exchange, symbol, market_type):
-        return DirectionalRiskSnapshot(100, 2, 2, 50)
+        return DirectionalRiskSnapshot(100, 2, 2, 50, 50)
 
 
 class FakeConstraintsProvider:
@@ -122,7 +122,24 @@ def test_runner_routes_futures_short_to_perpetual_exchange():
     assert perp_opt.calls[0][1] == "SELL"
     assert perp_exec.calls[0]["exchange"] == "mexc"
     assert perp_exec.calls[0]["symbol"] == "BTC/USDT:USDT"
+    assert "parent_position_id" not in perp_exec.calls[0]
     assert not spot_exec.calls
+
+
+def test_futures_short_notional_is_limited_by_free_collateral_and_margin_buffer():
+    runner, _, _, _, perp_exec, _ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
+    runner.config = DirectionalRunnerConfig(0.02, 2, futures_margin_buffer_pct=20)
+    runner.risk_snapshot_provider = SimpleNamespace(snapshot=lambda *a: DirectionalRiskSnapshot(100, 2, 2, 50, 12))
+    assert len(runner.scan_once()) == 1
+    assert perp_exec.calls[0]["notional_usdt"] <= 10.0 + 1e-9
+
+
+def test_futures_short_fails_closed_when_free_collateral_is_unavailable():
+    runner, _, _, _, perp_exec, _ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
+    runner.risk_snapshot_provider = SimpleNamespace(snapshot=lambda *a: DirectionalRiskSnapshot(100, 2, 2, 50))
+    assert runner.scan_once() == []
+    assert runner._local_halt_reason == "futures_collateral_unavailable_or_invalid"
+    assert not perp_exec.calls
 
 
 def test_runner_stops_when_global_kill_switch_is_active_or_plan_rejected():

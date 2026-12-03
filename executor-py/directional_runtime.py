@@ -255,6 +255,7 @@ def build_directional_runtime(
         config=DirectionalRunnerConfig(
             risk_pct=float(risk_cfg["risk_pct"]),
             max_trade_risk_usdt=float(risk_cfg["max_trade_risk_usdt"]),
+            futures_margin_buffer_pct=float(risk_cfg["futures_margin_buffer_pct"]),
         ),
         components=runner_components,
         risk_snapshot_provider=risk_snapshot_provider,

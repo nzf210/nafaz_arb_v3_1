@@ -22,6 +22,7 @@ REQUIRED_NUMERIC = {
     "risk.max_trade_risk_usdt": (0, None),
     "risk.max_daily_loss_usdt": (0, None),
     "risk.max_portfolio_risk_usdt": (0, None),
+    "risk.futures_margin_buffer_pct": (0, 100),
     "execution_5m.body_threshold_pct": (0, None),
     "execution_5m.volume_ratio_threshold": (0, None),
     "execution_5m.max_chase_pct": (0, None),

@@ -116,6 +116,7 @@ def _runtime_config():
             "risk_pct": 0.02, "max_trade_risk_usdt": 1,
             "max_daily_loss_usdt": 3, "max_portfolio_risk_usdt": 3,
             "total_allocation_usdt": 50,
+            "futures_margin_buffer_pct": 20,
             "equity_routes": [
                 {"exchange": "okx", "market_type": "spot"},
                 {"exchange": "mexc", "market_type": "linear_perpetual"},

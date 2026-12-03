@@ -225,10 +225,13 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
     monkeypatch.setenv("CEX_SANDBOX", "true")
     monkeypatch.setattr(main.time, "sleep", lambda _seconds: (_ for _ in ()).throw(KeyboardInterrupt()))
     monkeypatch.setattr(main, "start_directional_runtime", lambda *a: runtime)
-    monkeypatch.setattr(main, "TelegramBot", FakeTelegram)
-    monkeypatch.setattr(main, "DeltaNeutralExecutor", FakeExecutor)
-    monkeypatch.setattr(main, "SignalConsumer", FakeConsumer)
-    monkeypatch.setattr(main, "RiskWatchdog", FakeWatchdog)
+    def forbidden_arbitrage_constructor(**kwargs):
+        pytest.fail("Directional-only mode must not construct Arbitrage components")
+
+    monkeypatch.setattr(main, "TelegramBot", forbidden_arbitrage_constructor)
+    monkeypatch.setattr(main, "DeltaNeutralExecutor", forbidden_arbitrage_constructor)
+    monkeypatch.setattr(main, "SignalConsumer", forbidden_arbitrage_constructor)
+    monkeypatch.setattr(main, "RiskWatchdog", forbidden_arbitrage_constructor)
     monkeypatch.setenv("DRY_RUN", "false")
     monkeypatch.setenv("DATABASE_URL", "")
     main.main([])

@@ -61,12 +61,12 @@
 - [ ] Implement 4H regime classifier and 1H structure analyzer.
 - [ ] Implement 15M entry confirmation; 5M only for execution optimization.
 - [ ] Implement Spot LONG and standalone Futures SHORT position types.
-- [ ] Implement optional Futures SHORT hedge as a child of a Spot LONG parent, with shared risk budget.
+- [ ] Implement optional Futures SHORT hedge as a child of a Spot LONG parent, with shared risk budget. **Deferred from v1 acceptance:** runner opens standalone Futures SHORT only; trigger, hedge ratio, and parent/child exit semantics need a separate design.
 - [ ] Implement hybrid risk sizing: percentage of directional equity capped in USDT and constrained by daily/portfolio limits.
 - [ ] Enforce combined directional allocation of USD 50 across OKX and MEXC (not USD 50 per exchange).
 - [ ] Implement dynamic structure/ATR stop, exchange-side protective stop, stop verification, TP1/TP2/trailing, and no-widening rule.
 - [ ] Implement partial-fill handling, durable position/event schema, reconciliation, restart recovery, and idempotent order lifecycle.
-- [ ] Fail closed if minimum order size, net reward/risk, margin, or exchange protection is unsuitable.
+- [ ] Fail closed if minimum order size, net reward/risk, margin, or exchange protection is unsuitable. Futures notional is conservatively capped using free USDT at a 1x margin floor plus required Futures margin buffer; this is not proof of the venue's actual margin tier.
 
 ## Phase 4 — Backtest and deterministic simulation
 

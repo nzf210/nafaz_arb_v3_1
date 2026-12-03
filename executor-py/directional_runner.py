@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import math
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from directional_position_sizer import PositionSizingRejected, size_directional_position
 from directional_regime import DirectionalAction
@@ -15,6 +15,7 @@ class DirectionalRiskSnapshot:
     daily_remaining_usdt: float
     portfolio_remaining_usdt: float
     remaining_allocation_usdt: float
+    venue_available_usdt: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -33,12 +34,15 @@ class DirectionalMarketConstraints:
 class DirectionalRunnerConfig:
     risk_pct: float
     max_trade_risk_usdt: float
+    futures_margin_buffer_pct: float = 10.0
 
     def __post_init__(self):
         if not math.isfinite(self.risk_pct) or not 0 < self.risk_pct <= 1:
             raise ValueError("directional risk_pct must be finite and in (0, 1]")
         if not math.isfinite(self.max_trade_risk_usdt) or self.max_trade_risk_usdt <= 0:
             raise ValueError("max_trade_risk_usdt must be finite and > 0")
+        if not math.isfinite(self.futures_margin_buffer_pct) or not 0 < self.futures_margin_buffer_pct <= 100:
+            raise ValueError("futures_margin_buffer_pct must be finite and in (0, 100]")
 
 
 class DirectionalRunner:
@@ -154,7 +158,17 @@ class DirectionalRunner:
                 snapshot.daily_remaining_usdt,
                 snapshot.portfolio_remaining_usdt,
             )
-            if budget.trade_risk_usdt <= 0 or snapshot.remaining_allocation_usdt <= 0:
+            remaining_allocation_usdt = snapshot.remaining_allocation_usdt
+            if signal.action == DirectionalAction.FUTURES_SHORT:
+                collateral = snapshot.venue_available_usdt
+                if isinstance(collateral, bool) or not isinstance(collateral, (int, float)) or not math.isfinite(collateral) or collateral < 0:
+                    self._halt("futures_collateral_unavailable_or_invalid")
+                    break
+                # Conservative 1x initial-margin floor plus configured headroom.
+                # This does not assert the exchange's actual leverage/margin tier.
+                margin_limited_notional = float(collateral) / (1.0 + self.config.futures_margin_buffer_pct / 100.0)
+                remaining_allocation_usdt = min(float(remaining_allocation_usdt), margin_limited_notional)
+            if budget.trade_risk_usdt <= 0 or remaining_allocation_usdt <= 0:
                 continue
             constraints = self.constraints_provider.constraints(
                 exchange_name, route_symbol, market_type, signal.entry_price
@@ -169,7 +183,7 @@ class DirectionalRunner:
                     quantity_step=constraints.quantity_step,
                     minimum_quantity=constraints.minimum_quantity,
                     minimum_notional_usdt=constraints.minimum_notional_usdt,
-                    remaining_allocation_usdt=snapshot.remaining_allocation_usdt,
+                    remaining_allocation_usdt=remaining_allocation_usdt,
                 )
             except PositionSizingRejected:
                 continue

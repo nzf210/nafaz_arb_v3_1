@@ -105,4 +105,5 @@ class DirectionalRiskSnapshotProvider:
             daily_remaining_usdt=daily_remaining,
             portfolio_remaining_usdt=portfolio_remaining,
             remaining_allocation_usdt=remaining_allocation,
+            venue_available_usdt=account.venue_available_usdt,
         )

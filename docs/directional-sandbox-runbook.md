@@ -22,6 +22,22 @@ this runbook.
 4. Keep `enabled: false` until the values above are reviewed and sandbox
    credentials have been verified independently.
 
+## v1 scope and Futures collateral model
+
+The v1 acceptance path supports Spot LONG and standalone Futures SHORT only.
+Although the position model can represent a Futures SHORT child, automatic child
+hedge orchestration is deferred: trigger conditions, hedge ratio, and linked
+parent/child exit semantics are not specified or enabled by the runner. Do not
+count child-hedge behavior as a v1 acceptance item.
+
+For standalone Futures SHORT sizing, the runner requires a valid free-USDT
+balance for the selected Futures venue and caps notional at free collateral
+divided by (1 + futures_margin_buffer_pct/100). This is a conservative 1x margin
+floor plus configured headroom, not a query or guarantee of the exchange's
+actual initial-margin tier or leverage setting. Keep entries disabled if venue
+collateral semantics or actual margin requirements have not been independently
+verified.
+
 ## Required environment
 
 Use sandbox-only credentials and a sandbox-capable exchange configuration:

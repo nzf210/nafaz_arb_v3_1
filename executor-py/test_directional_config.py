@@ -50,6 +50,7 @@ def _valid_config():
             "risk_pct": 0.02, "max_trade_risk_usdt": 1,
             "max_daily_loss_usdt": 2, "max_portfolio_risk_usdt": 3,
             "total_allocation_usdt": 50,
+            "futures_margin_buffer_pct": 20,
             "equity_routes": [
                 {"exchange": "okx", "market_type": "spot"},
                 {"exchange": "mexc", "market_type": "linear_perpetual"},
@@ -77,6 +78,17 @@ def test_valid_enabled_config_is_accepted_and_fixed_allocation_enforced():
     assert validate_directional_config(config)["enabled"] is True
     config["risk"]["total_allocation_usdt"] = 100
     with pytest.raises(ValueError, match="USD 50"):
+        validate_directional_config(config)
+
+
+def test_enabled_config_requires_valid_futures_margin_buffer():
+    config = _valid_config()
+    config["risk"]["futures_margin_buffer_pct"] = None
+    with pytest.raises(ValueError, match="risk.futures_margin_buffer_pct"):
+        validate_directional_config(config)
+    config = _valid_config()
+    config["risk"]["futures_margin_buffer_pct"] = 101
+    with pytest.raises(ValueError, match="risk.futures_margin_buffer_pct"):
         validate_directional_config(config)
 
 

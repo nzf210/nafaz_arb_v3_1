@@ -55,6 +55,8 @@ risk:
   max_trade_risk_usdt: null
   max_daily_loss_usdt: null
   max_portfolio_risk_usdt: null
+  # Required headroom above a conservative 1x Futures margin floor (percent).
+  futures_margin_buffer_pct: null
   total_allocation_usdt: 50
   # List each distinct account once; do not count unified balances twice.
   equity_routes: []

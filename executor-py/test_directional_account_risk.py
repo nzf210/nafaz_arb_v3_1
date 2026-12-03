@@ -48,6 +48,7 @@ def test_risk_snapshot_reserves_open_risk_against_daily_and_portfolio_caps():
     assert snapshot.daily_remaining_usdt == pytest.approx(3)
     assert snapshot.portfolio_remaining_usdt == pytest.approx(2.5)
     assert snapshot.remaining_allocation_usdt == 20
+    assert snapshot.venue_available_usdt == 20
 
 
 def test_account_provider_fails_closed_when_balance_is_missing():
