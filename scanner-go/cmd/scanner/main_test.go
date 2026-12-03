@@ -55,6 +55,15 @@ func TestScannerEndToEndDryRunPipeline(t *testing.T) {
 		t.Fatalf("LoadExchangesConfig: %v", err)
 	}
 
+	// Keep this pipeline test focused on scanner orchestration; limiter behavior
+	// is covered independently in the resilience package tests.
+	for name, cfg := range exchangesCfg.Exchanges {
+		cfg.RateLimitRPS = 100
+		cfg.RateLimitBurst = 20
+		cfg.MaxConcurrentRequests = 8
+		exchangesCfg.Exchanges[name] = cfg
+	}
+
 	// Point OKX & Bybit to mock servers; disable MEXC for focused 2-exchange test
 	// Notice: SymbolAllowlist is intentionally empty to verify automatic market discovery!
 	okxCfg := exchangesCfg.Exchanges["okx"]
