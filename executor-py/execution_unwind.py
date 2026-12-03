@@ -13,6 +13,7 @@ from pnl import (
     resolve_fill_price,
     _normalize_timestamp_ms,
     _is_valid_timestamp_ms,
+    is_spot_leg,
 )
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,12 @@ class UnwindMixin:
             return stored_qty, False, issue or "position quantity unavailable"
         if actual <= QTY_EPSILON:
             return 0.0, True, None
+        # Spot balance is wallet-wide, not position-scoped. Never sell more than this
+        # route's recorded leg quantity just because the wallet holds extra inventory.
+        if is_spot_leg(leg):
+            actual = min(actual, stored_qty)
+            if actual <= QTY_EPSILON:
+                return 0.0, True, None
         return actual, False, None
 
     def _close_leg_and_verify(
@@ -152,8 +159,10 @@ class UnwindMixin:
             self.dry_run_log.append(res)
             return res
 
-        order_a, verified_a, detail_a, closed_a = self._safe_close_leg(leg_a, sym_a, qty)
-        order_b, verified_b, detail_b, closed_b = self._safe_close_leg(leg_b, sym_b, qty)
+        stored_a = float(leg_a.get("qty") or qty)
+        stored_b = float(leg_b.get("qty") or qty)
+        order_a, verified_a, detail_a, closed_a = self._safe_close_leg(leg_a, sym_a, stored_a)
+        order_b, verified_b, detail_b, closed_b = self._safe_close_leg(leg_b, sym_b, stored_b)
         verified = verified_a and verified_b
         now_ms = int(time.time() * 1000)
         # Only verified trade fill timestamps (lastTradeTimestamp) on BOTH legs count as actual_fill
