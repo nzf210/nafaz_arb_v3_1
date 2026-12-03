@@ -31,6 +31,16 @@ def _funding_record_timestamp(item: Dict[str, Any]) -> Optional[int]:
     return None
 
 
+def _funding_record_is_valid(item: Any) -> bool:
+    if not isinstance(item, dict) or _funding_record_timestamp(item) is None:
+        return False
+    try:
+        amount = float(item.get("amount"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(amount)
+
+
 def _funding_page_fingerprint(item: Dict[str, Any]) -> tuple:
     info = item.get("info") if isinstance(item.get("info"), dict) else {}
     record_id = item.get("id") or info.get("billId") or info.get("tradeId") or info.get("transId")
@@ -55,7 +65,7 @@ def _fetch_mexc_funding_pages(
             return None
         if not page:
             return records
-        if any(not isinstance(item, dict) for item in page):
+        if any(not _funding_record_is_valid(item) for item in page):
             return None
         fingerprints = [_funding_page_fingerprint(item) for item in page]
         if fingerprints and all(fp in seen_fingerprints for fp in fingerprints):
@@ -124,7 +134,7 @@ def _fetch_bybit_funding_history(
                 "until": window_end,
             },
         )
-        if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+        if not isinstance(page, list) or any(not _funding_record_is_valid(item) for item in page):
             return None
         # CCXT's cursor paginator may silently stop at its call cap.
         if len(page) >= FUNDING_HISTORY_MAX_PAGES * 100:
@@ -153,7 +163,7 @@ def _fetch_funding_history_pages(
         if (
             not isinstance(page, list)
             or len(page) >= FUNDING_HISTORY_PAGE_SIZE
-            or any(not isinstance(item, dict) for item in page)
+            or any(not _funding_record_is_valid(item) for item in page)
         ):
             return None
         return page
