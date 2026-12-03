@@ -46,6 +46,8 @@ func BuildDefaultRegistry() *adapter.Registry {
 	return reg
 }
 
+const maxPollBasesPerTick = 8
+
 type exchangePollStats struct {
 	MatchedTargets           int   `json:"matched_targets"`
 	SelectedTargets          int   `json:"selected_targets"`
@@ -345,7 +347,7 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	matchRes := r.MatchMarkets()
 
 	r.pollMu.Lock()
-	batchTargets, nextCursor := engine.SelectSynchronizedPollBatch(matchRes, r.minProfileVolume(), 8, r.batchCursor)
+	batchTargets, nextCursor := engine.SelectSynchronizedPollBatch(matchRes, r.minProfileVolume(), maxPollBasesPerTick, r.batchCursor)
 	r.batchCursor = nextCursor
 	r.pollMu.Unlock()
 
@@ -412,7 +414,6 @@ func (r *Runner) scheduleExchangePoll(
 	if caps.HasCollateralInfo && r.shouldPollCollateral(name, exCfg.Polling.CollateralIntervalSec, nowMs) {
 		colKey := "collat:" + name
 		if r.tryAcquireTask(colKey) {
-			r.updatePollStats(name, func(stats *exchangePollStats) { stats.ScheduledTargets++ })
 			wg.Add(1)
 			go func() {
 				defer r.releaseTask(colKey)
@@ -565,8 +566,12 @@ func main() {
 	defer stop()
 
 	logJSON("info", "nafaz_arb v3.1 scanner started", map[string]any{
-		"dry_run":   scannerCfg.Engine.DryRun,
-		"exchanges": runner.Registry.Names(),
+		"dry_run":                    scannerCfg.Engine.DryRun,
+		"tick_interval_ms":           scannerCfg.Engine.TickIntervalMs,
+		"max_book_age_ms":             scannerCfg.Freshness.MaxBookAgeMs,
+		"max_funding_age_sec":         scannerCfg.Freshness.MaxFundingAgeSec,
+		"max_bases_per_poll_batch":    maxPollBasesPerTick,
+		"exchanges":                   runner.Registry.Names(),
 	})
 
 	if *onceFlag {
