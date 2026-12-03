@@ -145,6 +145,7 @@ func (rl *RateLimiter) RecordRateLimit(retryAfter time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	rl.penaltyLevel++
+	rl.successSincePenalty = 0
 	if rl.penaltyLevel > 5 {
 		rl.penaltyLevel = 5
 	}
@@ -452,7 +453,7 @@ func isJSONRateLimited(body []byte) bool {
 		case map[string]any:
 			for key, item := range x {
 				k := strings.ToLower(key)
-				if k == "code" || k == "retcode" || k == "s_code" || k == "errorcode" {
+				if k == "code" || k == "retcode" || k == "scode" || k == "s_code" || k == "errorcode" {
 					if isRateLimitCode(fmt.Sprint(item)) {
 						return true
 					}

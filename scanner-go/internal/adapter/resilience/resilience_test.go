@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
+	"strconv"
 	"testing"
 	"time"
 
@@ -121,6 +122,20 @@ func TestEndpointWeight(t *testing.T) {
 		"https://api.test/v5/market/tickers?category=linear&symbol=BTCUSDT": 1,
 	}
 	for raw, want := range cases { if got:=endpointWeight(raw); got!=want { t.Errorf("endpointWeight(%s)=%v want %v",raw,got,want) } }
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	h := make(http.Header)
+	h.Set("Retry-After", "2.5")
+	if got := parseRetryAfter(h, now); got != 2500*time.Millisecond {
+		t.Fatalf("Retry-After parsed as %v, want 2.5s", got)
+	}
+	h = make(http.Header)
+	h.Set("X-Bapi-Limit-Reset-Timestamp", strconv.FormatInt(now.Add(3*time.Second).UnixMilli(), 10))
+	if got := parseRetryAfter(h, now); got != 3*time.Second {
+		t.Fatalf("Bybit reset parsed as %v, want 3s", got)
+	}
 }
 
 func TestPollingInterval(t *testing.T) {
