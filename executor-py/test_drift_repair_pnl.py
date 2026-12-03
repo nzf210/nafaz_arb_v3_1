@@ -32,6 +32,7 @@ class RecordingStore:
                 "fees_usdt": pnl["fees_usdt"],
                 "net_pnl_usdt": pnl["net_pnl_usdt"],
                 "pnl_status": pnl["pnl_status"],
+                "unwind_cost_usdt": pnl.get("unwind_cost_usdt"),
                 "pnl_legs": pnl.get("legs", {}),
                 "close_reason": close_reason,
                 "leg_a_exchange": position["leg_a"]["exchange"],
@@ -111,6 +112,7 @@ def test_reconcile_flattens_single_leg_and_records_realized_pnl():
         0.05 * (99.0 - 100.0) * -1
     )
     assert trade["pnl_status"] == "incomplete"
+    assert trade["unwind_cost_usdt"] is None
 
 
 def test_reconcile_closes_stale_flat_position_without_orders():
