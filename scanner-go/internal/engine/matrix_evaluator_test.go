@@ -370,10 +370,10 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		}
 	}
 
-	// First drain captures the 2 negative_gross rejections (one per profile for reverse direction)
+	// Reverse direction is rejected by funding for the carry profile and by top-of-book basis for convergence.
 	delta1 := ev.DrainRejectionStats()
-	if delta1["negative_gross"] != 2 {
-		t.Fatalf("expected drained negative_gross=2, got %v", delta1)
+	if delta1["negative_gross"] != 1 || delta1["basis_below_target"] != 1 {
+		t.Fatalf("expected one negative_gross and one basis_below_target rejection, got %v", delta1)
 	}
 	// Calling EvaluateTick again with unchanged snapshots (and even after books age past 2500ms) must not inflate rejection stats
 	_ = ev.EvaluateTick(nowMs + 5000)
