@@ -149,21 +149,21 @@ def start_directional_runtime(
     if not config.get("enabled"):
         logger.info("Directional Trading is disabled")
         return None
-    if not _env_bool("CEX_SANDBOX", False):
-        raise RuntimeError("Directional Trading requires CEX_SANDBOX=true; production endpoints are forbidden")
+    if db_store is None:
+        raise RuntimeError("Directional Trading requires PostgreSQL persistence")
     if dry_run:
         raise RuntimeError(
             "Directional Trading requires DRY_RUN=false for exchange sandbox order simulation; "
             "DRY_RUN=true is not a substitute for exchange sandbox mode"
         )
+    if not _env_bool("CEX_SANDBOX", False):
+        raise RuntimeError("Directional Trading requires CEX_SANDBOX=true; production endpoints are forbidden")
     required_exchanges = {
         str(config["exchanges"]["spot_long"]),
         str(config["exchanges"]["futures_short"]),
     }
     if not required_exchanges.issubset(set(exchanges)):
         raise RuntimeError("Directional sandbox preflight failed: one or more configured exchanges are unavailable")
-    if db_store is None:
-        raise RuntimeError("Directional Trading requires PostgreSQL persistence")
     runtime = build_directional_runtime(config, db_store, redis_client, exchanges)
     runtime.start()
     logger.info("Directional Trading runtime started")
