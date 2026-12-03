@@ -131,22 +131,20 @@ class ReconcileMixin:
             f"[DRIFT REPAIR] {base_asset}: single-leg exposure detected "
             f"(a={actual_a}, b={actual_b}); flattening remaining leg"
         )
-        try:
-            result = self.unwind_callback(repaired_pos)
-        except Exception as exc:
-            logger.warning("Single-leg repair failed for %s: %s", base_asset, exc)
-            return None
+        # Route every repair through the same lock, retry throttle, and finalizer
+        # used by auto-exit. Funding-flip confirmation is intentionally irrelevant
+        # here: a one-legged position is an immediate exposure-reduction condition.
+        result = self._execute_unwind_and_finalize(repaired_pos, "drift_single_leg_auto_repair")
         if str(result.get("status", "")).startswith("DRY_RUN"):
             return None
-        if not (result.get("status") == "UNWOUND_VERIFIED" and result.get("verified_flat") is True):
+        if result.get("status") == "UNWOUND_VERIFIED" and result.get("verified_flat") is True:
+            return {"base_asset": base_asset, "action": "flatten_single_leg", "unwind": result}
+        if result.get("status") not in ("UNWIND_THROTTLED", "UNWIND_IN_PROGRESS"):
             self._record_risk(
                 "POSITION_SINGLE_LEG_REPAIR_FAILED", "CRITICAL",
                 {"base_asset": base_asset, "unwind_result": result},
             )
-            return None
-        if not self._finalize_position(pos, result, "drift_single_leg_auto_repair"):
-            return None
-        return {"base_asset": base_asset, "action": "flatten_single_leg", "unwind": result}
+        return None
 
     def _finalize_stale_flat(self, pos: Dict[str, Any], expected_qty: float) -> Dict[str, Any]:
         """Close a stored position whose legs are already flat on both exchanges."""
