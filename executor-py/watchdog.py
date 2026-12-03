@@ -241,13 +241,20 @@ class RiskWatchdog(ReconcileMixin):
         import uuid
 
         token = uuid.uuid4().hex
+        # Non-Redis test adapters often lack both SET NX and EVAL. Keep their
+        # compatibility path explicitly process-local; real Redis uses a shared lease.
+        if not callable(getattr(self.redis, "eval", None)):
+            with self._local_unwind_lock_guard:
+                if base_asset in self._local_unwind_locks:
+                    return ""
+                local_token = f"local:{token}"
+                self._local_unwind_locks[base_asset] = local_token
+                return local_token
         try:
             acquired = self.redis.set(
                 self._unwind_lock_key(base_asset), token, nx=True, ex=1800
             )
         except (AttributeError, TypeError):
-            # Lightweight test doubles may expose only basic get/set. Production
-            # Redis clients support SET NX EX and always take the distributed path.
             with self._local_unwind_lock_guard:
                 if base_asset in self._local_unwind_locks:
                     return ""
