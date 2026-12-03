@@ -388,3 +388,31 @@ def test_watchdog_forces_unwind_for_balanced_but_uncertain_entry():
     assert len(ex_a.orders) == 1
     assert len(ex_b.orders) == 1
     assert json.loads(redis.get("core:positions")) == []
+
+
+
+def test_watchdog_does_not_use_partial_net_pnl_for_exit_gates():
+    class MarkOnlyExchange:
+        def fetch_ticker(self, symbol):
+            return {"mark": 100.0}
+
+    redis = MockRedis()
+    watchdog = RiskWatchdog(
+        redis,
+        exchanges={"okx": MarkOnlyExchange(), "bybit": MarkOnlyExchange()},
+    )
+    position = {
+        "base_asset": "BTC",
+        "qty": 1.0,
+        "opened_at_ms": 1_000,
+        "leg_a": {
+            "exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "buy",
+            "market_type": "linear_perpetual", "entry_avg_price": 100.0, "qty": 1.0,
+        },
+        "leg_b": {
+            "exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell",
+            "market_type": "linear_perpetual", "entry_avg_price": 100.0, "qty": 1.0,
+        },
+    }
+
+    assert watchdog._estimate_exit_pnl(position, curr_ms=1_700_000_000_000) is None
