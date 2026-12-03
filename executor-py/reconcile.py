@@ -130,7 +130,8 @@ class ReconcileMixin:
                 {"base_asset": base_asset, "unwind_result": result},
             )
             return None
-        self._finalize_position(pos, result, "drift_single_leg_auto_repair")
+        if not self._finalize_position(pos, result, "drift_single_leg_auto_repair"):
+            return None
         return {"base_asset": base_asset, "action": "flatten_single_leg", "unwind": result}
 
     def _finalize_stale_flat(self, pos: Dict[str, Any], expected_qty: float) -> Dict[str, Any]:
@@ -153,7 +154,8 @@ class ReconcileMixin:
             f"[STALE POSITION CLOSED] {base_asset}: both legs already flat on exchange "
             f"(expected={expected_qty}); bookkeeping closed"
         )
-        self._finalize_position(pos, stale_result, "stale_flat_auto_closed")
+        if not self._finalize_position(pos, stale_result, "stale_flat_auto_closed"):
+            return {"base_asset": base_asset, "action": "stale_flat_finalization_pending", "expected_qty": expected_qty}
         return {"base_asset": base_asset, "action": "stale_flat_close", "expected_qty": expected_qty}
 
     def _finalize_position(
