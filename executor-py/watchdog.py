@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -306,10 +307,15 @@ class RiskWatchdog(ReconcileMixin):
                     break
         if raw_adl is None:
             return None
+        if isinstance(raw_adl, bool):
+            return None
         try:
-            rank = int(float(raw_adl))
+            parsed = float(raw_adl)
         except (TypeError, ValueError, OverflowError):
             return None
+        if not math.isfinite(parsed) or not parsed.is_integer():
+            return None
+        rank = int(parsed)
         return rank if 1 <= rank <= 5 else None
 
     def _extract_leg_adl_rank(self, leg: Dict[str, Any]) -> Optional[int]:
