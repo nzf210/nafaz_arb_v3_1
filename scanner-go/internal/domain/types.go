@@ -251,6 +251,9 @@ func (p *SignalPayload) Validate() error {
 	if p.ExpiresAtMs <= p.GeneratedAtMs {
 		return errors.New("expires_at_ms must be > generated_at_ms")
 	}
+	if p.Legs.LegA.IntervalHours <= 0 || p.Legs.LegB.IntervalHours <= 0 {
+		return errors.New("both signal leg interval_hours must be > 0")
+	}
 	return nil
 }
 
