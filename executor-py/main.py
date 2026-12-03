@@ -74,8 +74,15 @@ def build_ccxt_exchanges(load_markets: bool = True) -> Dict[str, Any]:
         params = {k: v for k, v in cfg.items() if v}
         params["enableRateLimit"] = True
         client = cls(params)
-        if sandbox and hasattr(client, "set_sandbox_mode"):
-            client.set_sandbox_mode(True)
+        if sandbox:
+            sandbox_setter = getattr(client, "set_sandbox_mode", None)
+            if not callable(sandbox_setter):
+                raise RuntimeError(f"{name} CCXT client does not support sandbox mode")
+            before_urls = repr(getattr(client, "urls", {}).get("api"))
+            sandbox_setter(True)
+            after_urls = repr(getattr(client, "urls", {}).get("api"))
+            if not after_urls or after_urls == before_urls:
+                raise RuntimeError(f"{name} sandbox endpoint could not be verified; refusing Directional startup")
         if load_markets and hasattr(client, "load_markets"):
             try:
                 client.load_markets()
@@ -128,19 +135,29 @@ def start_directional_runtime(
     db_store: Optional[PostgresStore],
     exchanges: Dict[str, Any],
     dry_run: bool,
+    config: Optional[Dict[str, Any]] = None,
 ):
-    """Start opt-in directional workers; never silently simulate live exchange execution."""
-    config_path = os.getenv("DIRECTIONAL_CONFIG_PATH", "configs/directional_v1.yaml")
-    enabled_override = _env_bool_optional("DIRECTIONAL_TRADING_ENABLED")
-    config = load_directional_config(config_path, enabled_override=enabled_override)
+    """Start opt-in directional workers only after a mandatory sandbox preflight."""
+    if config is None:
+        config_path = os.getenv("DIRECTIONAL_CONFIG_PATH", "configs/directional_v1.yaml")
+        enabled_override = _env_bool_optional("DIRECTIONAL_TRADING_ENABLED")
+        config = load_directional_config(config_path, enabled_override=enabled_override)
     if not config.get("enabled"):
         logger.info("Directional Trading is disabled")
         return None
+    if not _env_bool("CEX_SANDBOX", False):
+        raise RuntimeError("Directional Trading requires CEX_SANDBOX=true; production endpoints are forbidden")
     if dry_run:
         raise RuntimeError(
-            "Directional Trading is enabled but DRY_RUN=true; refusing to start "
-            "a live-order runtime without explicit live-mode configuration"
+            "Directional Trading requires DRY_RUN=false for exchange sandbox order simulation; "
+            "DRY_RUN=true is not a substitute for exchange sandbox mode"
         )
+    required_exchanges = {
+        str(config["exchanges"]["spot_long"]),
+        str(config["exchanges"]["futures_short"]),
+    }
+    if not required_exchanges.issubset(set(exchanges)):
+        raise RuntimeError("Directional sandbox preflight failed: one or more configured exchanges are unavailable")
     if db_store is None:
         raise RuntimeError("Directional Trading requires PostgreSQL persistence")
     runtime = build_directional_runtime(config, db_store, redis_client, exchanges)
@@ -176,10 +193,26 @@ def main(argv: Optional[list[str]] = None) -> None:
             max_leg_drawdown_pct=_env_float("MAX_LEG_DRAWDOWN_PCT"),
         )
 
+    config_path = os.getenv("DIRECTIONAL_CONFIG_PATH", "configs/directional_v1.yaml")
+    enabled_override = _env_bool_optional("DIRECTIONAL_TRADING_ENABLED")
+    directional_config = load_directional_config(config_path, enabled_override=enabled_override)
+    if directional_config.get("enabled") and not _env_bool("CEX_SANDBOX", False):
+        raise RuntimeError("Directional Trading is enabled but CEX_SANDBOX is not true; refusing to initialize exchange clients")
+
     exchanges = {} if dry_run else build_ccxt_exchanges(load_markets=True)
     directional_runtime = start_directional_runtime(
-        redis_client, db_store, exchanges, dry_run
+        redis_client, db_store, exchanges, dry_run, directional_config
     )
+    if directional_runtime is not None:
+        logger.warning("Directional-only mode active; Arbitrage consumer and watchdog are intentionally not started")
+        try:
+            while True:
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            logger.info("Directional shutdown requested")
+        finally:
+            directional_runtime.stop()
+        return
     tg_bot = TelegramBot(
         dry_run=dry_run,
         redis_client=redis_client,
