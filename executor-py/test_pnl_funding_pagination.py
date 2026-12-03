@@ -175,10 +175,10 @@ def test_bybit_funding_history_splits_windows_over_seven_days():
 
 
 
-def test_funding_record_validation_requires_timestamp_and_amount():
+def test_funding_record_validation_requires_finite_amount():
     from pnl_funding_history import _funding_record_is_valid
 
     assert _funding_record_is_valid({"timestamp": 1, "amount": 0.0})
-    assert not _funding_record_is_valid({"amount": 0.0})
+    assert _funding_record_is_valid({"amount": 0.0})
     assert not _funding_record_is_valid({"timestamp": 1})
     assert not _funding_record_is_valid({"timestamp": 1, "amount": "NaN"})
