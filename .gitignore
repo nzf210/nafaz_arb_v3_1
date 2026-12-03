@@ -1,0 +1,6 @@
+/.github
+/.pytest_cache
+/.vscode
+.env
+*.pyc
+__pycache__/
