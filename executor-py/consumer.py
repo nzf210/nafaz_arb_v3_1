@@ -271,14 +271,33 @@ class SignalConsumer:
 
     def _persist_outcome(self, signal: Dict[str, Any], result: Dict[str, Any], executed: bool) -> None:
         status = str(result.get("status", ""))
-        if status == "EMERGENCY_UNWIND_UNVERIFIED":
-            reason = "auto:execution_unwind_unverified"
+        if status in ("EMERGENCY_UNWIND_UNVERIFIED", "ENTRY_RECONCILIATION_REQUIRED"):
+            reason = (
+                "auto:entry_reconciliation_required"
+                if status == "ENTRY_RECONCILIATION_REQUIRED"
+                else "auto:execution_unwind_unverified"
+            )
             current_reason = self.redis.get("core:kill_switch_reason")
             if isinstance(current_reason, bytes):
                 current_reason = current_reason.decode("utf-8")
-            if not current_reason or str(current_reason).startswith("auto:execution_unwind_unverified"):
+            if (
+                not current_reason
+                or str(current_reason).startswith("auto:execution_unwind_unverified")
+                or str(current_reason).startswith("auto:entry_reconciliation_required")
+            ):
                 self.redis.set("core:kill_switch_reason", reason)
             self.redis.set("core:kill_switch", "true")
+            if status == "ENTRY_RECONCILIATION_REQUIRED":
+                marker = {
+                    "signal_id": signal.get("signal_id"),
+                    "base_asset": signal.get("base_asset"),
+                    "recorded_at_ms": self.clock_ms(),
+                    "result": result,
+                }
+                self.redis.set(
+                    f"core:entry_reconciliation:{signal.get('signal_id', 'unknown')}",
+                    json.dumps(marker, default=str),
+                )
         qty = float(result.get("qty") or result.get("qty_filled_a") or 0.0)
         if executed and status in (
             "FILLED",
