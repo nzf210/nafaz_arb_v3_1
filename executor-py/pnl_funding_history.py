@@ -46,7 +46,7 @@ def _fetch_funding_history_pages(
         if not isinstance(page, list):
             return None
         records.extend(item for item in page if isinstance(item, dict))
-        if len(page) < FUNDING_HISTORY_PAGE_SIZE:
+        if not page:
             return records
         timestamps = [
             ts for item in page
