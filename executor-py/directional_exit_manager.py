@@ -363,12 +363,15 @@ class DirectionalExitManager:
     ) -> bool:
         if not order_id:
             return False
-        fee, _ = self._fee_usdt(raw_order)
+        fee, fee_known = self._fee_usdt(raw_order)
         gross = self._gross_pnl(position, exit_price, quantity)
         recorder = getattr(self.db_store, "record_directional_pnl_event", None)
         if not callable(recorder):
             return False
-        return bool(recorder(
+        # Funding settlement is not yet reconciled from the exchange. Never
+        # treat absent fees/funding as zero-cost verified PnL. Persist the event
+        # as INCOMPLETE and halt further entries until reconciliation is added.
+        persisted = bool(recorder(
             position_id=position["position_id"],
             exchange_order_id=str(order_id),
             utc_date=datetime.now(timezone.utc).date(),
@@ -377,6 +380,10 @@ class DirectionalExitManager:
             funding_usdt=0.0,
             pnl_status="INCOMPLETE",
         ))
+        if persisted:
+            reason = "directional_pnl_fee_unverified" if not fee_known else "directional_funding_unreconciled"
+            self._halt(reason)
+        return persisted
 
     def _finalize_pnl(
         self, position: dict, exit_price: Optional[float], quantity: float,
