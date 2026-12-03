@@ -332,3 +332,26 @@ def test_close_history_failure_keeps_position_in_redis_for_recovery():
 
     assert watchdog.finalize_verified_close(position, result, "test") is False
     assert len(json.loads(redis.get("core:positions"))) == 1
+
+
+
+def test_spot_unwind_never_sells_wallet_inventory_beyond_route_qty():
+    class SpotWallet(MockExchange):
+        def fetch_balance(self):
+            return {"free": {"USDT": 1000.0, "BTC": 0.5}, "total": {"USDT": 1000.0, "BTC": 0.5}}
+
+    spot = SpotWallet("okx")
+    perp = MockExchange("bybit")
+    perp.positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.1}]
+    executor = DeltaNeutralExecutor({"okx": spot, "bybit": perp})
+    position = {
+        "base_asset": "BTC",
+        "qty": 0.1,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "market_type": "spot", "side": "buy", "qty": 0.1},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "market_type": "linear_perpetual", "side": "sell", "qty": 0.1},
+    }
+
+    result = executor.unwind_route(position)
+
+    assert result["status"] == "UNWOUND_VERIFIED"
+    assert spot.orders[0]["amount"] == pytest.approx(0.1)
