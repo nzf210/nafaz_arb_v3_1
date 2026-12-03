@@ -355,3 +355,36 @@ def test_spot_unwind_never_sells_wallet_inventory_beyond_route_qty():
 
     assert result["status"] == "UNWOUND_VERIFIED"
     assert spot.orders[0]["amount"] == pytest.approx(0.1)
+
+
+
+def test_watchdog_forces_unwind_for_balanced_but_uncertain_entry():
+    redis = MockRedis()
+    ex_a = MockExchange("okx")
+    ex_b = MockExchange("bybit")
+    ex_a.positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.02}]
+    ex_b.positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.02}]
+    executor = DeltaNeutralExecutor({"okx": ex_a, "bybit": ex_b})
+    watchdog = RiskWatchdog(
+        redis,
+        exchanges={"okx": ex_a, "bybit": ex_b},
+        unwind_callback=executor.unwind_route,
+    )
+    position = {
+        "base_asset": "BTC",
+        "profile_id": "funding_carry_core",
+        "qty": 0.02,
+        "opened_at_ms": 1_700_000_000_000,
+        "recovery_required": True,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "buy", "qty": 0.02},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell", "qty": 0.02},
+    }
+    redis.set("core:positions", json.dumps([position]))
+
+    result = watchdog.reconcile_positions()
+
+    assert result["status"] == "REPAIRED"
+    assert result["repaired"][0]["action"] == "entry_recovery_unwind"
+    assert len(ex_a.orders) == 1
+    assert len(ex_b.orders) == 1
+    assert json.loads(redis.get("core:positions")) == []
