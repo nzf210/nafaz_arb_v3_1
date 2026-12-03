@@ -237,14 +237,15 @@ class DeltaNeutralExecutor(UnwindMixin):
         if filled_a < qty or status_a in ("open", "partially_filled", "partial", "live", "new"):
             try:
                 cancel_ack = client_a.cancel_order(order_a_id, sym_a)
-                cancelled_unfilled_a = True
                 if self._order_is_terminal(cancel_ack):
+                    cancelled_unfilled_a = True
                     order_a = {**order_a, **cancel_ack}
             except Exception as exc:
                 logger.warning("Failed to cancel remaining leg_a order %s: %s", order_a_id, exc)
             refreshed = self._refresh_order_after_cancel(client_a, order_a_id, sym_a)
             if refreshed is not None:
                 order_a = refreshed
+                cancelled_unfilled_a = cancelled_unfilled_a or self._order_is_terminal(refreshed)
                 final_fill, _ = self._resolve_filled_base(client_a, sym_a, order_a, ord_amt_a, ct_size_a)
                 filled_a = max(filled_a, final_fill)
         return order_a, filled_a, cancelled_unfilled_a
