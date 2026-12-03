@@ -189,6 +189,7 @@ def test_net_pnl_loss_when_gross_smaller_than_fees():
             "fee": None,
         },
         "funding_usdt": 0.0,
+        "funding_source": "settlement",
     }
     
     pnl = compute_realized_pnl(position, result, fallback_estimated_fees=True)
