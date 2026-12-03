@@ -126,6 +126,11 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     for route in equity_routes:
         if not isinstance(route, dict) or not route.get("exchange") or route.get("market_type") not in ("spot", "linear_perpetual"):
             raise ValueError("each equity route requires exchange and supported market_type")
+    # Without an explicit account identifier, two market-type routes on one venue
+    # may point at the same unified wallet. Counting both would inflate equity.
+    equity_exchange_names = [str(route["exchange"]).lower() for route in equity_routes]
+    if len(equity_exchange_names) != len(set(equity_exchange_names)):
+        raise ValueError("risk.equity_routes must not count the same exchange account more than once")
     balance_params = risk.get("balance_params") or {}
     for route in equity_routes:
         route_key = f"{route['exchange']}:{route['market_type']}"
