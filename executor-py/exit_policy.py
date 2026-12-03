@@ -51,6 +51,8 @@ def decide_exit(reason: str, pnl_usdt: Optional[float], settings: Optional[Dict[
         if reason.startswith(PROFIT_REASONS):
             return False, "profit_pending(pnl_unavailable)"
         if reason.startswith(LOSS_GATED_REASONS):
+            if policy["allow_loss_on_hold"]:
+                return True, "loss_allowed_by_setting"
             return False, "loss_blocked(pnl_unavailable)"
         return True, "risk_exit(pnl_unavailable)"
     profitable = pnl_usdt > min_profit
