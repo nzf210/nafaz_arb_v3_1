@@ -60,7 +60,7 @@ class SignalConsumer:
         default_dry_run: bool = False,
         canary_max_notional_usdt: Optional[float] = None,
         max_open_positions: int = 3,
-        lock_ttl_sec: int = 10,
+        lock_ttl_sec: int = 120,
         clock_ms: Optional[Callable[[], int]] = None,
         db_store: Optional[Any] = None,
         notifier: Optional[Any] = None,
@@ -102,6 +102,36 @@ class SignalConsumer:
     def acquire_asset_lock(self, base_asset: str, signal_id: str) -> bool:
         key = f"core:lock:{base_asset}"
         return bool(self.redis.set(key, signal_id, nx=True, ex=self.lock_ttl_sec))
+
+    def acquire_exchange_locks(self, signal: Dict[str, Any], signal_id: str) -> Optional[list[str]]:
+        # Exchange free collateral is shared across assets. Serialize entries that
+        # touch the same exchange so concurrent signals cannot spend the same balance.
+        exchanges = sorted({
+            str(signal["legs"][leg].get("exchange", "")).strip().lower()
+            for leg in ("leg_a", "leg_b")
+            if signal["legs"][leg].get("exchange")
+        })
+        acquired: list[str] = []
+        ttl = max(int(self.lock_ttl_sec), 120)
+        for exchange in exchanges:
+            key = f"core:balance_lock:{exchange}"
+            if not self.redis.set(key, signal_id, nx=True, ex=ttl):
+                self.release_exchange_locks(acquired, signal_id)
+                return None
+            acquired.append(exchange)
+        return acquired
+
+    def release_exchange_locks(self, exchanges: list[str], signal_id: str) -> None:
+        for exchange in exchanges:
+            key = f"core:balance_lock:{exchange}"
+            try:
+                owner = self.redis.get(key)
+                if isinstance(owner, bytes):
+                    owner = owner.decode("utf-8")
+                if owner is not None and str(owner) == str(signal_id):
+                    self.redis.delete(key)
+            except Exception as exc:
+                logger.warning("Failed to release exchange balance lock %s: %s", exchange, exc)
 
     def release_asset_lock(self, base_asset: str, signal_id: Optional[str] = None) -> None:
         key = f"core:lock:{base_asset}"
@@ -196,6 +226,17 @@ class SignalConsumer:
             self._persist_outcome(signal, res, executed=False)
             return res
 
+        exchange_locks = self.acquire_exchange_locks(signal, signal_id)
+        if exchange_locks is None:
+            res = {
+                "status": "REJECTED",
+                "reason": "exchange_balance_lock_busy",
+                "signal_id": signal_id,
+            }
+            self._persist_outcome(signal, res, executed=False)
+            self.release_asset_lock(base_asset, signal_id)
+            return res
+
         try:
             result = self.executor.execute_signal(
                 signal,
@@ -207,6 +248,7 @@ class SignalConsumer:
             self._persist_outcome(signal, result, executed=True)
             return result
         finally:
+            self.release_exchange_locks(exchange_locks, signal_id)
             self.release_asset_lock(base_asset, signal_id)
 
     def _has_open_position(self, base_asset: str) -> bool:
