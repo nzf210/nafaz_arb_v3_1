@@ -106,6 +106,8 @@ def test_compute_realized_pnl_fallback_fees():
     
     result = {
         "verified_flat": True,
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "order_a": {
             "average": 0.2505,  # Leg A buy 0.2500 -> sell 0.2505: +0.05 USDT gross
             "filled": 100.0,
@@ -172,6 +174,8 @@ def test_net_pnl_loss_when_gross_smaller_than_fees():
     # Gross is only +0.0014 USDT (just like the live trade on VPS)
     result = {
         "verified_flat": True,
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "order_a": {
             "average": 0.250014,
             "filled": 100.0,
@@ -215,6 +219,8 @@ def test_pnl_status_verified_with_actual_fees_and_funding():
     }
     result = {
         "verified_flat": True,
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "order_a": {
             "average": 50200.0,
             "filled": 100.0,
