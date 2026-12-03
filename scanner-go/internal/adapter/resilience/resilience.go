@@ -162,7 +162,7 @@ func (rl *RateLimiter) RecordRateLimit(retryAfter time.Duration) {
 	}
 	// Discard accumulated tokens so a cooldown cannot be followed by a burst.
 	rl.tokens = 0
-	rl.lastRefill = time.Now()
+	rl.lastRefill = until
 }
 
 func (rl *RateLimiter) RecordSuccess() {
@@ -272,8 +272,8 @@ func NewClient(cfg ClientConfig) *Client {
 		maxRetries = 0
 	}
 	burst := cfg.RateLimitBurst
-	if burst <= 0 {
-		burst = 1
+	if burst < 2 {
+		burst = 2
 	}
 	maxConcurrent := cfg.MaxConcurrentRequests
 	if maxConcurrent <= 0 {
