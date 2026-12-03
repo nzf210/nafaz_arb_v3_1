@@ -131,6 +131,13 @@ func TestSignalPayloadJSONContract(t *testing.T) {
 	if err := invalidInterval.Validate(); err == nil {
 		t.Fatal("expected signal validation to reject missing funding interval")
 	}
+
+	spotWithoutInterval := sig
+	spotWithoutInterval.Legs.LegA.MarketType = MarketTypeSpot
+	spotWithoutInterval.Legs.LegA.IntervalHours = 0
+	if err := spotWithoutInterval.Validate(); err != nil {
+		t.Fatalf("spot leg must not require a funding interval: %v", err)
+	}
 }
 
 func TestLoadConfigs(t *testing.T) {
