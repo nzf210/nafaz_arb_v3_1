@@ -144,3 +144,30 @@ func TestPollingInterval(t *testing.T) {
 	if d:=PollingInterval(now,now.Add(10*time.Minute).UnixMilli(),cfg); d!=30*time.Second { t.Fatalf("expected 30s, got %v",d) }
 	if d:=PollingInterval(now,now.Add(90*time.Second).UnixMilli(),cfg); d!=5*time.Second { t.Fatalf("expected 5s, got %v",d) }
 }
+
+
+func TestRateLimitWaitDoesNotHoldConcurrencySlot(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	client := NewClient(ClientConfig{RateLimitRPS:0.1, RateLimitBurst:1, MaxConcurrentRequests:1, MaxRetries:0})
+	if !client.rateLimiter.Allow() {
+		t.Fatal("expected to consume initial rate-limit token")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = client.GetJSON(ctx, srv.URL)
+	}()
+	deadline := time.Now().Add(30*time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(client.concurrency) != 0 {
+			t.Fatalf("rate-limited request occupied concurrency slot while waiting")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	<-done
+}
