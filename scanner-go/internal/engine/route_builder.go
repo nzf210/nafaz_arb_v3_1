@@ -410,6 +410,12 @@ func (e *MatrixEvaluator) evaluateCandidateForProfile(
 	} else {
 		metrics = ComputeMetrics(gross24h, cand.feeA, cand.feeB, vwapA.Slippage, vwapB.Slippage, prof.TargetHoldDays)
 	}
+	if math.IsNaN(metrics.RoundTripCost) || math.IsInf(metrics.RoundTripCost, 0) ||
+		math.IsNaN(metrics.NetDailyYield) || math.IsInf(metrics.NetDailyYield, 0) ||
+		math.IsNaN(metrics.BreakevenDays) || math.IsInf(metrics.BreakevenDays, 0) {
+		e.incRejection("invalid_metrics")
+		return domain.SignalPayload{}, false
+	}
 	if metrics.BreakevenDays > prof.MaxBreakevenDays {
 		e.incRejection("high_breakeven")
 		return domain.SignalPayload{}, false
