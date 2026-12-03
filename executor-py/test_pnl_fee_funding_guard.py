@@ -307,3 +307,57 @@ def test_funding_is_unavailable_without_a_valid_persisted_interval(interval):
 
     assert funding is None
     assert available is False
+
+
+def test_order_fee_rejects_missing_currency_instead_of_assuming_usdt():
+    from pnl import order_fee_usdt
+
+    assert order_fee_usdt(
+        {"fee": {"cost": 0.25}},
+        fill_price=100.0,
+        symbol="BTC/USDT",
+    ) is None
+
+
+def test_entry_fee_rejects_missing_currency_instead_of_assuming_usdt():
+    from pnl import compute_realized_pnl
+
+    position = {
+        "qty": 1.0,
+        "leg_a": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT",
+            "side": "buy",
+            "market_type": "spot",
+            "entry_avg_price": 100.0,
+            "entry_fee": 0.1,
+        },
+        "leg_b": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT:USDT",
+            "side": "sell",
+            "market_type": "perp",
+            "entry_avg_price": 100.0,
+            "entry_fee_usdt": 0.0,
+        },
+    }
+    unwind = {
+        "closed_qty_a": 1.0,
+        "closed_qty_b": 1.0,
+        "order_a": {
+            "status": "closed", "filled": 1.0, "average": 101.0,
+            "fee": {"cost": 0.0, "currency": "USDT"},
+        },
+        "order_b": {
+            "status": "closed", "filled": 1.0, "average": 99.0,
+            "fee": {"cost": 0.0, "currency": "USDT"},
+        },
+        "funding_usdt": 0.0,
+        "funding_source": "settlement",
+    }
+
+    result = compute_realized_pnl(position, unwind)
+
+    assert result["fee_status"] == "unavailable"
+    assert result["pnl_status"] == "incomplete"
+    assert result["net_pnl_usdt"] is None
