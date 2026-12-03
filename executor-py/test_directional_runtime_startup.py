@@ -25,6 +25,7 @@ def test_directional_runtime_disabled_by_default(monkeypatch):
 def test_directional_runtime_refuses_dry_run_when_enabled(monkeypatch):
     monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {"enabled": True})
     monkeypatch.setattr(main, "build_directional_runtime", lambda *a: pytest.fail("must fail closed"))
+    monkeypatch.setenv("CEX_SANDBOX", "true")
     with pytest.raises(RuntimeError, match="DRY_RUN=true"):
         main.start_directional_runtime(object(), object(), {}, True)
 
@@ -32,13 +33,17 @@ def test_directional_runtime_refuses_dry_run_when_enabled(monkeypatch):
 def test_directional_runtime_requires_postgres(monkeypatch):
     monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {"enabled": True})
     monkeypatch.setattr(main, "build_directional_runtime", lambda *a: pytest.fail("must fail closed"))
+    monkeypatch.setenv("CEX_SANDBOX", "true")
     with pytest.raises(RuntimeError, match="PostgreSQL"):
         main.start_directional_runtime(object(), None, {}, False)
 
 
 def test_directional_runtime_is_started_when_explicitly_enabled_live(monkeypatch):
     runtime = FakeRuntime()
-    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {"enabled": True})
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
+        "enabled": True, "exchanges": {"spot_long": "okx", "futures_short": "okx"}
+    })
+    monkeypatch.setenv("CEX_SANDBOX", "true")
     monkeypatch.setattr(main, "build_directional_runtime", lambda *a: runtime)
     result = main.start_directional_runtime(object(), object(), {"okx": object()}, False)
     assert result is runtime
@@ -169,12 +174,16 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
     runtime = FakeRuntime()
     monkeypatch.setattr(main.redis.Redis, "from_url", FakeRedis.from_url)
     monkeypatch.setattr(main, "PostgresStore", lambda dsn: None)
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
+        "enabled": True, "exchanges": {"spot_long": "okx", "futures_short": "okx"}
+    })
+    monkeypatch.setenv("CEX_SANDBOX", "true")
     monkeypatch.setattr(main, "start_directional_runtime", lambda *a: runtime)
     monkeypatch.setattr(main, "TelegramBot", FakeTelegram)
     monkeypatch.setattr(main, "DeltaNeutralExecutor", FakeExecutor)
     monkeypatch.setattr(main, "SignalConsumer", FakeConsumer)
     monkeypatch.setattr(main, "RiskWatchdog", FakeWatchdog)
-    monkeypatch.setenv("DRY_RUN", "true")
+    monkeypatch.setenv("DRY_RUN", "false")
     monkeypatch.setenv("DATABASE_URL", "")
     main.main([])
     assert runtime.stopped is True
