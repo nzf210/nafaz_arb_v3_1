@@ -54,7 +54,9 @@ def _fetch_mexc_funding_pages(
             return None
         if not page:
             return records
-        fingerprints = [_funding_page_fingerprint(item) for item in page if isinstance(item, dict)]
+        if any(not isinstance(item, dict) for item in page):
+            return None
+        fingerprints = [_funding_page_fingerprint(item) for item in page]
         if fingerprints and all(fp in seen_fingerprints for fp in fingerprints):
             return None
         seen_fingerprints.update(fingerprints)
@@ -71,13 +73,15 @@ def _fetch_okx_funding_pages(
     after_id = None
     seen_cursors = set()
     for _ in range(FUNDING_HISTORY_MAX_PAGES):
-        params = {"after": after_id} if after_id is not None else {}
+        params = {"after": after_id, "pagingType": "2"} if after_id is not None else {}
         page = exchange_client.fetch_funding_history(
             symbol, since=since_ms, limit=100, params=params
         )
         if not isinstance(page, list):
             return None
-        records.extend(item for item in page if isinstance(item, dict))
+        if any(not isinstance(item, dict) for item in page):
+            return None
+        records.extend(page)
         if len(page) < 100:
             return records
         timestamped = [
@@ -103,7 +107,7 @@ def _fetch_bybit_funding_history(
         symbol, since=since_ms, limit=100,
         params={"paginate": True, "paginationCalls": FUNDING_HISTORY_MAX_PAGES},
     )
-    if not isinstance(page, list):
+    if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
         return None
     # CCXT's cursor paginator may silently stop at its call cap.
     if len(page) >= FUNDING_HISTORY_MAX_PAGES * 100:
@@ -126,9 +130,13 @@ def _fetch_funding_history_pages(
         page = exchange_client.fetch_funding_history(
             symbol, since=since_ms, limit=FUNDING_HISTORY_PAGE_SIZE
         )
-        if not isinstance(page, list) or len(page) >= FUNDING_HISTORY_PAGE_SIZE:
+        if (
+            not isinstance(page, list)
+            or len(page) >= FUNDING_HISTORY_PAGE_SIZE
+            or any(not isinstance(item, dict) for item in page)
+        ):
             return None
-        return [item for item in page if isinstance(item, dict)]
+        return page
     except Exception as exc:
         logger.debug("Funding history pagination failed for %s: %s", exchange_id, exc)
         return None
