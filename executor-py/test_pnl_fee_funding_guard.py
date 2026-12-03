@@ -259,6 +259,23 @@ def test_close_fee_backfill_prefers_order_scoped_trade_history():
 
     assert order["fee"] == {"currency": "USDT", "cost": pytest.approx(0.1)}
     client.fetch_order_trades.assert_called_once_with(
-        "close-7", "BTC/USDT:USDT", since=1_699_999_940_000, limit=100
+        "close-7", "BTC/USDT:USDT", since=1_699_999_940_000, limit=100,
+        params={"paginate": True, "paginationCalls": 100}
     )
     client.fetch_my_trades.assert_not_called()
+
+
+
+def test_okx_order_trade_backfill_fails_closed_at_pagination_cap():
+    from execution_unwind import _fetch_close_order_trades
+
+    client = MagicMock()
+    client.fetch_order_trades.return_value = [{}] * 10_000
+
+    assert _fetch_close_order_trades(
+        client, "okx", "close-8", "BTC/USDT:USDT", 1
+    ) is None
+    client.fetch_order_trades.assert_called_once_with(
+        "close-8", "BTC/USDT:USDT", since=1, limit=100,
+        params={"paginate": True, "paginationCalls": 100},
+    )
