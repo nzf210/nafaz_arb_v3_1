@@ -46,9 +46,11 @@ def test_active_kill_switch_does_not_suppress_watchdog_unwind_callback():
     redis = MagicMock()
     redis.get.return_value = "true"
     unwind = MagicMock(return_value={"status": "UNWOUND_VERIFIED"})
+    notifier = MagicMock()
     watchdog = RiskWatchdog(
         redis_client=redis,
         unwind_callback=unwind,
+        notifier=notifier,
         dry_run=False,
     )
     position = {"base_asset": "BTC"}
@@ -56,3 +58,15 @@ def test_active_kill_switch_does_not_suppress_watchdog_unwind_callback():
     watchdog._execute_unwind_and_finalize(position, "TEST_EXIT")
 
     unwind.assert_called_once_with(position)
+
+
+def test_active_kill_switch_does_not_suppress_margin_monitoring():
+    redis = MagicMock()
+    redis.get.return_value = "true"
+    notifier = MagicMock()
+    watchdog = RiskWatchdog(redis_client=redis, notifier=notifier)
+
+    result = watchdog.check_margin_ratios({"okx": 0.65})
+
+    assert result == {"okx": "WARNING"}
+    notifier.send.assert_called_once()
