@@ -243,6 +243,23 @@ class SignalConsumer:
     def _persist_outcome(self, signal: Dict[str, Any], result: Dict[str, Any], executed: bool) -> None:
         status = str(result.get("status", ""))
         qty = float(result.get("qty") or result.get("qty_filled_a") or 0.0)
+        recovery_statuses = {"UNWIND_PENDING", "ENTRY_STATE_UNKNOWN"}
+        if executed and status in recovery_statuses:
+            # Uncertain exposure is an active recovery obligation, not a rejected trade.
+            recovery_qty = max(
+                qty,
+                float(result.get("qty_filled_a") or 0.0),
+                float(result.get("qty_filled_b") or 0.0),
+            )
+            result["qty"] = recovery_qty
+            result.setdefault("opened_at_ms", self.clock_ms())
+            self._upsert_redis_position(signal, result, recovery_qty)
+            self.redis.set("core:kill_switch", "true")
+            self.redis.set("core:kill_switch_reason", f"auto:entry_recovery_required:{signal.get('base_asset')}")
+            if self.notifier:
+                self.notifier.send(
+                    f"[CRITICAL] {signal.get('base_asset')}: entry exposure uncertain; kill-switch enabled and watchdog recovery required"
+                )
         if executed and status in (
             "FILLED",
             "FILLED_1TO1",
