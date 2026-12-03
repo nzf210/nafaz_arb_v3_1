@@ -114,7 +114,10 @@ def calculate_position_funding(
             if expected_settlements == 0:
                 leg_funding = 0.0
             elif funding_rate is not None and direction is not None:
-                ref_price = leg_entry_price(leg) or 1.0
+                ref_price = leg_entry_price(leg)
+                if ref_price is None or leg_qty <= 0:
+                    all_available = False
+                    continue
                 cash_dir = -1.0 if direction == 1.0 else 1.0
                 leg_funding = ref_price * leg_qty * funding_rate * cash_dir * max(expected_settlements, 0)
                 any_estimated = True
