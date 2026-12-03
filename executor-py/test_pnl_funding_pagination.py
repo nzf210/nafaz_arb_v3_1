@@ -172,3 +172,13 @@ def test_bybit_funding_history_splits_windows_over_seven_days():
     assert client.fetch_funding_history.call_args_list[0].kwargs["params"]["until"] == BYBIT_MAX_HISTORY_WINDOW_MS + 1
     assert client.fetch_funding_history.call_args_list[1].kwargs["since"] == BYBIT_MAX_HISTORY_WINDOW_MS + 2
     assert client.fetch_funding_history.call_args_list[1].kwargs["params"]["until"] == end_ms
+
+
+
+def test_funding_record_validation_requires_timestamp_and_amount():
+    from pnl_funding_history import _funding_record_is_valid
+
+    assert _funding_record_is_valid({"timestamp": 1, "amount": 0.0})
+    assert not _funding_record_is_valid({"amount": 0.0})
+    assert not _funding_record_is_valid({"timestamp": 1})
+    assert not _funding_record_is_valid({"timestamp": 1, "amount": "NaN"})
