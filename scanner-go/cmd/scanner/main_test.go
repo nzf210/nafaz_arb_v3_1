@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -256,9 +258,9 @@ func TestPollFetchStatsTrackSuccessAndFailure(t *testing.T) {
 	runner.resetPollStats()
 
 	started := time.Now().Add(-10 * time.Millisecond)
-	runner.recordPollFetch("okx", "book", started, true)
-	runner.recordPollFetch("okx", "book", started, false)
-	runner.recordPollFetch("okx", "funding", started, false)
+	runner.recordPollFetch("okx", "book", started, true, nil)
+	runner.recordPollFetch("okx", "book", started, false, errors.New("sample failure"))
+	runner.recordPollFetch("okx", "funding", started, false, context.DeadlineExceeded)
 
 	stats, ok := runner.pollStatsSnapshot()["okx"]
 	if !ok {
