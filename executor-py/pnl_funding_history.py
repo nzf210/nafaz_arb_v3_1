@@ -14,6 +14,56 @@ from pnl_funding_schedule import (
 
 logger = logging.getLogger(__name__)
 
+FUNDING_HISTORY_PAGE_SIZE = 50
+FUNDING_HISTORY_MAX_PAGES = 100
+
+
+def _funding_record_timestamp(item: Dict[str, Any]) -> Optional[int]:
+    timestamp = _normalize_timestamp_ms(item.get("timestamp"))
+    if timestamp is not None:
+        return timestamp
+    info = item.get("info") if isinstance(item.get("info"), dict) else {}
+    for key in ("ts", "settleTime", "fundingTime", "time", "transactionTime"):
+        timestamp = _normalize_timestamp_ms(info.get(key))
+        if timestamp is not None:
+            return timestamp
+    return None
+
+
+def _fetch_funding_history_pages(
+    exchange_client: Any, symbol: str, since_ms: int
+) -> Optional[List[Dict[str, Any]]]:
+    """Fetch all pages using advancing timestamps; None means pagination is unverified."""
+    records: List[Dict[str, Any]] = []
+    cursor = since_ms
+    for _ in range(FUNDING_HISTORY_MAX_PAGES):
+        try:
+            page = exchange_client.fetch_funding_history(
+                symbol, since=cursor, limit=FUNDING_HISTORY_PAGE_SIZE
+            )
+        except TypeError:
+            page = exchange_client.fetch_funding_history(symbol, since=cursor)
+        if not isinstance(page, list):
+            return None
+        records.extend(item for item in page if isinstance(item, dict))
+        if len(page) < FUNDING_HISTORY_PAGE_SIZE:
+            return records
+        timestamps = [
+            ts for item in page
+            if isinstance(item, dict)
+            for ts in [_funding_record_timestamp(item)]
+            if ts is not None
+        ]
+        if not timestamps:
+            return None
+        next_cursor = max(timestamps) + 1
+        if next_cursor <= cursor:
+            return None
+        cursor = next_cursor
+    # A full final page at the safety cap does not prove history is exhausted.
+    return None
+
+
 def get_real_leg_funding(
     exchange_client: Any,
     ex_name: str,
@@ -47,10 +97,7 @@ def get_real_leg_funding(
     tolerance_ms = max(300_000, min(base_tolerance, interval_ms // 2, 900_000))
 
     try:
-        try:
-            history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms, limit=50)
-        except TypeError:
-            history = exchange_client.fetch_funding_history(symbol, since=opened_at_ms)
+        history = _fetch_funding_history_pages(exchange_client, symbol, opened_at_ms)
 
         if isinstance(history, list):
             # Map records exclusively to their closest expected boundary
