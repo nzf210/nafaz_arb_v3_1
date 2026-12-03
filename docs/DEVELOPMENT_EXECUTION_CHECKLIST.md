@@ -43,7 +43,9 @@
   - [x] Deduplicate exit trade-fee backfill by stable trade ID and require complete trade amount to match the closed order fill before persisting the fee.
   - [x] Verify exit-fee trade retrieval for enabled CEXs: MEXC uses order-ID-scoped fills; OKX uses order-ID-scoped dynamic pagination with a hard page cap; both require stable trade IDs and exact aggregate filled-quantity reconciliation.
   - [x] Validate ADL rank values as finite integer levels 1–5; fractional, malformed, and unavailable exchange values remain unknown and trigger risk review.
-  - [ ] Add timestamped historical conversion for fee tokens outside stablecoin/base-asset support; until then retain estimated/incomplete status.
+  - [x] Add timestamp-aligned 1-minute historical candle conversion for non-stablecoin fee tokens on the same exchange, including inverse USDT/token markets; missing, stale, or misaligned candles fail closed.
+  - [x] Mark candle-derived fee conversion as estimated (never verified), while direct exchange-reported USDT/stablecoin and base-asset-at-fill-price fees retain actual provenance.
+  - [x] Use order-scoped entry and exit trade history where supported; require stable trade IDs and exact filled-quantity reconciliation for exit backfill.
   - [x] Validate CCXT funding-history mappings against MEXC, OKX, and Bybit endpoint contracts; malformed funding rows are rejected, and incomplete windows remain unavailable.
   - [x] Require explicit positive `interval_hours` for perpetual legs at the Go signal boundary and Python consumer; spot legs are exempt.
   - [x] Reject missing or invalid persisted perpetual-leg intervals in funding PnL math instead of silently assuming an 8-hour cycle.
