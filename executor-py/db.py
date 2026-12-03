@@ -404,16 +404,19 @@ class PostgresStore:
                     and abs(float(existing[4]) - float(funding_usdt)) <= 1e-9
                     and abs(float(existing[5]) - net_pnl) <= 1e-9
                 )
-            cur.execute(
-                """
-                INSERT INTO directional_daily_pnl (utc_date, realized_pnl_usdt)
-                VALUES (%s, %s)
-                ON CONFLICT (utc_date) DO UPDATE SET
-                    realized_pnl_usdt = directional_daily_pnl.realized_pnl_usdt + EXCLUDED.realized_pnl_usdt,
-                    updated_at = NOW()
-                """,
-                (utc_date, net_pnl),
-            )
+            # Incomplete fills/fees/funding are retained for audit but MUST NOT
+            # enter the daily-loss ledger as if unknown costs were zero.
+            if pnl_status in ("VERIFIED", "ESTIMATED"):
+                cur.execute(
+                    """
+                    INSERT INTO directional_daily_pnl (utc_date, realized_pnl_usdt)
+                    VALUES (%s, %s)
+                    ON CONFLICT (utc_date) DO UPDATE SET
+                        realized_pnl_usdt = directional_daily_pnl.realized_pnl_usdt + EXCLUDED.realized_pnl_usdt,
+                        updated_at = NOW()
+                    """,
+                    (utc_date, net_pnl),
+                )
         return True
 
     def directional_daily_realized_pnl(self, utc_date) -> Optional[float]:
@@ -427,6 +430,20 @@ class PostgresStore:
             )
             row = cur.fetchone()
         return float(row[0]) if row else 0.0
+
+    def validate_directional_allocation_cap(self, expected_cap_usdt: float = 50.0) -> bool:
+        """Fail closed unless the persisted portfolio cap matches the reviewed config."""
+        if not math.isfinite(float(expected_cap_usdt)) or abs(float(expected_cap_usdt) - 50.0) > 1e-9:
+            return False
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT cap_usdt FROM directional_portfolio_allocation WHERE singleton_id = 1"
+            )
+            row = cur.fetchone()
+        return bool(row is not None and row[0] is not None and abs(float(row[0]) - 50.0) <= 1e-9)
 
     def directional_budget_state(self, risk_group_id: str) -> Dict[str, float]:
         conn = self._get_conn()
