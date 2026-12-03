@@ -98,6 +98,9 @@ def build_directional_runtime(
         (futures_exchange_name, "linear_perpetual"): exchange_clients[futures_exchange_name],
     }
     risk_cfg = cfg["risk"]
+    cap_validator = getattr(db_store, "validate_directional_allocation_cap", None)
+    if not callable(cap_validator) or not cap_validator(float(risk_cfg["total_allocation_usdt"])):
+        raise RuntimeError("Directional database allocation cap is missing or differs from configured USD 50; refusing startup")
     equity_routes = [
         (str(item["exchange"]), str(item["market_type"]))
         for item in risk_cfg["equity_routes"]
@@ -155,6 +158,8 @@ def build_directional_runtime(
         candle_limit_15m=int(indicators["candle_limit_15m"]),
         swing_left_bars=int(indicators["swing_left_bars"]),
         swing_right_bars=int(indicators["swing_right_bars"]),
+        max_candle_staleness_intervals=float(indicators["max_candle_staleness_intervals"]),
+        max_ticker_staleness_ms=int(indicators["max_ticker_staleness_ms"]),
     )
     urgency_cfg = cfg["execution_5m"]
     urgency = ExecutionUrgencyConfig(
