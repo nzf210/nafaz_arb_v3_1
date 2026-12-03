@@ -129,7 +129,10 @@ def _convert_fee_to_usdt(
         return None
     if cost == 0:
         return 0.0
-    cur = str(currency or "USDT").upper()
+    cur = str(currency or "").strip().upper()
+    if not cur:
+        logger.warning("Fee currency is missing (cost=%s); cannot assume USDT", cost)
+        return None
     if cur in ("USDT", "USD", "USDC"):
         return cost
     base = symbol.split("/")[0].upper() if symbol and "/" in symbol else None
