@@ -4,6 +4,7 @@ from pnl import (
     get_real_leg_funding,
     calculate_position_funding,
     compute_realized_pnl,
+    resolve_funding_usdt,
 )
 
 def test_get_real_leg_funding_filters_pre_and_post_trade_timestamps():
@@ -119,6 +120,7 @@ def test_compute_realized_pnl_fallback_fees():
             "fee": None,
         },
         "funding_usdt": 0.0,
+        "funding_source": "settlement",
     }
     
     # 1. With fallback_estimated_fees=False (legacy behavior preserves None)
@@ -464,3 +466,11 @@ def test_missing_closed_quantity_is_not_replaced_by_position_quantity():
     position = {"qty": 10.0}
     assert leg_closed_qty(position, {}, "a") == 0.0
     assert leg_closed_qty(position, {"closed_qty_a": 0.0}, "a") == 0.0
+
+
+def test_funding_amount_without_provenance_is_not_treated_as_settlement():
+    funding, available, source = resolve_funding_usdt({"funding_usdt": 0.0})
+
+    assert funding is None
+    assert available is False
+    assert source == "missing"
