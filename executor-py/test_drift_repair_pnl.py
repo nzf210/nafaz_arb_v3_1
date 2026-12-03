@@ -5,6 +5,7 @@ import json
 import pytest
 
 from execution import DeltaNeutralExecutor
+from execution_unwind import UnwindMixin
 from telegram_formatters import format_history, format_pnl_summary
 from watchdog import RiskWatchdog, TelegramNotifier
 from test_executor import MockExchange, MockRedis
@@ -227,3 +228,21 @@ def test_auto_kill_switch_clears_for_healthy_open_position():
     assert rec["status"] == "OK"
     assert redis.get("core:kill_switch") == "false"
     assert len(json.loads(redis.get("core:positions"))) == 1, "healthy hedged position stays managed"
+
+
+def test_unwind_cost_remains_unknown_when_no_cost_evidence_exists():
+    unwinder = UnwindMixin()
+    result = {}
+
+    unwinder._store_pnl({}, result)
+
+    assert result["unwind_cost_usdt"] is None
+
+
+def test_unwind_cost_preserves_explicit_measured_value():
+    unwinder = UnwindMixin()
+    result = {"unwind_cost_usdt": 0.025}
+
+    unwinder._store_pnl({}, result)
+
+    assert result["unwind_cost_usdt"] == pytest.approx(0.025)
