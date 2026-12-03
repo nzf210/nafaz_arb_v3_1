@@ -125,6 +125,12 @@ func TestSignalPayloadJSONContract(t *testing.T) {
 	if roundTrip.SignalID != sig.SignalID || roundTrip.Legs.LegA.IntervalHours != 8 || roundTrip.Metrics.NetDailyYield != 0.001628 {
 		t.Fatalf("roundtrip mismatch: %+v", roundTrip)
 	}
+
+	invalidInterval := sig
+	invalidInterval.Legs.LegB.IntervalHours = 0
+	if err := invalidInterval.Validate(); err == nil {
+		t.Fatal("expected signal validation to reject missing funding interval")
+	}
 }
 
 func TestLoadConfigs(t *testing.T) {
