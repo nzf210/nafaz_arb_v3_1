@@ -178,6 +178,7 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
         "enabled": True, "exchanges": {"spot_long": "okx", "futures_short": "okx"}
     })
     monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.setattr(main.time, "sleep", lambda _seconds: (_ for _ in ()).throw(KeyboardInterrupt()))
     monkeypatch.setattr(main, "start_directional_runtime", lambda *a: runtime)
     monkeypatch.setattr(main, "TelegramBot", FakeTelegram)
     monkeypatch.setattr(main, "DeltaNeutralExecutor", FakeExecutor)
