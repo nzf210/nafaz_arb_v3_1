@@ -83,6 +83,20 @@ class ReconcileMixin:
         actual_b = float(actual_b)
         if self._is_stale_flat(expected_qty, actual_a, actual_b):
             return None, None, self._finalize_stale_flat(pos, expected_qty)
+        if pos.get("recovery_required"):
+            if self.unwind_callback is not None:
+                result = self._execute_unwind_and_finalize(pos, "ENTRY_RECOVERY")
+                if result.get("status") == "UNWOUND_VERIFIED" and result.get("verified_flat") is True:
+                    return None, None, {
+                        "base_asset": base_asset,
+                        "action": "entry_recovery_unwind",
+                        "unwind": result,
+                    }
+            drift_info = self._position_drift_details(
+                pos, expected_qty, actual_a, actual_b, abs(actual_a - actual_b)
+            )
+            self._record_risk("ENTRY_RECOVERY_PENDING", "CRITICAL", drift_info)
+            return drift_info, None, None
         leg_diff = abs(actual_a - actual_b)
         drift = max(leg_diff, abs(actual_a - expected_qty), abs(actual_b - expected_qty))
         if drift <= self.drift_tolerance:
