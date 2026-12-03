@@ -101,3 +101,19 @@ def test_enabled_config_requires_freshness_thresholds_and_both_venue_equities():
     config["risk"]["balance_params"] = {"okx:spot": {"type": "spot"}}
     with pytest.raises(ValueError, match="both configured strategy exchanges"):
         validate_directional_config(config)
+
+
+def test_equity_routes_reject_duplicate_exchange_account_even_across_market_types():
+    config = _valid_config()
+    config["risk"]["equity_routes"] = [
+        {"exchange": "okx", "market_type": "spot"},
+        {"exchange": "okx", "market_type": "linear_perpetual"},
+        {"exchange": "mexc", "market_type": "linear_perpetual"},
+    ]
+    config["risk"]["balance_params"] = {
+        "okx:spot": {"type": "spot"},
+        "okx:linear_perpetual": {"type": "swap"},
+        "mexc:linear_perpetual": {"type": "swap"},
+    }
+    with pytest.raises(ValueError, match="same exchange account"):
+        validate_directional_config(config)
