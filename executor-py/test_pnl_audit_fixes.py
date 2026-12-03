@@ -418,3 +418,59 @@ def test_leg_b_retry_adverse_slippage_guard():
     assert filled_b == 0.0
 
 
+
+
+
+def test_realized_pnl_does_not_assume_stored_qty_when_close_qty_missing():
+    position = {
+        "qty": 2.0,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "side": "buy", "entry_avg_price": 50000.0, "entry_fee_usdt": 0.0},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell", "entry_avg_price": 50100.0, "entry_fee_usdt": 0.0},
+    }
+    unwind = {
+        "order_a": {"average": 50100.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "order_b": {"average": 50000.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "funding_usdt": 0.0,
+    }
+
+    result = compute_realized_pnl(position, unwind)
+    assert result["realized_pnl_usdt"] is None
+    assert result["pnl_status"] == "incomplete"
+
+
+def test_already_flat_is_not_treated_as_zero_pnl_with_actual_fees():
+    position = {
+        "qty": 1.0,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "side": "buy", "entry_avg_price": 50000.0, "entry_fee_usdt": 0.1},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell", "entry_avg_price": 50100.0, "entry_fee_usdt": 0.1},
+    }
+    unwind = {
+        "closed_qty_a": 0.0,
+        "closed_qty_b": 0.0,
+        "order_a": {"status": "already_flat"},
+        "order_b": {"status": "already_flat"},
+        "funding_usdt": 0.0,
+    }
+
+    result = compute_realized_pnl(position, unwind)
+    assert result["realized_pnl_usdt"] is None
+    assert result["fees_usdt"] is None
+    assert result["pnl_status"] == "incomplete"
+
+
+def test_asymmetric_closed_quantities_cannot_be_verified():
+    position = {
+        "qty": 100.0,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "buy", "entry_avg_price": 50000.0, "entry_fee_usdt": 0.0},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell", "entry_avg_price": 50000.0, "entry_fee_usdt": 0.0},
+    }
+    unwind = {
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 90.0,
+        "order_a": {"average": 50100.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "order_b": {"average": 49900.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "funding_usdt": 0.0,
+    }
+
+    result = compute_realized_pnl(position, unwind)
+    assert result["pnl_status"] == "incomplete"
