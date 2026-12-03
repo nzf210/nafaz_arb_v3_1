@@ -195,18 +195,41 @@ class ReconcileMixin:
         )
         base_asset = position.get("base_asset", "UNKNOWN")
         recorded_pnl = pnl["net_pnl_usdt"] if pnl["net_pnl_usdt"] is not None else pnl["realized_pnl_usdt"]
-        self.mark_position_closed(base_asset, recorded_pnl, close_reason)
-        if self.db_store is not None and hasattr(self.db_store, "record_closed_trade"):
-            try:
-                self.db_store.record_closed_trade(position, unwind_result, pnl, close_reason)
-            except Exception as exc:
-                logger.warning("Failed to persist closed trade for %s: %s", base_asset, exc)
+        # Keep the active position recoverable until history and active-row updates succeed.
+        try:
+            if self.db_store is not None:
+                if hasattr(self.db_store, "finalize_position"):
+                    self.db_store.finalize_position(position, unwind_result, pnl, close_reason)
+                else:
+                    if hasattr(self.db_store, "record_closed_trade"):
+                        self.db_store.record_closed_trade(position, unwind_result, pnl, close_reason)
+                    if hasattr(self.db_store, "close_active_position"):
+                        self.db_store.close_active_position(base_asset, recorded_pnl, close_reason)
+        except Exception as exc:
+            logger.exception("Failed to finalize closed trade for %s; keeping position active", base_asset)
+            self._record_risk("CLOSE_FINALIZATION_FAILED", "CRITICAL", {
+                "base_asset": base_asset, "close_reason": close_reason, "error": str(exc)
+            })
+            return False
+        self._remove_position_from_redis(base_asset)
         if hasattr(self.notifier, "notify_position_closed"):
             try:
                 self.notifier.notify_position_closed(unwind_result, base_asset)
             except Exception as exc:
                 logger.warning("Telegram notify_position_closed failed: %s", exc)
         return True
+
+    def _remove_position_from_redis(self, base_asset: str) -> None:
+        raw = self.redis.get(REDIS_POSITIONS_KEY)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        if not raw:
+            return
+        try:
+            positions = [p for p in json.loads(raw) if p.get("base_asset") != base_asset]
+            self.redis.set(REDIS_POSITIONS_KEY, json.dumps(positions))
+        except Exception as exc:
+            logger.warning("Failed to remove finalized position %s from Redis: %s", base_asset, exc)
 
     def _position_drift_details(
         self,
