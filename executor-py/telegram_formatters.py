@@ -365,12 +365,18 @@ def format_pnl_summary(summary: Dict[str, Any], recent: Optional[List[Dict[str, 
     est_trades = int(summary.get("estimated_trades", 0))
     est_net = float(summary.get("estimated_net_pnl_usdt", 0.0))
     inc_trades = int(summary.get("incomplete_trades", summary.get("unpriced_trades", 0)))
+    verified_funding = float(summary.get("verified_funding_usdt", 0.0))
+    pnl_mismatches = int(summary.get("verified_pnl_mismatch_trades", 0))
+    pnl_missing_components = int(summary.get("verified_incomplete_component_trades", 0))
+    pnl_component_delta = float(summary.get("verified_component_delta_usdt", 0.0))
 
     lines = [
         "💵 <b>Ringkasan Realized PnL</b>\n",
         f"• <b>Net Verified:</b> <b>{verified_net:+.4f} {TEXT_USDT}</b>",
         f"• <b>Total Gross:</b> <b>{verified_gross:+.4f} {TEXT_USDT}</b>",
         f"• <b>Total Fee:</b> <code>{verified_fees:.4f} {TEXT_USDT}</code>",
+        f"• <b>Funding Verified:</b> <code>{verified_funding:+.4f} {TEXT_USDT}</code>",
+        f"• <b>Selisih Rekonsiliasi:</b> <code>{pnl_component_delta:+.6f} {TEXT_USDT}</code> (mismatch: <code>{pnl_mismatches}</code>, komponen hilang: <code>{pnl_missing_components}</code>)",
         f"• <b>Net:</b> <b>{float(summary.get('net_pnl_usdt', 0.0)):+.4f} {TEXT_USDT}</b>",
         f"• <b>PnL 24 Jam:</b> <code>{float(summary.get('pnl_24h_usdt', 0.0)):+.4f} {TEXT_USDT}</code>\n",
         f"• <b>Trade Selesai:</b> <code>{summary.get('trades', 0)}</code> (Verified: <code>{v_trades}</code>, Est: <code>{est_trades}</code>, Inc: <code>{inc_trades}</code>)",
