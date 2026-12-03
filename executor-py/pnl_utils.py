@@ -127,6 +127,8 @@ def _convert_fee_to_usdt(
 ) -> Optional[float]:
     if cost is None:
         return None
+    if cost == 0:
+        return 0.0
     cur = str(currency or "USDT").upper()
     if cur in ("USDT", "USD", "USDC"):
         return cost
@@ -150,21 +152,27 @@ def order_fee_usdt(
     fee = order.get("fee")
     if isinstance(fee, dict):
         cost = _non_negative(fee.get("cost"))
-        cur = fee.get("currency")
-        converted = _convert_fee_to_usdt(cost, cur, price, sym)
-        if converted is not None:
+        if cost is not None:
+            converted = _convert_fee_to_usdt(cost, fee.get("currency"), price, sym)
+            # A reported fee in an unsupported currency makes the whole fee
+            # amount unavailable; never fall through to a partial aggregate.
             return converted
+    entries = order.get("fees")
+    if not isinstance(entries, list) or not entries:
+        return None
     total = 0.0
-    found = False
-    for entry in order.get("fees") or []:
-        if isinstance(entry, dict):
-            entry_cost = _non_negative(entry.get("cost"))
-            entry_cur = entry.get("currency")
-            converted = _convert_fee_to_usdt(entry_cost, entry_cur, price, sym)
-            if converted is not None:
-                found = True
-                total += converted
-    return total if found else None
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        entry_cost = _non_negative(entry.get("cost"))
+        if entry_cost is None:
+            return None
+        converted = _convert_fee_to_usdt(entry_cost, entry.get("currency"), price, sym)
+        if converted is None:
+            # Multi-currency fees are all-or-nothing to avoid understated costs.
+            return None
+        total += converted
+    return total
 
 
 DEFAULT_TAKER_FEE_RATES: Dict[str, Any] = {
