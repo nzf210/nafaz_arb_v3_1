@@ -13,6 +13,7 @@ def _position(profile_id="basis_convergence_fast", opened_at_ms=1_700_000_000_00
         "profile_id": profile_id,
         "qty": 0.1,
         "opened_at_ms": opened_at_ms,
+        "funding_usdt": 0.0,
         "leg_a": {
             "exchange": "okx",
             "symbol": "BTC/USDT:USDT",
