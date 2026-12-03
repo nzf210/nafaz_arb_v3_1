@@ -429,11 +429,36 @@ class DeltaNeutralExecutor(UnwindMixin):
             leg_b=leg_b,
             min_net_edge=min_edge,
         )
-        unhedged_a = float(_to_dec(filled_a) - _to_dec(filled_b))
-        if unhedged_a > 0:
-            return self._handle_unhedged_leg_a(signal, client_a, sym_a, side_a, leg_a["exchange"], qty, filled_a, filled_b, unhedged_a, cancelled_unfilled_a, last_error)
+        imbalance = float(_to_dec(filled_a) - _to_dec(filled_b))
+        if abs(imbalance) > 1e-10:
+            excess_leg = "leg_a" if imbalance > 0 else "leg_b"
+            excess_qty = abs(imbalance)
+            excess_exchange = leg_a["exchange"] if excess_leg == "leg_a" else leg_b["exchange"]
+            excess_client = client_a if excess_leg == "leg_a" else client_b
+            excess_symbol = sym_a if excess_leg == "leg_a" else sym_b
+            excess_side = side_a if excess_leg == "leg_a" else side_b
+            unwind = self._emergency_unwind(excess_exchange, excess_client, excess_symbol, excess_side, excess_qty)
+            verified = bool(unwind.get("verified"))
+            if self.notifier:
+                self.notifier(
+                    f"[ALERT] Fill imbalance {signal.get('base_asset')}: A={filled_a}, B={filled_b}; "
+                    f"excess={excess_leg}:{excess_qty}; unwind_verified={verified}"
+                )
+            return {
+                "status": "IMBALANCE_UNWOUND" if verified else "UNWIND_PENDING",
+                "signal_id": signal["signal_id"],
+                "qty_requested": qty,
+                "qty_filled_a": filled_a,
+                "qty_filled_b": filled_b,
+                "excess_leg": excess_leg,
+                "excess_qty": excess_qty,
+                "unwind_result": unwind,
+                "verified_flat": verified,
+                "cancelled_unfilled_a": cancelled_unfilled_a,
+                "error": last_error,
+            }
 
-        status = "FILLED_1TO1" if filled_a == qty else "PARTIAL_FILLED_1TO1"
+        status = "FILLED_1TO1" if abs(filled_a - qty) <= 1e-10 else "PARTIAL_FILLED_1TO1"
         average_a = resolve_fill_price(self.exchanges.get(leg_a["exchange"]), sym_a, order_a)
         average_b = resolve_fill_price(self.exchanges.get(leg_b["exchange"]), sym_b, order_b) if order_b else None
 
@@ -585,6 +610,36 @@ class DeltaNeutralExecutor(UnwindMixin):
         }
 
     def _emergency_unwind(self, exchange: str, client: Any, symbol: str, original_side: str, qty: float) -> Dict[str, Any]:
+        """Flatten an excess fill and report success only after close fill verification."""
         close_side = opposite_side(original_side)
         logger.error("Emergency market unwind: %s %s qty=%s", close_side, symbol, qty)
-        return self._create_close_order(exchange, client, symbol, close_side, qty)
+        try:
+            order = self._create_close_order(exchange, client, symbol, close_side, qty)
+            order_amount, contract_size = self._to_order_amount(exchange, symbol, qty)
+            filled, status = self._resolve_filled_base(client, symbol, order, order_amount, contract_size)
+            if filled + 1e-10 < qty and order.get("id"):
+                self._try_cancel(client, order["id"], symbol)
+                order = self._refresh_order_after_cancel(client, order, symbol)
+                filled, status = self._resolve_filled_base(client, symbol, order, order_amount, contract_size)
+            verified = filled + 1e-10 >= qty
+            if verified and PERP_SUFFIX in symbol:
+                try:
+                    verified = self._perpetual_position_is_flat(client, symbol)
+                except Exception as exc:
+                    logger.warning("Emergency unwind flat check failed for %s %s: %s", exchange, symbol, exc)
+                    verified = False
+            return {
+                "order": order,
+                "requested_base_qty": qty,
+                "filled_base_qty": filled,
+                "order_status": status,
+                "verified": verified,
+            }
+        except Exception as exc:
+            logger.exception("Emergency unwind failed for %s %s", exchange, symbol)
+            return {
+                "requested_base_qty": qty,
+                "filled_base_qty": 0.0,
+                "verified": False,
+                "error": str(exc),
+            }
