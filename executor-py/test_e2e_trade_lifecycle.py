@@ -111,6 +111,7 @@ def test_e2e_position_unwind_to_verified_pnl_summary():
             "symbol": "BLUR/USDT:USDT",
             "market_type": "linear_perpetual",
             "side": "sell",
+            "interval_hours": 8,
             "entry_avg_price": 0.2520,
             "price": 0.2520,
             "entry_fee_usdt": 0.02016,
