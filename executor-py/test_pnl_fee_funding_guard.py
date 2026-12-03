@@ -114,3 +114,58 @@ def test_funding_estimate_is_unavailable_without_entry_price():
     assert funding is None
     assert available is False
 
+
+
+
+def _unknown_fee_realized_case(fallback_estimated_fees):
+    from pnl import compute_realized_pnl
+
+    position = {
+        "qty": 1.0,
+        "leg_a": {
+            "exchange": "okx", "symbol": "BTC/USDT", "side": "buy",
+            "market_type": "spot", "entry_price": 100.0,
+        },
+        "leg_b": {
+            "exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "sell",
+            "market_type": "perp", "entry_price": 100.0,
+        },
+    }
+    unwind = {
+        "closed_qty_a": 1.0,
+        "closed_qty_b": 1.0,
+        "order_a": {
+            "status": "closed", "filled": 1.0, "average": 101.0,
+            "fee": {"cost": 0.01, "currency": "UNKNOWN"},
+        },
+        "order_b": {
+            "status": "closed", "filled": 1.0, "average": 99.0,
+            "fee": {"cost": 0.01, "currency": "UNKNOWN"},
+        },
+        "funding_usdt": 0.0,
+        "funding_source": "settlement",
+    }
+    return compute_realized_pnl(
+        position, unwind, fallback_estimated_fees=fallback_estimated_fees
+    )
+
+
+def test_unknown_fee_token_without_estimation_makes_realized_pnl_incomplete():
+    result = _unknown_fee_realized_case(fallback_estimated_fees=False)
+
+    assert result["realized_pnl_usdt"] == pytest.approx(2.0)
+    assert result["fees_usdt"] is None
+    assert result["fee_status"] == "unavailable"
+    assert result["pnl_status"] == "incomplete"
+    assert result["net_pnl_usdt"] is None
+
+
+def test_unknown_fee_token_can_only_produce_estimated_not_verified_pnl():
+    result = _unknown_fee_realized_case(fallback_estimated_fees=True)
+
+    assert result["realized_pnl_usdt"] == pytest.approx(2.0)
+    assert result["fee_status"] == "estimated"
+    assert result["pnl_status"] == "estimated"
+    assert result["net_pnl_usdt"] is not None
+    assert result["fee_source_a"] == "estimated"
+    assert result["fee_source_b"] == "estimated"
