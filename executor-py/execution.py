@@ -492,9 +492,12 @@ class DeltaNeutralExecutor(UnwindMixin):
             return {
                 "status": ("EMERGENCY_UNWOUND" if excess_leg == "leg_a" and filled_b <= 1e-10 else "PARTIAL_HEDGED_AND_UNWOUND") if verified else "UNWIND_PENDING",
                 "signal_id": signal["signal_id"],
+                "qty": max(filled_a, filled_b) if not verified else 0.0,
                 "qty_requested": qty,
                 "qty_filled_a": filled_a,
                 "qty_filled_b": filled_b,
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": filled_a},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": filled_b},
                 "excess_leg": excess_leg,
                 "excess_qty": excess_qty,
                 "unwind_result": unwind,
