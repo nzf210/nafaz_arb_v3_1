@@ -218,6 +218,14 @@ class DeltaNeutralExecutor(UnwindMixin):
                 return client.create_order(symbol, ord_type, side, amount, price, {"posSide": pos_side})
             raise
 
+    @staticmethod
+    def _order_is_terminal(order: Optional[Dict[str, Any]]) -> bool:
+        if not isinstance(order, dict):
+            return False
+        return str(order.get("status") or "").strip().lower() in {
+            "closed", "canceled", "cancelled", "expired", "rejected",
+        }
+
     def _place_leg_a(
         self, ex_a: str, client_a: Any, sym_a: str, side_a: str, qty: float, price_a: float
     ) -> tuple[Dict[str, Any], float, bool]:
@@ -344,23 +352,40 @@ class DeltaNeutralExecutor(UnwindMixin):
                 step_fill, order_status = self._resolve_filled_base(client_b, sym_b, order_b, ord_amt_b, ct_size_b)
                 if step_fill < remaining_b:
                     last_error = f"{ord_type} order status={order_status}, filled={step_fill}/{remaining_b}"
-                if step_fill < remaining_b and order_b.get("id"):
-                    self._try_cancel(client_b, order_b["id"], sym_b)
-                    refreshed = self._refresh_order_after_cancel(client_b, order_b["id"], sym_b)
+                if not self._order_is_terminal(order_b):
+                    order_id = order_b.get("id") if isinstance(order_b, dict) else None
+                    if not order_id:
+                        last_error = "entry_order_state_unverified: missing order id"
+                        if isinstance(order_b, dict):
+                            attempt_orders.append(dict(order_b))
+                        break
+                    self._try_cancel(client_b, order_id, sym_b)
+                    refreshed = self._refresh_order_after_cancel(client_b, order_id, sym_b)
                     if refreshed is not None:
                         order_b = refreshed
                         final_fill, _ = self._resolve_filled_base(
                             client_b, sym_b, order_b, ord_amt_b, ct_size_b
                         )
                         step_fill = max(step_fill, final_fill)
+                    if not self._order_is_terminal(order_b):
+                        last_error = "entry_order_state_unverified: cancel/final status not confirmed"
+                        if isinstance(order_b, dict):
+                            attempt_orders.append(dict(order_b))
+                        filled_b = float(_to_dec(filled_b) + _to_dec(step_fill))
+                        break
                 if isinstance(order_b, dict):
                     attempt_orders.append(dict(order_b))
                 filled_b = float(_to_dec(filled_b) + _to_dec(step_fill))
                 if filled_b >= target_qty_b:
                     break
             except Exception as exc:
-                last_error = str(exc)
-                logger.warning("Leg B attempt %d on %s (%s) failed: %s", attempt + 1, ex_b, sym_b, exc)
+                last_error = f"entry_order_submission_uncertain:{exc}"
+                logger.warning(
+                    "Leg B attempt %d on %s (%s) has uncertain submission outcome; "
+                    "stopping retries pending reconciliation: %s",
+                    attempt + 1, ex_b, sym_b, exc,
+                )
+                break
         if attempt_orders:
             order_b = aggregate_retry_order_details(attempt_orders)
         if filled_b >= target_qty_b - 1e-10:
@@ -414,8 +439,28 @@ class DeltaNeutralExecutor(UnwindMixin):
         try:
             order_a, filled_a, cancelled_unfilled_a = self._place_leg_a(leg_a["exchange"], client_a, sym_a, side_a, qty, price_a)
         except Exception as exc:
-            logger.warning("Leg A order failed on %s (%s): %s", leg_a["exchange"], sym_a, exc)
-            return {"status": "REJECTED", "reason": "leg_a_order_error", "detail": str(exc), "signal_id": signal["signal_id"], "exchange": leg_a["exchange"]}
+            logger.warning("Leg A order submission outcome uncertain on %s (%s): %s", leg_a["exchange"], sym_a, exc)
+            return {
+                "status": "ENTRY_RECONCILIATION_REQUIRED",
+                "reason": "entry_order_submission_uncertain",
+                "detail": str(exc),
+                "signal_id": signal["signal_id"],
+                "exchange": leg_a["exchange"],
+                "symbol": sym_a,
+            }
+
+        if not self._order_is_terminal(order_a):
+            return {
+                "status": "ENTRY_RECONCILIATION_REQUIRED",
+                "reason": "leg_a_order_state_unverified",
+                "signal_id": signal["signal_id"],
+                "exchange": leg_a["exchange"],
+                "symbol": sym_a,
+                "qty_requested": qty,
+                "qty_filled_a": filled_a,
+                "order_a": order_a,
+                "cancelled_unfilled_a": cancelled_unfilled_a,
+            }
 
         if filled_a <= 0:
             return {"status": "ABORTED_ZERO_FILL_A", "signal_id": signal["signal_id"], "qty_requested": qty, "qty_filled_a": 0.0, "qty_filled_b": 0.0, "cancelled_unfilled_a": cancelled_unfilled_a}
@@ -450,6 +495,23 @@ class DeltaNeutralExecutor(UnwindMixin):
             leg_b=leg_b,
             min_net_edge=min_edge,
         )
+        if last_error and (
+            last_error.startswith("entry_order_submission_uncertain:")
+            or last_error.startswith("entry_order_state_unverified:")
+        ):
+            return {
+                "status": "ENTRY_RECONCILIATION_REQUIRED",
+                "reason": last_error.split(":", 1)[0],
+                "detail": last_error,
+                "signal_id": signal["signal_id"],
+                "qty_requested": qty,
+                "qty_filled_a": filled_a,
+                "qty_filled_b": filled_b,
+                "order_a": order_a,
+                "order_b": order_b,
+                "cancelled_unfilled_a": cancelled_unfilled_a,
+            }
+
         unhedged_a = float(_to_dec(filled_a) - _to_dec(filled_b))
         if unhedged_a > 0:
             return self._handle_unhedged_leg_a(signal, client_a, sym_a, side_a, leg_a["exchange"], qty, filled_a, filled_b, unhedged_a, cancelled_unfilled_a, last_error)
