@@ -64,11 +64,13 @@ def test_calculate_position_funding():
             "exchange": "okx",
             "symbol": "WLFI/USDT:USDT",
             "side": "buy",
+            "interval_hours": 8,
         },
         "leg_b": {
             "exchange": "mexc",
             "symbol": "WLFI/USDT:USDT",
             "side": "sell",
+            "interval_hours": 8,
         },
     }
 
