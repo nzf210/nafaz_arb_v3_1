@@ -43,6 +43,7 @@
   - [ ] Complete exchange-specific fee payload and funding endpoint validation for every enabled market.
 - [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection; concurrent PostgreSQL signal claims are covered in CI.
 - [ ] Confirm kill-switch blocks new entries but never blocks monitoring or exits.
+- [x] ADL monitoring reports unavailable/invalid rank data as unknown instead of silently treating it as rank 0; unknown data does not trigger an automatic early-unwind decision.
 - [x] Re-run full suite after current hardening batch; [ ] complete remaining fault-injection matrix.
 
 ## Phase 3 — Directional Trading v1
