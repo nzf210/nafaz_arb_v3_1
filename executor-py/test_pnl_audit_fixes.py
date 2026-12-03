@@ -549,3 +549,30 @@ def test_close_fee_backfill_sums_all_supported_trade_fee_currencies():
 
     assert order["fee"]["currency"] == "USDT"
     assert order["fee"]["cost"] == pytest.approx(0.2)
+
+
+
+def test_funding_estimate_is_unavailable_without_entry_price():
+    position = {
+        "opened_at_ms": 1_000,
+        "qty": 2.0,
+        "leg_a": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT:USDT",
+            "side": "buy",
+            "current_funding_rate": 0.001,
+        },
+        "leg_b": {
+            "exchange": "okx",
+            "symbol": "BTC/USDT",
+            "market_type": "spot",
+            "side": "buy",
+        },
+    }
+
+    funding, available = calculate_position_funding(
+        position, exchanges=None, curr_ms=28_801_000
+    )
+
+    assert funding is None
+    assert available is False
