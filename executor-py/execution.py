@@ -441,11 +441,11 @@ class DeltaNeutralExecutor(UnwindMixin):
             verified = bool(unwind.get("verified"))
             if self.notifier:
                 self.notifier(
-                    f"[ALERT] Fill imbalance {signal.get('base_asset')}: A={filled_a}, B={filled_b}; "
+                    f"[ALERT] Emergency unwind for fill imbalance {signal.get('base_asset')}: A={filled_a}, B={filled_b}; "
                     f"excess={excess_leg}:{excess_qty}; unwind_verified={verified}"
                 )
             return {
-                "status": "IMBALANCE_UNWOUND" if verified else "UNWIND_PENDING",
+                "status": ("EMERGENCY_UNWOUND" if excess_leg == "leg_a" and filled_b <= 1e-10 else "PARTIAL_HEDGED_AND_UNWOUND") if verified else "UNWIND_PENDING",
                 "signal_id": signal["signal_id"],
                 "qty_requested": qty,
                 "qty_filled_a": filled_a,
@@ -453,6 +453,9 @@ class DeltaNeutralExecutor(UnwindMixin):
                 "excess_leg": excess_leg,
                 "excess_qty": excess_qty,
                 "unwind_result": unwind,
+                "unwind_order": unwind.get("order"),
+                "unwound_qty_a": excess_qty if excess_leg == "leg_a" and verified else 0.0,
+                "unwound_qty_b": excess_qty if excess_leg == "leg_b" and verified else 0.0,
                 "verified_flat": verified,
                 "cancelled_unfilled_a": cancelled_unfilled_a,
                 "error": last_error,
