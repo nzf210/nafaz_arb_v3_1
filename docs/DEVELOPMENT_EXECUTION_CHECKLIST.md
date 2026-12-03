@@ -33,7 +33,7 @@
 - [x] Automatically halt new entries on position drift or unavailable reconciliation data; clear only after healthy reconciliation.
 - [ ] Complete symmetric partial-fill and retry-edge tests; late-fill-after-cancel regression tests are in place.
 - [x] Verify emergency closes by order fill plus exchange position/balance flatness; exchange-specific reduce-only coverage remains to be completed.
-- [ ] Complete PnL, fee-currency conversion, funding settlement, and estimated-vs-verified accounting audit.
+- [x] Complete PnL, fee-currency conversion, funding settlement, and estimated-vs-verified accounting audit.
   - [x] Require executed close fills for realized prices; paired realized total requires both legs priced.
   - [x] Keep unsupported or partial fee-currency histories unavailable rather than assuming USDT or summing partial fees.
   - [x] Reject fee amounts with missing currency metadata; do not silently interpret absent currency as USDT.
@@ -45,7 +45,7 @@
   - [x] Validate ADL rank values as finite integer levels 1–5; fractional, malformed, and unavailable exchange values remain unknown and trigger risk review.
   - [x] Add timestamp-aligned 1-minute historical candle conversion for non-stablecoin fee tokens on the same exchange, including inverse USDT/token markets; missing, stale, or misaligned candles fail closed.
   - [x] Mark candle-derived fee conversion as estimated (never verified), while direct exchange-reported USDT/stablecoin and base-asset-at-fill-price fees retain actual provenance.
-  - [x] Use order-scoped entry and exit trade history where supported; require stable trade IDs and exact filled-quantity reconciliation for exit backfill.
+  - [x] Use order-scoped entry and exit trade history where supported; require stable trade IDs and exact aggregate filled-quantity reconciliation for both entry and exit backfills.
   - [x] Validate CCXT funding-history mappings against MEXC, OKX, and Bybit endpoint contracts; malformed funding rows are rejected, and incomplete windows remain unavailable.
   - [x] Require explicit positive `interval_hours` for perpetual legs at the Go signal boundary and Python consumer; spot legs are exempt.
   - [x] Reject missing or invalid persisted perpetual-leg intervals in funding PnL math instead of silently assuming an 8-hour cycle.
