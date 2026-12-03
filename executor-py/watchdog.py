@@ -346,7 +346,9 @@ class RiskWatchdog(ReconcileMixin):
                 "pnl": est,
                 "updated_at": curr_ms or int(time.time() * 1000),
             }
-        if est.get("data_status") == "unavailable":
+        # Do not use a partial net estimate to pass profit/stop-loss gates.
+        # Risk-only exits remain available when this returns None.
+        if est.get("data_status") != "complete":
             return None
         return est.get("net_pnl_usdt")
 
