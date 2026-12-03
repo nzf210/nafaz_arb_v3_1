@@ -36,13 +36,15 @@
 - [ ] Complete PnL, fee-currency conversion, funding settlement, and estimated-vs-verified accounting audit.
   - [x] Require executed close fills for realized prices; paired realized total requires both legs priced.
   - [x] Keep unsupported or partial fee-currency histories unavailable rather than assuming USDT or summing partial fees.
-  - [x] Require funding provenance and paginate MEXC (page number), OKX (bill cursor), and Bybit (CCXT cursor); fail closed on unverified pagination.
+  - [x] Require funding provenance and use exchange-specific pagination: MEXC page number, OKX bill-ID cursor (`pagingType=2`), and Bybit CCXT cursor pagination split into API-safe 7-day windows.
   - [x] Preserve unknown emergency unwind cost as NULL when no measured cost evidence exists.
   - [x] Verify unknown fee-token PnL is incomplete without fee estimation and estimated (never verified) with fallback fee rates.
   - [x] Deduplicate exit trade-fee backfill by stable trade ID and require complete trade amount to match the closed order fill before persisting the fee.
   - [ ] Verify historical fee-trade retrieval pagination and payload semantics for each enabled CEX; incomplete trade history must remain unavailable.
   - [ ] Add timestamped historical conversion for fee tokens outside stablecoin/base-asset support; until then retain estimated/incomplete status.
-  - [ ] Complete exchange-specific fee payload and funding endpoint validation for every enabled market.
+  - [x] Validate CCXT funding-history mappings against MEXC, OKX, and Bybit endpoint contracts; malformed funding rows are rejected, and incomplete windows remain unavailable.
+  - [x] Require explicit positive `interval_hours` for perpetual legs at the Go signal boundary and Python consumer; spot legs are exempt.
+  - [ ] Complete exchange-specific fee payload and trade-history pagination validation for every enabled market.
 - [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection; concurrent PostgreSQL signal claims are covered in CI.
 - [ ] Confirm kill-switch blocks new entries but never blocks monitoring or exits.
 - [x] ADL monitoring reports unavailable/invalid rank data as unknown instead of silently treating it as rank 0; unknown data does not trigger an automatic early-unwind decision.
