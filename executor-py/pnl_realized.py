@@ -53,7 +53,10 @@ def _leg_pnl(
 
     # 1. Resolve Exit Fee (exact from order, fallback to estimated taker fee if enabled)
     exit_fee = order_fee_usdt(order, fill_price=exit_price, symbol=leg.get("symbol"))
-    exit_fee_source = "actual" if exit_fee is not None else "missing"
+    exit_fee_source = (
+        "estimated" if (order or {}).get("fee_source") == "historical_conversion"
+        else ("actual" if exit_fee is not None else "missing")
+    )
     if exit_fee is None and fallback_estimated_fees and exit_price is not None and qty > QTY_EPSILON:
         exit_fee = exit_price * qty * taker_fee_rate
         exit_fee_source = "estimated"
@@ -67,7 +70,10 @@ def _leg_pnl(
             entry,
             leg.get("symbol"),
         )
-    entry_fee_source = "actual" if entry_fee_value is not None else "missing"
+    entry_fee_source = (
+        "estimated" if leg.get("entry_fee_source") == "historical_conversion"
+        else ("actual" if entry_fee_value is not None else "missing")
+    )
     if entry_fee_value is None and fallback_estimated_fees and entry is not None and qty > QTY_EPSILON:
         entry_fee_value = entry * qty * taker_fee_rate
         entry_fee_source = "estimated"
