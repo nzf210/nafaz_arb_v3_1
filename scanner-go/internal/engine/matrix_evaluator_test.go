@@ -381,3 +381,62 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		t.Fatalf("expected 0 new rejections on unchanged round-robin snapshots, got %v", delta2)
 	}
 }
+
+
+
+func TestMatrixEvaluatorRejectsFutureAndInvalidSnapshots(t *testing.T) {
+	nowMs := int64(1_700_000_000_000)
+	cfg := &domain.ScannerConfig{
+		Freshness: domain.FreshnessConfig{
+			MaxBookAgeMs:        2_500,
+			MaxFundingAgeSec:    120,
+			MaxCollateralAgeSec: 7_200,
+		},
+	}
+	ev := NewMatrixEvaluator(cfg, NewStateStore())
+	book := &domain.OrderBookSnapshot{TimestampMs: nowMs + maxFutureSnapshotSkewMs + 1}
+	if ev.isBookFresh(book, nowMs) {
+		t.Fatal("materially future-dated order book must be rejected")
+	}
+	book.TimestampMs = nowMs + 1_000
+	if !ev.isBookFresh(book, nowMs) {
+		t.Fatal("small clock skew should be tolerated")
+	}
+
+	symbol, err := domain.NewCanonSymbol("BTC", domain.MarketTypeLinearPerp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	funding := &domain.FundingSnapshot{
+		CanonSymbol:   symbol,
+		FundingRate:   0.001,
+		IntervalHours: 8,
+		TimestampMs:   nowMs + maxFutureSnapshotSkewMs + 1,
+	}
+	if ev.isFundingFresh(funding, nowMs) {
+		t.Fatal("materially future-dated funding must be rejected")
+	}
+	funding.TimestampMs = nowMs
+	funding.FundingRate = math.NaN()
+	if ev.isFundingFresh(funding, nowMs) {
+		t.Fatal("non-finite funding rate must be rejected")
+	}
+	funding.FundingRate = 0.001
+	funding.IntervalHours = 0
+	if ev.isFundingFresh(funding, nowMs) {
+		t.Fatal("invalid funding interval must be rejected")
+	}
+
+	collateral := &domain.CollateralSnapshot{
+		AssetRatios: map[string]float64{"BTC": 0.95},
+		TimestampMs: nowMs + maxFutureSnapshotSkewMs + 1,
+	}
+	if ev.isCollateralFresh(collateral, nowMs) {
+		t.Fatal("materially future-dated collateral must be rejected")
+	}
+	collateral.TimestampMs = nowMs
+	collateral.AssetRatios["BTC"] = math.Inf(1)
+	if ev.isCollateralFresh(collateral, nowMs) {
+		t.Fatal("non-finite collateral ratio must be rejected")
+	}
+}
