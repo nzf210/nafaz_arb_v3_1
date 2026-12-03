@@ -80,8 +80,8 @@ def test_realized_pnl_falls_back_to_recorded_entry_and_exit_prices():
     position = _position("funding_carry_core")
     result = {
         "verified_flat": True,
-        "closed_qty_a": 1.0,
-        "closed_qty_b": 1.0,
+        "closed_qty_a": 0.1,
+        "closed_qty_b": 0.1,
         "order_a": {"average": 101.0},
         "order_b": {"average": 100.0},
     }
