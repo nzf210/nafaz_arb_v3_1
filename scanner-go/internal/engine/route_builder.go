@@ -350,6 +350,25 @@ func (e *MatrixEvaluator) trySpotPerpPair(
 	}, true
 }
 
+func topExecutablePrice(book *domain.OrderBookSnapshot, action domain.LegAction) float64 {
+	if book == nil {
+		return 0
+	}
+	if action == domain.ActionBuyLong || action == domain.ActionBuySpot {
+		if len(book.Asks) == 0 {
+			return 0
+		}
+		return book.Asks[0].Price
+	}
+	if action == domain.ActionSellShort {
+		if len(book.Bids) == 0 {
+			return 0
+		}
+		return book.Bids[0].Price
+	}
+	return 0
+}
+
 func (e *MatrixEvaluator) evaluateCandidateForProfile(
 	cand routeCandidate,
 	prof domain.ProfileConfig,
@@ -361,6 +380,14 @@ func (e *MatrixEvaluator) evaluateCandidateForProfile(
 	if prof.ID != "basis_convergence_fast" && gross24h <= 0 {
 		e.incRejection("negative_gross")
 		return domain.SignalPayload{}, false
+	}
+	if prof.ID == "basis_convergence_fast" {
+		topLong := topExecutablePrice(cand.bookA, cand.actionA)
+		topShort := topExecutablePrice(cand.bookB, cand.actionB)
+		if topLong <= 0 || topShort <= 0 || (topShort-topLong)/topLong <= prof.BasisTargetSpread {
+			e.incRejection("basis_below_target")
+			return domain.SignalPayload{}, false
+		}
 	}
 	if cand.bookA.Volume24hUSDT < prof.MinVolume24hUSDT || cand.bookB.Volume24hUSDT < prof.MinVolume24hUSDT {
 		e.incRejection("low_volume")
