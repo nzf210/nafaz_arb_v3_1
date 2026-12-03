@@ -316,7 +316,9 @@ class RiskWatchdog(ReconcileMixin):
                 "pnl": est,
                 "updated_at": curr_ms or int(time.time() * 1000),
             }
-        if est.get("data_status") == "unavailable":
+        # Profit/loss gates must not consume a numeric net estimate when funding
+        # inputs are incomplete. Risk exits remain available through decide_exit().
+        if est.get("data_status") != "complete":
             return None
         return est.get("net_pnl_usdt")
 
