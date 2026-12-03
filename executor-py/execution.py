@@ -260,6 +260,7 @@ class DeltaNeutralExecutor(UnwindMixin):
     ) -> tuple[float, Optional[Dict[str, Any]], Optional[str]]:
         filled_b = 0.0
         order_b = None
+        attempt_orders = []
         last_error = None
         for attempt in range(self.max_leg_b_retries + 1):
             remaining_b = float(_to_dec(target_qty_b) - _to_dec(filled_b))
@@ -350,12 +351,47 @@ class DeltaNeutralExecutor(UnwindMixin):
                             client_b, sym_b, order_b, ord_amt_b, ct_size_b
                         )
                         step_fill = max(step_fill, final_fill)
+                if isinstance(order_b, dict):
+                    attempt_orders.append(dict(order_b))
                 filled_b = float(_to_dec(filled_b) + _to_dec(step_fill))
                 if filled_b >= target_qty_b:
                     break
             except Exception as exc:
                 last_error = str(exc)
                 logger.warning("Leg B attempt %d on %s (%s) failed: %s", attempt + 1, ex_b, sym_b, exc)
+        if attempt_orders:
+            raw_filled_total = 0.0
+            total_quote_cost = 0.0
+            prices_complete = True
+            for attempt_order in attempt_orders:
+                try:
+                    raw_filled = float(attempt_order.get("filled") or 0.0)
+                except (TypeError, ValueError, OverflowError):
+                    prices_complete = False
+                    continue
+                if not math.isfinite(raw_filled) or raw_filled < 0:
+                    prices_complete = False
+                    continue
+                if raw_filled <= 0:
+                    continue
+                raw_price = attempt_order.get("average")
+                if not _is_valid_positive_number(raw_price):
+                    raw_price = attempt_order.get("price")
+                if not _is_valid_positive_number(raw_price):
+                    prices_complete = False
+                else:
+                    total_quote_cost += raw_filled * float(raw_price)
+                raw_filled_total += raw_filled
+            aggregate_order = dict(attempt_orders[-1])
+            aggregate_order["attempt_orders"] = attempt_orders
+            aggregate_order["filled"] = raw_filled_total
+            if raw_filled_total > 0 and prices_complete:
+                aggregate_order["average"] = total_quote_cost / raw_filled_total
+            else:
+                aggregate_order.pop("average", None)
+            order_b = aggregate_order
+        if filled_b >= target_qty_b - 1e-10:
+            last_error = None
         return filled_b, order_b, last_error
 
     def _refresh_order_after_cancel(
