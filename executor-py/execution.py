@@ -230,7 +230,26 @@ class DeltaNeutralExecutor(UnwindMixin):
                 cancelled_unfilled_a = True
             except Exception as exc:
                 logger.warning("Failed to cancel remaining leg_a order %s: %s", order_a_id, exc)
+            # A cancel can race with a final exchange fill. Re-read the terminal order
+            # before sizing the hedge so the hedge uses the exchange's final quantity.
+            order_a = self._refresh_order_after_cancel(client_a, order_a, sym_a)
+            filled_a, status_a = self._resolve_filled_base(client_a, sym_a, order_a, ord_amt_a, ct_size_a)
         return order_a, filled_a, cancelled_unfilled_a
+
+    def _refresh_order_after_cancel(
+        self, client: Any, order: Dict[str, Any], symbol: str
+    ) -> Dict[str, Any]:
+        """Return the latest exchange order snapshot after cancellation, if available."""
+        order_id = order.get("id")
+        if not order_id or not hasattr(client, "fetch_order"):
+            return order
+        try:
+            latest = client.fetch_order(order_id, symbol)
+            if isinstance(latest, dict):
+                return {**order, **latest}
+        except Exception as exc:
+            logger.warning("Could not refresh cancelled order %s (%s): %s", order_id, symbol, exc)
+        return order
 
     def _leg_b_order_price(self, ord_type: str, side_b: str, sym_b: str, price_b: float) -> Optional[float]:
         if ord_type == "limit" or (side_b == "buy" and PERP_SUFFIX not in sym_b):
@@ -338,6 +357,11 @@ class DeltaNeutralExecutor(UnwindMixin):
                     last_error = f"{ord_type} order status={order_status}, filled={step_fill}/{remaining_b}"
                 if step_fill < remaining_b and order_b.get("id"):
                     self._try_cancel(client_b, order_b["id"], sym_b)
+                    # Include fills that raced with cancel acknowledgement.
+                    order_b = self._refresh_order_after_cancel(client_b, order_b, sym_b)
+                    step_fill, order_status = self._resolve_filled_base(
+                        client_b, sym_b, order_b, ord_amt_b, ct_size_b
+                    )
                 filled_b = float(_to_dec(filled_b) + _to_dec(step_fill))
                 if filled_b >= target_qty_b:
                     break
