@@ -95,7 +95,8 @@ def test_okx_funding_history_uses_bill_id_cursor():
     assert len(result) == 120
     assert client.fetch_funding_history.call_count == 2
     assert client.fetch_funding_history.call_args_list[1].kwargs["params"] == {
-        "after": "bill-1"
+        "after": "bill-1",
+        "pagingType": "2"
     }
 
 
@@ -124,3 +125,27 @@ def test_bybit_funding_history_uses_ccxt_cursor_pagination():
         limit=100,
         params={"paginate": True, "paginationCalls": 100},
     )
+
+
+
+def test_mexc_funding_history_rejects_malformed_page_records():
+    from pnl_funding_history import _fetch_mexc_funding_pages
+
+    client = MagicMock()
+    client.fetch_funding_history.return_value = [{"timestamp": 1}, None]
+
+    assert _fetch_mexc_funding_pages(client, "BTC/USDT:USDT", 1) is None
+
+
+def test_okx_funding_history_rejects_malformed_page_records():
+    client = MagicMock()
+    client.fetch_funding_history.return_value = [{"id": "bill-1", "timestamp": 1}, None]
+
+    assert _fetch_okx_funding_pages(client, "BTC/USDT:USDT", 1) is None
+
+
+def test_bybit_funding_history_rejects_malformed_page_records():
+    client = MagicMock()
+    client.fetch_funding_history.return_value = [{"timestamp": 1}, None]
+
+    assert _fetch_bybit_funding_history(client, "BTC/USDT:USDT", 1) is None
