@@ -213,8 +213,8 @@ class RiskWatchdog(ReconcileMixin):
         return f"core:unwind_retry:{base_asset}"
 
     def _load_unwind_attempt_state(self, base_asset: str) -> tuple[int, int]:
-        if base_asset in self._unwind_attempts:
-            return self._unwind_attempts[base_asset]
+        # Always prefer Redis so separate watchdog processes observe each other's
+        # retry timestamps; the in-memory value is only a fallback on Redis errors.
         try:
             raw = self.redis.get(self._unwind_state_key(base_asset))
             if isinstance(raw, bytes):
@@ -224,9 +224,43 @@ class RiskWatchdog(ReconcileMixin):
                 state = (max(0, int(data.get("attempts", 0))), max(0, int(data.get("last_ms", 0))))
                 self._unwind_attempts[base_asset] = state
                 return state
+            self._unwind_attempts.pop(base_asset, None)
+            return (0, 0)
         except Exception as exc:
             logger.warning("Could not load persisted unwind retry state for %s: %s", base_asset, exc)
-        return (0, 0)
+            return self._unwind_attempts.get(base_asset, (0, 0))
+
+    def _unwind_lock_key(self, base_asset: str) -> str:
+        return f"core:unwind_lock:{base_asset}"
+
+    def _acquire_unwind_lock(self, base_asset: str) -> Optional[str]:
+        """Acquire a Redis-backed cross-process lease; fail closed if Redis is unavailable."""
+        import uuid
+
+        token = uuid.uuid4().hex
+        try:
+            acquired = self.redis.set(
+                self._unwind_lock_key(base_asset), token, nx=True, ex=1800
+            )
+        except Exception as exc:
+            logger.error("Cannot acquire unwind lock for %s: %s", base_asset, exc)
+            return None
+        return token if acquired else ""
+
+    def _release_unwind_lock(self, base_asset: str, token: str) -> None:
+        # Compare-and-delete prevents an expired lease holder from deleting a
+        # newer holder's lock. If EVAL is unavailable, let the bounded TTL expire.
+        script = (
+            "if redis.call('get', KEYS[1]) == ARGV[1] then "
+            "return redis.call('del', KEYS[1]) else return 0 end"
+        )
+        try:
+            self.redis.eval(script, 1, self._unwind_lock_key(base_asset), token)
+        except Exception as exc:
+            logger.warning(
+                "Could not release unwind lock for %s; lease will expire: %s",
+                base_asset, exc
+            )
 
     def _unwind_attempt_allowed(self, base_asset: str) -> bool:
         attempts, last_ms = self._load_unwind_attempt_state(base_asset)
@@ -248,25 +282,37 @@ class RiskWatchdog(ReconcileMixin):
         base_asset = position.get("base_asset", "UNKNOWN")
         if self.unwind_callback is None:
             return {"status": "UNWIND_RECOMMENDED"}
-        if not self._unwind_attempt_allowed(base_asset):
-            return {"status": "UNWIND_THROTTLED", "base_asset": base_asset}
-        attempts = self._register_unwind_attempt(base_asset)
+
+        lock_token = self._acquire_unwind_lock(base_asset)
+        if lock_token is None:
+            return {"status": "UNWIND_LOCK_UNAVAILABLE", "base_asset": base_asset}
+        if lock_token == "":
+            return {"status": "UNWIND_IN_PROGRESS", "base_asset": base_asset}
+
         try:
-            result = self.unwind_callback(position)
-        except Exception as exc:
-            result = {"status": "UNWIND_PENDING", "error": str(exc)}
-        if self.finalize_verified_close(position, result, trigger):
+            # The distributed lease serializes retry-state updates and all close
+            # callbacks across auto-exit, ADL, recovery, and reconciliation workers.
+            if not self._unwind_attempt_allowed(base_asset):
+                return {"status": "UNWIND_THROTTLED", "base_asset": base_asset}
+            attempts = self._register_unwind_attempt(base_asset)
+            try:
+                result = self.unwind_callback(position)
+            except Exception as exc:
+                result = {"status": "UNWIND_PENDING", "error": str(exc)}
+            if self.finalize_verified_close(position, result, trigger):
+                return result
+            details = {"base_asset": base_asset, "trigger": trigger, "attempt": attempts, "unwind_result": result}
+            self._record_risk("UNWIND_UNVERIFIED", "CRITICAL", details)
+            if attempts >= MAX_UNWIND_ATTEMPTS:
+                self.activate_kill_switch(f"{trigger} unwind not verified for {base_asset}", auto=True)
+            else:
+                self.notifier.send(
+                    f"[UNWIND RETRY] {base_asset} ({trigger}) attempt {attempts}/{MAX_UNWIND_ATTEMPTS} "
+                    f"not verified; retrying in {UNWIND_RETRY_INTERVAL_MS // 1000}s (exits keep running)"
+                )
             return result
-        details = {"base_asset": base_asset, "trigger": trigger, "attempt": attempts, "unwind_result": result}
-        self._record_risk("UNWIND_UNVERIFIED", "CRITICAL", details)
-        if attempts >= MAX_UNWIND_ATTEMPTS:
-            self.activate_kill_switch(f"{trigger} unwind not verified for {base_asset}", auto=True)
-        else:
-            self.notifier.send(
-                f"[UNWIND RETRY] {base_asset} ({trigger}) attempt {attempts}/{MAX_UNWIND_ATTEMPTS} "
-                f"not verified; retrying in {UNWIND_RETRY_INTERVAL_MS // 1000}s (exits keep running)"
-            )
-        return result
+        finally:
+            self._release_unwind_lock(base_asset, lock_token)
 
     def finalize_verified_close(
         self, position: Dict[str, Any], result: Dict[str, Any], close_reason: str
