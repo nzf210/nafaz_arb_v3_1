@@ -236,8 +236,10 @@ class DeltaNeutralExecutor(UnwindMixin):
         cancelled_unfilled_a = False
         if filled_a < qty or status_a in ("open", "partially_filled", "partial", "live", "new"):
             try:
-                client_a.cancel_order(order_a_id, sym_a)
+                cancel_ack = client_a.cancel_order(order_a_id, sym_a)
                 cancelled_unfilled_a = True
+                if self._order_is_terminal(cancel_ack):
+                    order_a = {**order_a, **cancel_ack}
             except Exception as exc:
                 logger.warning("Failed to cancel remaining leg_a order %s: %s", order_a_id, exc)
             refreshed = self._refresh_order_after_cancel(client_a, order_a_id, sym_a)
@@ -359,7 +361,9 @@ class DeltaNeutralExecutor(UnwindMixin):
                         if isinstance(order_b, dict):
                             attempt_orders.append(dict(order_b))
                         break
-                    self._try_cancel(client_b, order_id, sym_b)
+                    cancel_ack = self._try_cancel(client_b, order_id, sym_b)
+                    if self._order_is_terminal(cancel_ack):
+                        order_b = {**order_b, **cancel_ack}
                     refreshed = self._refresh_order_after_cancel(client_b, order_id, sym_b)
                     if refreshed is not None:
                         order_b = refreshed
@@ -405,11 +409,12 @@ class DeltaNeutralExecutor(UnwindMixin):
             logger.warning("Failed to refresh cancelled order %s: %s", order_id, exc)
             return None
 
-    def _try_cancel(self, client: Any, order_id: str, symbol: str) -> None:
+    def _try_cancel(self, client: Any, order_id: str, symbol: str) -> Optional[Dict[str, Any]]:
         try:
-            client.cancel_order(order_id, symbol)
+            result = client.cancel_order(order_id, symbol)
+            return result if isinstance(result, dict) else None
         except Exception:
-            pass
+            return None
 
     def _check_live_leg_readiness(self, signal_id: str, leg_key: str, ex_name: str, sym: str, req_usdt: float) -> Optional[Dict[str, Any]]:
         if not self._has_credentials(ex_name):
