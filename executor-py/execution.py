@@ -7,7 +7,9 @@ import math
 import time
 from typing import Any, Callable, Dict, Optional
 
-from execution_unwind import UnwindMixin, _aggregate_order_trade_fees, _fetch_close_order_trades
+from execution_unwind import UnwindMixin
+from entry_fee_utils import _resolve_entry_order_fees
+from execution_retry import aggregate_retry_order_details
 from pnl import order_fee_usdt, resolve_fill_price, get_taker_fee_rate
 
 logger = logging.getLogger(__name__)
@@ -113,44 +115,6 @@ def action_to_side(action: str) -> str:
 
 def opposite_side(side: str) -> str:
     return "sell" if side.lower() == "buy" else "buy"
-
-
-def _resolve_entry_order_fees(
-    client: Any, exchange: str, symbol: str, order: Optional[Dict[str, Any]]
-) -> tuple[Optional[float], str]:
-    """Resolve all retry-attempt fees; never count only the last partial order."""
-    if not isinstance(order, dict):
-        return None, "missing"
-    attempts = order.get("attempt_orders")
-    if not isinstance(attempts, list) or not attempts:
-        attempts = [order]
-    total = 0.0
-    source = "actual"
-    for attempt_order in attempts:
-        if not isinstance(attempt_order, dict):
-            return None, "missing"
-        fee = order_fee_usdt(
-            attempt_order,
-            fill_price=attempt_order.get("average"),
-            symbol=symbol,
-        )
-        if fee is None:
-            order_id = attempt_order.get("id")
-            since_ms = attempt_order.get("timestamp") or (
-                int(time.time() * 1000) - 15_000
-            )
-            trades = _fetch_close_order_trades(
-                client, exchange, order_id, symbol, since_ms
-            )
-            fee = _aggregate_order_trade_fees(
-                trades, order_id, attempt_order, symbol, client=client
-            )
-        if fee is None:
-            return None, "missing"
-        total += fee
-        if attempt_order.get("fee_source") == "historical_conversion":
-            source = "historical_conversion"
-    return total, source
 
 
 class DeltaNeutralExecutor(UnwindMixin):
@@ -398,36 +362,7 @@ class DeltaNeutralExecutor(UnwindMixin):
                 last_error = str(exc)
                 logger.warning("Leg B attempt %d on %s (%s) failed: %s", attempt + 1, ex_b, sym_b, exc)
         if attempt_orders:
-            raw_filled_total = 0.0
-            total_quote_cost = 0.0
-            prices_complete = True
-            for attempt_order in attempt_orders:
-                try:
-                    raw_filled = float(attempt_order.get("filled") or 0.0)
-                except (TypeError, ValueError, OverflowError):
-                    prices_complete = False
-                    continue
-                if not math.isfinite(raw_filled) or raw_filled < 0:
-                    prices_complete = False
-                    continue
-                if raw_filled <= 0:
-                    continue
-                raw_price = attempt_order.get("average")
-                if not _is_valid_positive_number(raw_price):
-                    raw_price = attempt_order.get("price")
-                if not _is_valid_positive_number(raw_price):
-                    prices_complete = False
-                else:
-                    total_quote_cost += raw_filled * float(raw_price)
-                raw_filled_total += raw_filled
-            aggregate_order = dict(attempt_orders[-1])
-            aggregate_order["attempt_orders"] = attempt_orders
-            aggregate_order["filled"] = raw_filled_total
-            if raw_filled_total > 0 and prices_complete:
-                aggregate_order["average"] = total_quote_cost / raw_filled_total
-            else:
-                aggregate_order.pop("average", None)
-            order_b = aggregate_order
+            order_b = aggregate_retry_order_details(attempt_orders)
         if filled_b >= target_qty_b - 1e-10:
             last_error = None
         return filled_b, order_b, last_error
