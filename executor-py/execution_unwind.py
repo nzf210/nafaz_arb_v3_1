@@ -21,6 +21,52 @@ PERP_SUFFIX = ":USDT"
 QTY_EPSILON = 1e-10
 
 
+def _aggregate_order_trade_fees(
+    trades: Any, order_id: Any, order: Dict[str, Any], symbol: str
+) -> Optional[float]:
+    """Return complete deduplicated fees for one order, or None if evidence is ambiguous."""
+    if not order_id or not isinstance(trades, list):
+        return None
+    matched = [
+        trade for trade in trades
+        if isinstance(trade, dict) and str(trade.get("order")) == str(order_id)
+    ]
+    if not matched:
+        return None
+
+    seen: Dict[str, tuple] = {}
+    total_fee = 0.0
+    for trade in matched:
+        info = trade.get("info") if isinstance(trade.get("info"), dict) else {}
+        trade_id = trade.get("id") or info.get("tradeId") or info.get("execId")
+        if trade_id is None:
+            return None
+        fee = trade.get("fee")
+        fingerprint = (
+            fee.get("cost") if isinstance(fee, dict) else None,
+            fee.get("currency") if isinstance(fee, dict) else None,
+            trade.get("price"),
+        )
+        key = str(trade_id)
+        if key in seen:
+            if seen[key] != fingerprint:
+                return None
+            continue
+        seen[key] = fingerprint
+        raw_price = trade.get("price") or order.get("average") or order.get("price")
+        try:
+            price = float(raw_price)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(price) or price <= 0:
+            return None
+        converted = order_fee_usdt(trade, fill_price=price, symbol=symbol)
+        if converted is None:
+            return None
+        total_fee += converted
+    return total_fee if seen else None
+
+
 class UnwindMixin:
     """Closes both legs using exchange-verified quantities; host supplies order helpers."""
 
@@ -252,22 +298,15 @@ class UnwindMixin:
             if order.get("fee") is None and client and hasattr(client, "fetch_my_trades") and symbol:
                 try:
                     order_id = order.get("id")
-                    since = order.get("timestamp") or (int(time.time() * 1000) - 15_000)
-                    trades = client.fetch_my_trades(symbol, since=since)
-                    match_trades = [t for t in trades if str(t.get("order")) == str(order_id)] if order_id else []
-                    if match_trades:
-                        total_fee = 0.0
-                        all_converted = True
-                        for trade in match_trades:
-                            price = float(
-                                trade.get("price") or order.get("average") or order.get("price") or 0.0
-                            )
-                            converted = order_fee_usdt(trade, fill_price=price, symbol=symbol)
-                            if converted is None:
-                                all_converted = False
-                                break
-                            total_fee += converted
-                        if all_converted:
+                    order_timestamp = _normalize_timestamp_ms(order.get("timestamp"))
+                    if order_id and order_timestamp is not None:
+                        trades = client.fetch_my_trades(
+                            symbol, since=max(0, order_timestamp - 60_000), limit=100
+                        )
+                        total_fee = _aggregate_order_trade_fees(
+                            trades, order_id, order, symbol
+                        )
+                        if total_fee is not None:
                             order["fee"] = {"currency": "USDT", "cost": total_fee}
                 except Exception as exc:
                     logger.debug("Failed to backfill exit fee for %s: %s", symbol, exc)
