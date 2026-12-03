@@ -53,7 +53,7 @@
 - [x] Confirm DB schema migration rollback, idempotent re-run, and retry after injected SQL failure in isolated PostgreSQL schema; concurrent PostgreSQL signal claims are covered in CI.
 - [x] Confirm kill-switch blocks new entries but never blocks margin monitoring or watchdog exits.
 - [x] ADL monitoring reports unavailable/invalid rank data as unknown instead of silently treating it as rank 0; unknown data does not trigger an automatic early-unwind decision.
-- [x] Re-run full suite after current hardening batch; [ ] complete remaining fault-injection matrix.
+- [x] Re-run full suite after current hardening batch; complete Phase 2 fault-injection matrix for Redis kill-switch/lock outages, PostgreSQL signal-claim and migration failures, exchange request timeout, partial fills/cancel races, restart recovery, and reconciliation mismatch. Full Phase 5 paper-trading fault campaign remains a later release gate.
 
 ## Phase 3 — Directional Trading v1
 
