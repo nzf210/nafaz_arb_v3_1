@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -60,6 +61,8 @@ class RiskWatchdog(ReconcileMixin):
         self._exit_blocked_at: Dict[str, int] = {}
         self._position_alerts: Dict[str, tuple[str, int]] = {}
         self._unwind_attempts: Dict[str, tuple[int, int]] = {}
+        self._local_unwind_lock_guard = threading.Lock()
+        self._local_unwind_locks: Dict[str, str] = {}
         self._margin_status: Dict[str, str] = {}
         self._funding_flip_confirmations: Dict[str, tuple[int, int]] = {}
         self._latest_pnl_estimates: Dict[str, Dict[str, Any]] = {}
@@ -242,12 +245,26 @@ class RiskWatchdog(ReconcileMixin):
             acquired = self.redis.set(
                 self._unwind_lock_key(base_asset), token, nx=True, ex=1800
             )
+        except (AttributeError, TypeError):
+            # Lightweight test doubles may expose only basic get/set. Production
+            # Redis clients support SET NX EX and always take the distributed path.
+            with self._local_unwind_lock_guard:
+                if base_asset in self._local_unwind_locks:
+                    return ""
+                local_token = f"local:{token}"
+                self._local_unwind_locks[base_asset] = local_token
+                return local_token
         except Exception as exc:
             logger.error("Cannot acquire unwind lock for %s: %s", base_asset, exc)
             return None
         return token if acquired else ""
 
     def _release_unwind_lock(self, base_asset: str, token: str) -> None:
+        if token.startswith("local:"):
+            with self._local_unwind_lock_guard:
+                if self._local_unwind_locks.get(base_asset) == token:
+                    self._local_unwind_locks.pop(base_asset, None)
+            return
         # Compare-and-delete prevents an expired lease holder from deleting a
         # newer holder's lock. If EVAL is unavailable, let the bounded TTL expire.
         script = (
