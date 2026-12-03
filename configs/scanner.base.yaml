@@ -32,3 +32,4 @@ profiles:
     min_net_daily_yield: 0.0015
     min_volume_24h_usdt: 5000000.0
     max_initial_basis_spread: 0.010
+    basis_target_spread: 0.001
