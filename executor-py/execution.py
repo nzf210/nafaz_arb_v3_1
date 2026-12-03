@@ -485,9 +485,12 @@ class DeltaNeutralExecutor(UnwindMixin):
             unwind = self._emergency_unwind(excess_exchange, excess_client, excess_symbol, excess_side, excess_qty)
             verified = bool(unwind.get("verified"))
             if self.notifier:
+                reason = html.escape((last_error or "order returned without full fill")[:250])
                 self.notifier(
-                    f"[ALERT] Emergency unwind for fill imbalance {signal.get('base_asset')}: A={filled_a}, B={filled_b}; "
-                    f"excess={excess_leg}:{excess_qty}; unwind_verified={verified}"
+                    f"[ALERT] Emergency unwind: {excess_symbol} ({excess_exchange}); "
+                    f"hedge failed on {sym_b} ({leg_b['exchange']}); "
+                    f"filled={filled_b}/{filled_a}; unhedged={excess_qty}; reason={reason}; "
+                    f"unwind_verified={verified}"
                 )
             return {
                 "status": ("EMERGENCY_UNWOUND" if excess_leg == "leg_a" and filled_b <= 1e-10 else "PARTIAL_HEDGED_AND_UNWOUND") if verified else "UNWIND_PENDING",
@@ -500,6 +503,11 @@ class DeltaNeutralExecutor(UnwindMixin):
                 "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": filled_b},
                 "excess_leg": excess_leg,
                 "excess_qty": excess_qty,
+                "leg_a_exchange": leg_a["exchange"],
+                "leg_a_symbol": sym_a,
+                "leg_b_exchange": leg_b["exchange"],
+                "leg_b_symbol": sym_b,
+                "error": last_error,
                 "unwind_result": unwind,
                 "unwind_order": unwind.get("order"),
                 "unwound_qty_a": excess_qty if excess_leg == "leg_a" and verified else 0.0,
