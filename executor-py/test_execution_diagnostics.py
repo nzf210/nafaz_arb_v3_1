@@ -10,7 +10,7 @@ def _signal_for_mexc():
     return signal
 
 
-def test_unwind_alert_includes_failed_exchange_and_exchange_error():
+def test_uncertain_hedge_submission_requires_reconciliation_without_false_unwind_alert():
     okx = MockExchange("okx")
     mexc = MockExchange("mexc", fail_create=True)
     alerts = []
@@ -18,11 +18,13 @@ def test_unwind_alert_includes_failed_exchange_and_exchange_error():
 
     result = executor.execute_signal(_signal_for_mexc())
 
-    assert result["status"] == "EMERGENCY_UNWOUND"
-    assert result["leg_b_exchange"] == "mexc"
-    assert "mexc create_order timeout/failure" in result["error"]
-    assert "hedge failed on BTC/USDT:USDT (mexc)" in alerts[0]
-    assert "mexc create_order timeout/failure" in alerts[0]
+    assert result["status"] == "ENTRY_RECONCILIATION_REQUIRED"
+    assert result["reason"] == "entry_order_submission_uncertain"
+    assert result["exchange"] == "mexc"
+    assert "mexc create_order timeout/failure" in result["detail"]
+    # No claim of a completed unwind: the timed-out order may still be live.
+    assert alerts == []
+    assert len(okx.orders) == 1
 
 
 def test_unwind_alert_explains_non_exception_zero_fill():
