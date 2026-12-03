@@ -101,8 +101,10 @@ def test_reconcile_flattens_single_leg_and_records_realized_pnl():
     assert store.closed_trades, "closed trade must land in history"
     trade = store.closed_trades[0]
     assert trade["close_reason"] == "drift_single_leg_auto_repair"
-    assert trade["realized_pnl_usdt"] == pytest.approx(0.05 * (99.0 - 100.0) * -1)
-    assert trade["pnl_status"] in ("verified", "estimated", "incomplete", "complete", "partial", "unavailable", "fee_unavailable", "funding_unavailable")
+    # Leg A was already flat before this unwind; without its historical close fill,
+    # route-level realized PnL must remain incomplete rather than counting only Leg B.
+    assert trade["realized_pnl_usdt"] is None
+    assert trade["pnl_status"] == "incomplete"
 
 
 def test_reconcile_closes_stale_flat_position_without_orders():

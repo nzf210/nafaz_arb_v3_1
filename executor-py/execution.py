@@ -176,7 +176,14 @@ class DeltaNeutralExecutor(UnwindMixin):
             except Exception as exc:
                 logger.warning("fetch_order fallback failed for %s (%s): %s", order_id, symbol, exc)
         # Unknown fill state is never interpreted as a full fill; reconcile before hedging.
-        filled_amt = float(filled_raw) if filled_raw is not None else 0.0
+        if filled_raw is None:
+            return 0.0, "unknown"
+        try:
+            filled_amt = float(filled_raw)
+            if not math.isfinite(filled_amt) or filled_amt < 0:
+                return 0.0, "unknown"
+        except (TypeError, ValueError, OverflowError):
+            return 0.0, "unknown"
         return float(_to_dec(filled_amt) * _to_dec(ct_size)), (status or "unknown")
 
     def _has_credentials(self, exchange: str) -> bool:
@@ -218,7 +225,7 @@ class DeltaNeutralExecutor(UnwindMixin):
 
     def _place_leg_a(
         self, ex_a: str, client_a: Any, sym_a: str, side_a: str, qty: float, price_a: float
-    ) -> tuple[Dict[str, Any], float, bool]:
+    ) -> tuple[Dict[str, Any], float, bool, str]:
         ord_amt_a, ct_size_a = self._to_order_amount(ex_a, sym_a, qty)
         order_a = self._submit_entry_order(client_a, sym_a, "limit", side_a, ord_amt_a, price_a)
         order_a_id = order_a.get("id", "ord_a")
@@ -230,7 +237,26 @@ class DeltaNeutralExecutor(UnwindMixin):
                 cancelled_unfilled_a = True
             except Exception as exc:
                 logger.warning("Failed to cancel remaining leg_a order %s: %s", order_a_id, exc)
-        return order_a, filled_a, cancelled_unfilled_a
+            # A cancel can race with a final exchange fill. Re-read the terminal order
+            # before sizing the hedge so the hedge uses the exchange's final quantity.
+            order_a = self._refresh_order_after_cancel(client_a, order_a, sym_a)
+            filled_a, status_a = self._resolve_filled_base(client_a, sym_a, order_a, ord_amt_a, ct_size_a)
+        return order_a, filled_a, cancelled_unfilled_a, status_a
+
+    def _refresh_order_after_cancel(
+        self, client: Any, order: Dict[str, Any], symbol: str
+    ) -> Dict[str, Any]:
+        """Return the latest exchange order snapshot after cancellation, if available."""
+        order_id = order.get("id")
+        if not order_id or not hasattr(client, "fetch_order"):
+            return order
+        try:
+            latest = client.fetch_order(order_id, symbol)
+            if isinstance(latest, dict):
+                return {**order, **latest}
+        except Exception as exc:
+            logger.warning("Could not refresh cancelled order %s (%s): %s", order_id, symbol, exc)
+        return order
 
     def _leg_b_order_price(self, ord_type: str, side_b: str, sym_b: str, price_b: float) -> Optional[float]:
         if ord_type == "limit" or (side_b == "buy" and PERP_SUFFIX not in sym_b):
@@ -338,6 +364,14 @@ class DeltaNeutralExecutor(UnwindMixin):
                     last_error = f"{ord_type} order status={order_status}, filled={step_fill}/{remaining_b}"
                 if step_fill < remaining_b and order_b.get("id"):
                     self._try_cancel(client_b, order_b["id"], sym_b)
+                    # Include fills that raced with cancel acknowledgement.
+                    order_b = self._refresh_order_after_cancel(client_b, order_b, sym_b)
+                    step_fill, order_status = self._resolve_filled_base(
+                        client_b, sym_b, order_b, ord_amt_b, ct_size_b
+                    )
+                if order_status == "unknown":
+                    last_error = "unknown_fill_state_leg_b_after_cancel"
+                    break
                 filled_b = float(_to_dec(filled_b) + _to_dec(step_fill))
                 if filled_b >= target_qty_b:
                     break
@@ -378,18 +412,37 @@ class DeltaNeutralExecutor(UnwindMixin):
     ) -> Dict[str, Any]:
         client_a, client_b = self.exchanges[leg_a["exchange"]], self.exchanges[leg_b["exchange"]]
         try:
-            order_a, filled_a, cancelled_unfilled_a = self._place_leg_a(leg_a["exchange"], client_a, sym_a, side_a, qty, price_a)
+            order_a, filled_a, cancelled_unfilled_a, status_a = self._place_leg_a(leg_a["exchange"], client_a, sym_a, side_a, qty, price_a)
         except Exception as exc:
             logger.warning("Leg A order failed on %s (%s): %s", leg_a["exchange"], sym_a, exc)
             return {"status": "REJECTED", "reason": "leg_a_order_error", "detail": str(exc), "signal_id": signal["signal_id"], "exchange": leg_a["exchange"]}
 
+        if status_a == "unknown":
+            return {
+                "status": "ENTRY_STATE_UNKNOWN", "signal_id": signal["signal_id"],
+                "base_asset": signal.get("base_asset"), "qty": qty, "qty_requested": qty,
+                "qty_filled_a": filled_a, "qty_filled_b": 0.0,
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": max(filled_a, qty)},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": qty},
+                "order_a": order_a, "cancelled_unfilled_a": cancelled_unfilled_a,
+                "error": "leg_a_fill_state_unknown_after_cancel",
+            }
         if filled_a <= 0:
             return {"status": "ABORTED_ZERO_FILL_A", "signal_id": signal["signal_id"], "qty_requested": qty, "qty_filled_a": 0.0, "qty_filled_b": 0.0, "cancelled_unfilled_a": cancelled_unfilled_a}
 
         target_qty_b = round_qty(filled_a, compatible_step_size(step_a, step_b))
         if target_qty_b <= 0:
-            unwind_order = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
-            return {"status": "EMERGENCY_UNWOUND", "signal_id": signal["signal_id"], "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a, "unwind_order": unwind_order}
+            unwind_result = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
+            return {
+                "status": "EMERGENCY_UNWOUND" if unwind_result.get("verified") else "UNWIND_PENDING",
+                "signal_id": signal["signal_id"], "base_asset": signal.get("base_asset"),
+                "qty": filled_a if not unwind_result.get("verified") else 0.0,
+                "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a if unwind_result.get("verified") else 0.0,
+                "unwind_order": unwind_result.get("order"), "unwind_result": unwind_result,
+                "verified_flat": bool(unwind_result.get("verified")),
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": filled_a},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": 0.0},
+            }
 
         min_edge = float(signal.get("expected_net_edge") or signal.get("net_edge") or 0.0)
         filled_b, order_b, last_error = self._fill_leg_b_with_retries(
@@ -405,11 +458,66 @@ class DeltaNeutralExecutor(UnwindMixin):
             leg_b=leg_b,
             min_net_edge=min_edge,
         )
-        unhedged_a = float(_to_dec(filled_a) - _to_dec(filled_b))
-        if unhedged_a > 0:
-            return self._handle_unhedged_leg_a(signal, client_a, sym_a, side_a, leg_a["exchange"], qty, filled_a, filled_b, unhedged_a, cancelled_unfilled_a, last_error)
+        if last_error and "unknown_fill_state" in last_error:
+            return {
+                "status": "ENTRY_STATE_UNKNOWN",
+                "signal_id": signal["signal_id"],
+                "base_asset": signal.get("base_asset"),
+                "qty": max(filled_a, target_qty_b),
+                "qty_requested": qty,
+                "qty_filled_a": filled_a,
+                "qty_filled_b": filled_b,
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": max(filled_a, qty)},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": max(filled_b, target_qty_b)},
+                "order_a": order_a,
+                "order_b": order_b,
+                "cancelled_unfilled_a": cancelled_unfilled_a,
+                "error": last_error,
+            }
+        imbalance = float(_to_dec(filled_a) - _to_dec(filled_b))
+        if abs(imbalance) > 1e-10:
+            excess_leg = "leg_a" if imbalance > 0 else "leg_b"
+            excess_qty = abs(imbalance)
+            excess_exchange = leg_a["exchange"] if excess_leg == "leg_a" else leg_b["exchange"]
+            excess_client = client_a if excess_leg == "leg_a" else client_b
+            excess_symbol = sym_a if excess_leg == "leg_a" else sym_b
+            excess_side = side_a if excess_leg == "leg_a" else side_b
+            unwind = self._emergency_unwind(excess_exchange, excess_client, excess_symbol, excess_side, excess_qty)
+            verified = bool(unwind.get("verified"))
+            if self.notifier:
+                reason = html.escape((last_error or "order returned without full fill")[:250])
+                self.notifier(
+                    f"[ALERT] Emergency unwind: {excess_symbol} ({excess_exchange}); "
+                    f"hedge failed on {sym_b} ({leg_b['exchange']}); "
+                    f"filled={filled_b}/{filled_a}; unhedged={excess_qty}; reason={reason}; "
+                    f"unwind_verified={verified}"
+                )
+            return {
+                "status": ("EMERGENCY_UNWOUND" if excess_leg == "leg_a" and filled_b <= 1e-10 else "PARTIAL_HEDGED_AND_UNWOUND") if verified else "UNWIND_PENDING",
+                "signal_id": signal["signal_id"],
+                "qty": max(filled_a, filled_b) if not verified else 0.0,
+                "qty_requested": qty,
+                "qty_filled_a": filled_a,
+                "qty_filled_b": filled_b,
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": filled_a},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": filled_b},
+                "excess_leg": excess_leg,
+                "excess_qty": excess_qty,
+                "leg_a_exchange": leg_a["exchange"],
+                "leg_a_symbol": sym_a,
+                "leg_b_exchange": leg_b["exchange"],
+                "leg_b_symbol": sym_b,
+                "error": last_error,
+                "unwind_result": unwind,
+                "unwind_order": unwind.get("order"),
+                "unwound_qty_a": excess_qty if excess_leg == "leg_a" and verified else 0.0,
+                "unwound_qty_b": excess_qty if excess_leg == "leg_b" and verified else 0.0,
+                "verified_flat": verified,
+                "cancelled_unfilled_a": cancelled_unfilled_a,
+                "error": last_error,
+            }
 
-        status = "FILLED_1TO1" if filled_a == qty else "PARTIAL_FILLED_1TO1"
+        status = "FILLED_1TO1" if abs(filled_a - qty) <= 1e-10 else "PARTIAL_FILLED_1TO1"
         average_a = resolve_fill_price(self.exchanges.get(leg_a["exchange"]), sym_a, order_a)
         average_b = resolve_fill_price(self.exchanges.get(leg_b["exchange"]), sym_b, order_b) if order_b else None
 
@@ -561,6 +669,36 @@ class DeltaNeutralExecutor(UnwindMixin):
         }
 
     def _emergency_unwind(self, exchange: str, client: Any, symbol: str, original_side: str, qty: float) -> Dict[str, Any]:
+        """Flatten an excess fill and report success only after close fill verification."""
         close_side = opposite_side(original_side)
         logger.error("Emergency market unwind: %s %s qty=%s", close_side, symbol, qty)
-        return self._create_close_order(exchange, client, symbol, close_side, qty)
+        try:
+            order = self._create_close_order(exchange, client, symbol, close_side, qty)
+            order_amount, contract_size = self._to_order_amount(exchange, symbol, qty)
+            filled, status = self._resolve_filled_base(client, symbol, order, order_amount, contract_size)
+            if filled + 1e-10 < qty and order.get("id"):
+                self._try_cancel(client, order["id"], symbol)
+                order = self._refresh_order_after_cancel(client, order, symbol)
+                filled, status = self._resolve_filled_base(client, symbol, order, order_amount, contract_size)
+            verified = filled + 1e-10 >= qty
+            if verified and PERP_SUFFIX in symbol:
+                try:
+                    verified = self._perpetual_position_is_flat(client, symbol)
+                except Exception as exc:
+                    logger.warning("Emergency unwind flat check failed for %s %s: %s", exchange, symbol, exc)
+                    verified = False
+            return {
+                "order": order,
+                "requested_base_qty": qty,
+                "filled_base_qty": filled,
+                "order_status": status,
+                "verified": verified,
+            }
+        except Exception as exc:
+            logger.exception("Emergency unwind failed for %s %s", exchange, symbol)
+            return {
+                "requested_base_qty": qty,
+                "filled_base_qty": 0.0,
+                "verified": False,
+                "error": str(exc),
+            }

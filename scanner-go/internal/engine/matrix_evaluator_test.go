@@ -286,6 +286,7 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 				MinNetDailyYield:      0.001,
 				MinVolume24hUSDT:      1_000_000,
 				MaxInitialBasisSpread: 0.02,
+				BasisTargetSpread:     0.001,
 			},
 		},
 	}
@@ -319,8 +320,8 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		CanonSymbol:   "ETH/USDT:USDT",
 		RawSymbol:     "ETHUSDT",
 		MarketType:    domain.MarketTypeLinearPerp,
-		Bids:          []domain.OrderBookLevel{{Price: 2000.4, Quantity: 10}},
-		Asks:          []domain.OrderBookLevel{{Price: 2000.6, Quantity: 10}},
+		Bids:          []domain.OrderBookLevel{{Price: 2010.4, Quantity: 10}},
+		Asks:          []domain.OrderBookLevel{{Price: 2010.6, Quantity: 10}},
 		Volume24hUSDT: 25_000_000,
 		TimestampMs:   nowMs - 200,
 	})
@@ -369,15 +370,102 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 		}
 	}
 
-	// First drain captures the 2 negative_gross rejections (one per profile for reverse direction)
+	// Reverse direction is rejected by funding for the carry profile and by top-of-book basis for convergence.
 	delta1 := ev.DrainRejectionStats()
-	if delta1["negative_gross"] != 2 {
-		t.Fatalf("expected drained negative_gross=2, got %v", delta1)
+	if delta1["negative_gross"] != 1 || delta1["basis_below_target"] != 1 {
+		t.Fatalf("expected one negative_gross and one basis_below_target rejection, got %v", delta1)
 	}
 	// Calling EvaluateTick again with unchanged snapshots (and even after books age past 2500ms) must not inflate rejection stats
 	_ = ev.EvaluateTick(nowMs + 5000)
 	delta2 := ev.DrainRejectionStats()
 	if len(delta2) != 0 {
 		t.Fatalf("expected 0 new rejections on unchanged round-robin snapshots, got %v", delta2)
+	}
+}
+
+
+
+func TestMatrixEvaluatorRejectsFutureAndInvalidSnapshots(t *testing.T) {
+	nowMs := int64(1_700_000_000_000)
+	cfg := &domain.ScannerConfig{
+		Freshness: domain.FreshnessConfig{
+			MaxBookAgeMs:        2_500,
+			MaxFundingAgeSec:    120,
+			MaxCollateralAgeSec: 7_200,
+		},
+	}
+	ev := NewMatrixEvaluator(cfg, NewStateStore())
+	book := &domain.OrderBookSnapshot{TimestampMs: nowMs + maxFutureSnapshotSkewMs + 1}
+	if ev.isBookFresh(book, nowMs) {
+		t.Fatal("materially future-dated order book must be rejected")
+	}
+	book.TimestampMs = nowMs + 1_000
+	if !ev.isBookFresh(book, nowMs) {
+		t.Fatal("small clock skew should be tolerated")
+	}
+
+	symbol, err := domain.NewCanonSymbol("BTC", domain.MarketTypeLinearPerp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	funding := &domain.FundingSnapshot{
+		CanonSymbol:   symbol,
+		FundingRate:   0.001,
+		IntervalHours: 8,
+		TimestampMs:   nowMs + maxFutureSnapshotSkewMs + 1,
+	}
+	if ev.isFundingFresh(funding, nowMs) {
+		t.Fatal("materially future-dated funding must be rejected")
+	}
+	funding.TimestampMs = nowMs
+	funding.FundingRate = math.NaN()
+	if ev.isFundingFresh(funding, nowMs) {
+		t.Fatal("non-finite funding rate must be rejected")
+	}
+	funding.FundingRate = 0.001
+	funding.IntervalHours = 0
+	if ev.isFundingFresh(funding, nowMs) {
+		t.Fatal("invalid funding interval must be rejected")
+	}
+
+	collateral := &domain.CollateralSnapshot{
+		AssetRatios: map[string]float64{"BTC": 0.95},
+		TimestampMs: nowMs + maxFutureSnapshotSkewMs + 1,
+	}
+	if ev.isCollateralFresh(collateral, nowMs) {
+		t.Fatal("materially future-dated collateral must be rejected")
+	}
+	collateral.TimestampMs = nowMs
+	collateral.AssetRatios["BTC"] = math.Inf(1)
+	if ev.isCollateralFresh(collateral, nowMs) {
+		t.Fatal("non-finite collateral ratio must be rejected")
+	}
+}
+
+
+
+func TestComputeBasisMetricsIncludesRoundTripCosts(t *testing.T) {
+	metrics, ok := ComputeBasisMetrics(0.006, 0.001, 0.0005, 0.0005, 0.0001, 0.0001, 1.0)
+	if !ok {
+		t.Fatal("expected valid basis metrics")
+	}
+	if !almostEqual(metrics.ExpectedBasisSpread, 0.006, 1e-12) {
+		t.Fatalf("expected basis spread 0.006, got %.8f", metrics.ExpectedBasisSpread)
+	}
+	if !almostEqual(metrics.RoundTripCost, 0.0024, 1e-12) {
+		t.Fatalf("expected round-trip cost 0.0024, got %.8f", metrics.RoundTripCost)
+	}
+	if !almostEqual(metrics.NetDailyYield, 0.0026, 1e-12) {
+		t.Fatalf("expected net daily yield 0.0026, got %.8f", metrics.NetDailyYield)
+	}
+	if !almostEqual(metrics.BreakevenDays, 0.48, 1e-12) {
+		t.Fatalf("expected breakeven 0.48 days, got %.8f", metrics.BreakevenDays)
+	}
+
+	if _, ok := ComputeBasisMetrics(0.001, 0.001, 0.0005, 0.0005, 0, 0, 1); ok {
+		t.Fatal("basis at target must not create a convergence signal")
+	}
+	if _, ok := ComputeBasisMetrics(0.006, 0.001, -0.0001, 0.0005, 0, 0, 1); ok {
+		t.Fatal("negative fee input must be rejected")
 	}
 }

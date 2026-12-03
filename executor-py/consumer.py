@@ -60,7 +60,7 @@ class SignalConsumer:
         default_dry_run: bool = False,
         canary_max_notional_usdt: Optional[float] = None,
         max_open_positions: int = 3,
-        lock_ttl_sec: int = 10,
+        lock_ttl_sec: int = 120,
         clock_ms: Optional[Callable[[], int]] = None,
         db_store: Optional[Any] = None,
         notifier: Optional[Any] = None,
@@ -102,6 +102,42 @@ class SignalConsumer:
     def acquire_asset_lock(self, base_asset: str, signal_id: str) -> bool:
         key = f"core:lock:{base_asset}"
         return bool(self.redis.set(key, signal_id, nx=True, ex=self.lock_ttl_sec))
+
+    def acquire_exchange_locks(self, signal: Dict[str, Any], signal_id: str) -> Optional[list[str]]:
+        # Exchange free collateral is shared across assets. Serialize entries that
+        # touch the same exchange so concurrent signals cannot spend the same balance.
+        exchanges = sorted({
+            str(signal["legs"][leg].get("exchange", "")).strip().lower()
+            for leg in ("leg_a", "leg_b")
+            if signal["legs"][leg].get("exchange")
+        })
+        acquired: list[str] = []
+        ttl = max(int(self.lock_ttl_sec), 120)
+        for exchange in exchanges:
+            key = f"core:balance_lock:{exchange}"
+            try:
+                locked = self.redis.set(key, signal_id, nx=True, ex=ttl)
+            except Exception as exc:
+                logger.error("Could not acquire exchange balance lock for %s: %s", exchange, exc)
+                self.release_exchange_locks(acquired, signal_id)
+                return None
+            if not locked:
+                self.release_exchange_locks(acquired, signal_id)
+                return None
+            acquired.append(exchange)
+        return acquired
+
+    def release_exchange_locks(self, exchanges: list[str], signal_id: str) -> None:
+        for exchange in exchanges:
+            key = f"core:balance_lock:{exchange}"
+            try:
+                owner = self.redis.get(key)
+                if isinstance(owner, bytes):
+                    owner = owner.decode("utf-8")
+                if owner is not None and str(owner) == str(signal_id):
+                    self.redis.delete(key)
+            except Exception as exc:
+                logger.warning("Failed to release exchange balance lock %s: %s", exchange, exc)
 
     def release_asset_lock(self, base_asset: str, signal_id: Optional[str] = None) -> None:
         key = f"core:lock:{base_asset}"
@@ -196,6 +232,17 @@ class SignalConsumer:
             self._persist_outcome(signal, res, executed=False)
             return res
 
+        exchange_locks = self.acquire_exchange_locks(signal, signal_id)
+        if exchange_locks is None:
+            res = {
+                "status": "REJECTED",
+                "reason": "exchange_balance_lock_busy",
+                "signal_id": signal_id,
+            }
+            self._persist_outcome(signal, res, executed=False)
+            self.release_asset_lock(base_asset, signal_id)
+            return res
+
         try:
             result = self.executor.execute_signal(
                 signal,
@@ -207,6 +254,7 @@ class SignalConsumer:
             self._persist_outcome(signal, result, executed=True)
             return result
         finally:
+            self.release_exchange_locks(exchange_locks, signal_id)
             self.release_asset_lock(base_asset, signal_id)
 
     def _has_open_position(self, base_asset: str) -> bool:
@@ -243,6 +291,23 @@ class SignalConsumer:
     def _persist_outcome(self, signal: Dict[str, Any], result: Dict[str, Any], executed: bool) -> None:
         status = str(result.get("status", ""))
         qty = float(result.get("qty") or result.get("qty_filled_a") or 0.0)
+        recovery_statuses = {"UNWIND_PENDING", "ENTRY_STATE_UNKNOWN"}
+        if executed and status in recovery_statuses:
+            # Uncertain exposure is an active recovery obligation, not a rejected trade.
+            recovery_qty = max(
+                qty,
+                float(result.get("qty_filled_a") or 0.0),
+                float(result.get("qty_filled_b") or 0.0),
+            )
+            result["qty"] = recovery_qty
+            result.setdefault("opened_at_ms", self.clock_ms())
+            self._upsert_redis_position(signal, result, recovery_qty)
+            self.redis.set("core:kill_switch", "true")
+            self.redis.set("core:kill_switch_reason", f"auto:entry_recovery_required:{signal.get('base_asset')}")
+            if self.notifier:
+                self.notifier.send(
+                    f"[CRITICAL] {signal.get('base_asset')}: entry exposure uncertain; kill-switch enabled and watchdog recovery required"
+                )
         if executed and status in (
             "FILLED",
             "FILLED_1TO1",
@@ -283,6 +348,7 @@ class SignalConsumer:
             "profile_id": signal["profile_id"],
             "qty": qty,
             "opened_at_ms": int(result["opened_at_ms"]),
+            "recovery_required": result.get("status") in {"UNWIND_PENDING", "ENTRY_STATE_UNKNOWN"},
             "leg_a": {
                 **leg_a,
                 "interval_hours": signal["legs"]["leg_a"].get("interval_hours", 8),

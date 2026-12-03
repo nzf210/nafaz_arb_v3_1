@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 
@@ -215,10 +216,11 @@ type SignalLegs struct {
 }
 
 type SignalMetrics struct {
-	GrossFunding24h float64 `json:"gross_funding_24h"`
-	RoundTripCost   float64 `json:"round_trip_cost"`
-	NetDailyYield   float64 `json:"net_daily_yield"`
-	BreakevenDays   float64 `json:"breakeven_days"`
+	GrossFunding24h    float64 `json:"gross_funding_24h"`
+	ExpectedBasisSpread float64 `json:"expected_basis_spread,omitempty"`
+	RoundTripCost      float64 `json:"round_trip_cost"`
+	NetDailyYield      float64 `json:"net_daily_yield"`
+	BreakevenDays      float64 `json:"breakeven_days"`
 }
 
 type SignalPayload struct {
@@ -284,6 +286,7 @@ type ProfileConfig struct {
 	MinNetDailyYield      float64 `yaml:"min_net_daily_yield"`
 	MinVolume24hUSDT      float64 `yaml:"min_volume_24h_usdt"`
 	MaxInitialBasisSpread float64 `yaml:"max_initial_basis_spread"`
+	BasisTargetSpread     float64 `yaml:"basis_target_spread"`
 }
 
 type ScannerConfig struct {
@@ -304,7 +307,17 @@ func (c *ScannerConfig) Validate() error {
 		return errors.New("at least one profile must be configured")
 	}
 	for _, p := range c.Profiles {
-		if p.ID == "" || p.TargetNotionalUSDT <= 0 || p.TargetHoldDays <= 0 || p.MaxBreakevenDays <= 0 {
+		values := []float64{
+			p.TargetNotionalUSDT, p.TargetHoldDays, p.MaxBreakevenDays,
+			p.MinNetDailyYield, p.MinVolume24hUSDT, p.MaxInitialBasisSpread, p.BasisTargetSpread,
+		}
+		for _, value := range values {
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				return fmt.Errorf("non-finite profile config value for id %q", p.ID)
+			}
+		}
+		if p.ID == "" || p.TargetNotionalUSDT <= 0 || p.TargetHoldDays <= 0 || p.MaxBreakevenDays <= 0 ||
+			p.MinVolume24hUSDT < 0 || p.MaxInitialBasisSpread < 0 || p.BasisTargetSpread < 0 {
 			return fmt.Errorf("invalid profile config for id %q", p.ID)
 		}
 	}

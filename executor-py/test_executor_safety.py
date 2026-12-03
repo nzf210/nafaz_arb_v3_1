@@ -146,7 +146,7 @@ def test_unknown_fill_state_aborts_instead_of_assuming_hedge():
     executor = DeltaNeutralExecutor({"okx": ex_okx, "bybit": ex_bybit})
     res = executor.execute_signal(make_valid_signal(target_notional_usdt=1000.2), dry_run=False)
 
-    assert res["status"] == "ABORTED_ZERO_FILL_A"
+    assert res["status"] == "ENTRY_STATE_UNKNOWN"
     assert res["qty_filled_a"] == 0.0
     assert len(ex_bybit.orders) == 0
 
@@ -254,3 +254,197 @@ def test_canary_min_lot_missing_credentials_and_okx_posside_fallback():
     assert metrics_txt.index("negative_gross") < metrics_txt.index("low_volume")
 
 
+
+
+
+def test_leg_b_overfill_is_unwound_on_leg_b_and_verified():
+    class OverfillLegB(MockExchange):
+        def create_order(self, symbol, order_type, side, amount, price=None, params=None):
+            if order_type == "limit":
+                order = super().create_order(symbol, order_type, side, amount, price, params)
+                order["filled"] = amount * 1.5
+                order["status"] = "closed"
+                return order
+            return super().create_order(symbol, order_type, side, amount, price, params)
+
+    ex_a = MockExchange("okx")
+    ex_b = OverfillLegB("bybit")
+    executor = DeltaNeutralExecutor({"okx": ex_a, "bybit": ex_b})
+    result = executor.execute_signal(make_valid_signal(target_notional_usdt=1000.2), dry_run=False)
+
+    assert result["status"] == "PARTIAL_HEDGED_AND_UNWOUND"
+    assert result["excess_leg"] == "leg_b"
+    assert result["unwound_qty_b"] > 0
+    assert result["verified_flat"] is True
+    assert ex_b.orders[-1]["type"] == "market"
+    assert ex_b.orders[-1]["side"] == "buy"
+
+
+def test_unwind_retry_state_survives_watchdog_restart():
+    redis = MockRedis()
+    first = RiskWatchdog(redis)
+    attempts = first._register_unwind_attempt("BTC")
+    assert attempts == 1
+
+    restarted = RiskWatchdog(redis)
+    assert restarted._load_unwind_attempt_state("BTC")[0] == 1
+    assert restarted._unwind_attempt_allowed("BTC") is False
+
+
+def test_hard_net_loss_limit_is_unconditional_risk_exit():
+    from exit_policy import decide_exit
+
+    allowed, note = decide_exit(
+        "hard_net_loss_limit(pnl=-0.0600,limit=0.0500)",
+        -0.06,
+        {"max_loss_usdt": 0.05, "allow_loss_on_hold": False},
+    )
+    assert allowed is True
+    assert "hard_net_loss_limit" in note
+
+
+def test_close_history_failure_keeps_position_in_redis_for_recovery():
+    class FailingHistoryStore:
+        def finalize_position(self, *args, **kwargs):
+            raise RuntimeError("database unavailable")
+
+    redis = MockRedis()
+    position = {
+        "base_asset": "BTC",
+        "profile_id": "funding_carry_core",
+        "qty": 1.0,
+        "opened_at_ms": 1,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "side": "buy", "entry_avg_price": 100.0, "qty": 1.0},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell", "entry_avg_price": 101.0, "qty": 1.0},
+    }
+    redis.set("core:positions", json.dumps([position]))
+    watchdog = RiskWatchdog(redis, db_store=FailingHistoryStore())
+    result = {
+        "status": "UNWOUND_VERIFIED",
+        "verified_flat": True,
+        "closed_qty_a": 1.0,
+        "closed_qty_b": 1.0,
+        "order_a": {"average": 100.0, "filled": 1.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "order_b": {"average": 101.0, "filled": 1.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "funding_usdt": 0.0,
+        "funding_source": "settlement",
+    }
+
+    assert watchdog.finalize_verified_close(position, result, "test") is False
+    assert len(json.loads(redis.get("core:positions"))) == 1
+
+
+
+def test_spot_unwind_never_sells_wallet_inventory_beyond_route_qty():
+    class SpotWallet(MockExchange):
+        def fetch_balance(self):
+            return {"free": {"USDT": 1000.0, "BTC": 0.5}, "total": {"USDT": 1000.0, "BTC": 0.5}}
+
+    spot = SpotWallet("okx")
+    perp = MockExchange("bybit")
+    perp.positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.1}]
+    executor = DeltaNeutralExecutor({"okx": spot, "bybit": perp})
+    position = {
+        "base_asset": "BTC",
+        "qty": 0.1,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "market_type": "spot", "side": "buy", "qty": 0.1},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "market_type": "linear_perpetual", "side": "sell", "qty": 0.1},
+    }
+
+    result = executor.unwind_route(position)
+
+    assert result["status"] == "UNWOUND_VERIFIED"
+    assert spot.orders[0]["amount"] == pytest.approx(0.1)
+
+
+
+def test_watchdog_forces_unwind_for_balanced_but_uncertain_entry():
+    redis = MockRedis()
+    ex_a = MockExchange("okx")
+    ex_b = MockExchange("bybit")
+    ex_a.positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.02}]
+    ex_b.positions = [{"symbol": "BTC/USDT:USDT", "contracts": 0.02}]
+    executor = DeltaNeutralExecutor({"okx": ex_a, "bybit": ex_b})
+    watchdog = RiskWatchdog(
+        redis,
+        exchanges={"okx": ex_a, "bybit": ex_b},
+        unwind_callback=executor.unwind_route,
+    )
+    position = {
+        "base_asset": "BTC",
+        "profile_id": "funding_carry_core",
+        "qty": 0.02,
+        "opened_at_ms": 1_700_000_000_000,
+        "recovery_required": True,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "buy", "qty": 0.02},
+        "leg_b": {"exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell", "qty": 0.02},
+    }
+    redis.set("core:positions", json.dumps([position]))
+
+    result = watchdog.reconcile_positions()
+
+    assert result["status"] == "REPAIRED"
+    assert result["repaired"][0]["action"] == "entry_recovery_unwind"
+    assert len(ex_a.orders) == 1
+    assert len(ex_b.orders) == 1
+    assert json.loads(redis.get("core:positions")) == []
+
+
+
+def test_watchdog_does_not_use_partial_net_pnl_for_exit_gates():
+    class MarkOnlyExchange:
+        def fetch_ticker(self, symbol):
+            return {"mark": 100.0}
+
+    redis = MockRedis()
+    watchdog = RiskWatchdog(
+        redis,
+        exchanges={"okx": MarkOnlyExchange(), "bybit": MarkOnlyExchange()},
+    )
+    position = {
+        "base_asset": "BTC",
+        "qty": 1.0,
+        "opened_at_ms": 1_000,
+        "leg_a": {
+            "exchange": "okx", "symbol": "BTC/USDT:USDT", "side": "buy",
+            "market_type": "linear_perpetual", "entry_avg_price": 100.0, "qty": 1.0,
+        },
+        "leg_b": {
+            "exchange": "bybit", "symbol": "BTC/USDT:USDT", "side": "sell",
+            "market_type": "linear_perpetual", "entry_avg_price": 100.0, "qty": 1.0,
+        },
+    }
+
+    assert watchdog._estimate_exit_pnl(position, curr_ms=1_700_000_000_000) is None
+
+
+
+def test_consumer_serializes_entries_sharing_an_exchange_balance():
+    from consumer import SignalConsumer
+
+    class CountingExecutor:
+        def __init__(self):
+            self.calls = 0
+
+        def execute_signal(self, *args, **kwargs):
+            self.calls += 1
+            return {"status": "FILLED_1TO1", "qty": 0.01}
+
+    redis = MockRedis()
+    signal = make_valid_signal(target_notional_usdt=20.0)
+    signal.setdefault("generated_at_ms", 1_700_000_000_000)
+    signal["expires_at_ms"] = signal["generated_at_ms"] + 10_000
+    redis.set("core:balance_lock:okx", "another-signal", nx=True, ex=120)
+    executor = CountingExecutor()
+    consumer = SignalConsumer(
+        redis,
+        executor,
+        clock_ms=lambda: signal["generated_at_ms"] + 1,
+    )
+
+    result = consumer.process_signal(signal)
+
+    assert result["status"] == "REJECTED"
+    assert result["reason"] == "exchange_balance_lock_busy"
+    assert executor.calls == 0
+    assert redis.get("core:lock:BTC") is None

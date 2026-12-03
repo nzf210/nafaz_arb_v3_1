@@ -83,6 +83,20 @@ class ReconcileMixin:
         actual_b = float(actual_b)
         if self._is_stale_flat(expected_qty, actual_a, actual_b):
             return None, None, self._finalize_stale_flat(pos, expected_qty)
+        if pos.get("recovery_required"):
+            if self.unwind_callback is not None:
+                result = self._execute_unwind_and_finalize(pos, "ENTRY_RECOVERY")
+                if result.get("status") == "UNWOUND_VERIFIED" and result.get("verified_flat") is True:
+                    return None, None, {
+                        "base_asset": base_asset,
+                        "action": "entry_recovery_unwind",
+                        "unwind": result,
+                    }
+            drift_info = self._position_drift_details(
+                pos, expected_qty, actual_a, actual_b, abs(actual_a - actual_b)
+            )
+            self._record_risk("ENTRY_RECOVERY_PENDING", "CRITICAL", drift_info)
+            return drift_info, None, None
         leg_diff = abs(actual_a - actual_b)
         drift = max(leg_diff, abs(actual_a - expected_qty), abs(actual_b - expected_qty))
         if drift <= self.drift_tolerance:
@@ -130,7 +144,8 @@ class ReconcileMixin:
                 {"base_asset": base_asset, "unwind_result": result},
             )
             return None
-        self._finalize_position(pos, result, "drift_single_leg_auto_repair")
+        if not self._finalize_position(pos, result, "drift_single_leg_auto_repair"):
+            return None
         return {"base_asset": base_asset, "action": "flatten_single_leg", "unwind": result}
 
     def _finalize_stale_flat(self, pos: Dict[str, Any], expected_qty: float) -> Dict[str, Any]:
@@ -153,7 +168,8 @@ class ReconcileMixin:
             f"[STALE POSITION CLOSED] {base_asset}: both legs already flat on exchange "
             f"(expected={expected_qty}); bookkeeping closed"
         )
-        self._finalize_position(pos, stale_result, "stale_flat_auto_closed")
+        if not self._finalize_position(pos, stale_result, "stale_flat_auto_closed"):
+            return {"base_asset": base_asset, "action": "stale_flat_finalization_pending", "expected_qty": expected_qty}
         return {"base_asset": base_asset, "action": "stale_flat_close", "expected_qty": expected_qty}
 
     def _finalize_position(
@@ -195,18 +211,41 @@ class ReconcileMixin:
         )
         base_asset = position.get("base_asset", "UNKNOWN")
         recorded_pnl = pnl["net_pnl_usdt"] if pnl["net_pnl_usdt"] is not None else pnl["realized_pnl_usdt"]
-        self.mark_position_closed(base_asset, recorded_pnl, close_reason)
-        if self.db_store is not None and hasattr(self.db_store, "record_closed_trade"):
-            try:
-                self.db_store.record_closed_trade(position, unwind_result, pnl, close_reason)
-            except Exception as exc:
-                logger.warning("Failed to persist closed trade for %s: %s", base_asset, exc)
+        # Keep the active position recoverable until history and active-row updates succeed.
+        try:
+            if self.db_store is not None:
+                if hasattr(self.db_store, "finalize_position"):
+                    self.db_store.finalize_position(position, unwind_result, pnl, close_reason)
+                else:
+                    if hasattr(self.db_store, "record_closed_trade"):
+                        self.db_store.record_closed_trade(position, unwind_result, pnl, close_reason)
+                    if hasattr(self.db_store, "close_active_position"):
+                        self.db_store.close_active_position(base_asset, recorded_pnl, close_reason)
+        except Exception as exc:
+            logger.exception("Failed to finalize closed trade for %s; keeping position active", base_asset)
+            self._record_risk("CLOSE_FINALIZATION_FAILED", "CRITICAL", {
+                "base_asset": base_asset, "close_reason": close_reason, "error": str(exc)
+            })
+            return False
+        self._remove_position_from_redis(base_asset)
         if hasattr(self.notifier, "notify_position_closed"):
             try:
                 self.notifier.notify_position_closed(unwind_result, base_asset)
             except Exception as exc:
                 logger.warning("Telegram notify_position_closed failed: %s", exc)
         return True
+
+    def _remove_position_from_redis(self, base_asset: str) -> None:
+        raw = self.redis.get(REDIS_POSITIONS_KEY)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        if not raw:
+            return
+        try:
+            positions = [p for p in json.loads(raw) if p.get("base_asset") != base_asset]
+            self.redis.set(REDIS_POSITIONS_KEY, json.dumps(positions))
+        except Exception as exc:
+            logger.warning("Failed to remove finalized position %s from Redis: %s", base_asset, exc)
 
     def _position_drift_details(
         self,

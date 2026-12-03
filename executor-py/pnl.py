@@ -202,10 +202,11 @@ def get_taker_fee_rate(leg: Dict[str, Any], fee_rates: Optional[Dict[str, Any]] 
 
 
 def leg_closed_qty(position: Dict[str, Any], unwind: Dict[str, Any], suffix: str) -> float:
-    qty = _positive(unwind.get(f"closed_qty_{suffix}"))
-    if qty:
-        return qty
-    return _positive(position.get("qty")) or 0.0
+    """Use exchange-confirmed close quantity only; never infer a full close from stored size."""
+    raw_qty = unwind.get(f"closed_qty_{suffix}")
+    if raw_qty is None:
+        return 0.0
+    return _positive(raw_qty) or 0.0
 
 
 def _leg_pnl(
@@ -223,7 +224,8 @@ def _leg_pnl(
     order_status = str((order or {}).get("status") or "").lower()
 
     if order_status == "already_flat":
-        return 0.0, entry, exit_price, 0.0, 0.0, 0.0, "actual", "actual", "actual"
+        # Being flat proves exposure is gone, not when/how it was closed or its PnL/fees.
+        return None, entry, exit_price, None, None, None, "missing", "missing", "missing"
 
     # 1. Resolve Exit Fee (exact from order, fallback to estimated taker fee if enabled)
     exit_fee = order_fee_usdt(order, fill_price=exit_price, symbol=leg.get("symbol"))
@@ -283,7 +285,8 @@ def compute_realized_pnl(
     legs, gross, priced_legs, fees, fee_data_available, entry_fees, exit_fees, fee_status = resolve_leg_pnl(
         position, unwind, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
     )
-    realized = gross if priced_legs else None
+    # A delta-neutral route is only realized when both legs have matched close data.
+    realized = gross if priced_legs == 2 else None
     net = compute_net_pnl(realized, fees, funding_usdt, fee_data_available, funding_data_available)
     pnl_status = determine_pnl_status(priced_legs, fee_status, funding_data_available, funding_source)
 
@@ -375,6 +378,9 @@ def resolve_leg_pnl(
             "Closed position legs had asymmetric quantities: leg_a=%.6f, leg_b=%.6f (drift=%.6f)",
             qty_a, qty_b, abs(qty_a - qty_b)
         )
+        # A delta-neutral route is not a fully reconciled close when leg quantities differ.
+        # Keep the computed leg PnL for diagnostics, but prevent a verified classification.
+        priced_legs = 1
 
     return legs, gross, priced_legs, fees, fee_data_available, entry_fees_total, exit_fees_total, overall_fee_status
 

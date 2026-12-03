@@ -197,6 +197,17 @@ class PostgresStore:
         conn = self._get_conn()
         if conn is None:
             return
+        transaction = getattr(conn, "transaction", None)
+        if callable(transaction):
+            with transaction():
+                self._record_execution_impl(signal, result)
+            return
+        self._record_execution_impl(signal, result)
+
+    def _record_execution_impl(self, signal: Dict[str, Any], result: Dict[str, Any]) -> None:
+        conn = self._get_conn()
+        if conn is None:
+            return
         status = str(result.get("status", "UNKNOWN"))
         qty = float(
             result.get("qty")
@@ -241,6 +252,8 @@ class PostgresStore:
                 "FILLED_1TO1",
                 "PARTIAL_ADJUSTED",
                 "PARTIAL_FILLED_1TO1",
+                "UNWIND_PENDING",
+                "ENTRY_STATE_UNKNOWN",
                 "DRY_RUN",
                 "DRY_RUN_Simulated",
             ) and qty > 0:
@@ -249,17 +262,7 @@ class PostgresStore:
                     INSERT INTO active_positions (
                         base_asset, profile_id, qty, leg_a, leg_b, status, updated_at, opened_at_ms
                     ) VALUES (%s, %s, %s, %s, %s, 'OPEN', NOW(), %s)
-                    ON CONFLICT (base_asset) DO UPDATE SET
-                        profile_id = EXCLUDED.profile_id,
-                        qty = EXCLUDED.qty,
-                        leg_a = EXCLUDED.leg_a,
-                        leg_b = EXCLUDED.leg_b,
-                        status = 'OPEN',
-                        updated_at = NOW(),
-                        opened_at_ms = EXCLUDED.opened_at_ms,
-                        realized_pnl_usdt = NULL,
-                        close_reason = NULL,
-                        closed_at = NULL
+                    ON CONFLICT (base_asset) DO NOTHING
                     """,
                     (
                         str(signal["base_asset"]),
@@ -270,6 +273,10 @@ class PostgresStore:
                         opened_at_ms,
                     ),
                 )
+                if getattr(cur, "rowcount", None) == 0:
+                    raise RuntimeError(
+                        f"Refusing to overwrite an existing OPEN position for {signal.get('base_asset')}"
+                    )
 
     def has_open_position(self, base_asset: str) -> bool:
         for pos in self.load_active_positions():
@@ -416,6 +423,28 @@ class PostgresStore:
                 }
                 for r in rows
             ]
+
+    def finalize_position(
+        self,
+        position: Dict[str, Any],
+        unwind_result: Dict[str, Any],
+        pnl: Dict[str, Any],
+        close_reason: Optional[str] = None,
+    ) -> None:
+        """Atomically persist closed-trade history and close the active row when supported."""
+        conn = self._get_conn()
+        if conn is None:
+            return
+        transaction = getattr(conn, "transaction", None)
+        if callable(transaction):
+            with transaction():
+                self.record_closed_trade(position, unwind_result, pnl, close_reason)
+                self.close_active_position(position.get("base_asset", "unknown"), pnl.get("net_pnl_usdt"), close_reason)
+            return
+        # Test/legacy adapters without transaction support retain safe ordering:
+        # write history first; only then mark the active row closed.
+        self.record_closed_trade(position, unwind_result, pnl, close_reason)
+        self.close_active_position(position.get("base_asset", "unknown"), pnl.get("net_pnl_usdt"), close_reason)
 
     def record_closed_trade(
         self,
