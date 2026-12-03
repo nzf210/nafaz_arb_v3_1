@@ -123,7 +123,7 @@ def test_bybit_funding_history_uses_ccxt_cursor_pagination():
         "BTC/USDT:USDT",
         since=1,
         limit=100,
-        params={"paginate": True, "paginationCalls": 100},
+        params={"paginate": True, "paginationCalls": 100, "until": 1 + 7 * 24 * 3_600_000},
     )
 
 
@@ -149,3 +149,26 @@ def test_bybit_funding_history_rejects_malformed_page_records():
     client.fetch_funding_history.return_value = [{"timestamp": 1}, None]
 
     assert _fetch_bybit_funding_history(client, "BTC/USDT:USDT", 1) is None
+
+
+
+def test_bybit_funding_history_splits_windows_over_seven_days():
+    from pnl_funding_history import BYBIT_MAX_HISTORY_WINDOW_MS
+
+    client = MagicMock()
+    client.fetch_funding_history.side_effect = [
+        [{"timestamp": 100, "amount": 0.01}],
+        [{"timestamp": BYBIT_MAX_HISTORY_WINDOW_MS + 2, "amount": 0.02}],
+    ]
+    end_ms = BYBIT_MAX_HISTORY_WINDOW_MS + 2
+
+    result = _fetch_bybit_funding_history(
+        client, "BTC/USDT:USDT", 1, end_ms
+    )
+
+    assert len(result) == 2
+    assert client.fetch_funding_history.call_count == 2
+    assert client.fetch_funding_history.call_args_list[0].kwargs["since"] == 1
+    assert client.fetch_funding_history.call_args_list[0].kwargs["params"]["until"] == BYBIT_MAX_HISTORY_WINDOW_MS + 1
+    assert client.fetch_funding_history.call_args_list[1].kwargs["since"] == BYBIT_MAX_HISTORY_WINDOW_MS + 2
+    assert client.fetch_funding_history.call_args_list[1].kwargs["params"]["until"] == end_ms
