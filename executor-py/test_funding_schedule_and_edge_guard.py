@@ -932,6 +932,10 @@ def test_postgres_store_record_closed_trade_idempotency():
                         len(est_rows),
                         0.0,
                         len(inc_rows),
+                        0.0,  # verified funding
+                        0,    # verified rows with missing components
+                        0,    # verified arithmetic mismatches
+                        0.0,  # verified component delta
                     )
                 elif "FROM closed_trades" in q:
                     pass
