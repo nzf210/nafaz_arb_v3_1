@@ -219,8 +219,12 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
     monkeypatch.setattr(runtime_module, "DirectionalReconciler", FakeReconciler)
     monkeypatch.setattr(runtime_module, "DirectionalRecovery", FakeRecovery)
 
+    class FakeDB:
+        def validate_directional_allocation_cap(self, expected):
+            return expected == 50
+
     runtime = build_directional_runtime(
-        _runtime_config(), object(), object(), {"okx": object(), "mexc": object()}
+        _runtime_config(), FakeDB(), object(), {"okx": object(), "mexc": object()}
     )
     assert isinstance(runtime, DirectionalRuntime)
     assert set(runtime.runner.kwargs["components"]) == {
