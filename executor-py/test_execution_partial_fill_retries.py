@@ -158,16 +158,10 @@ def test_entry_fee_aggregation_fails_closed_if_one_retry_fee_is_missing():
     assert source == "missing"
 
 
-def test_leg_b_exchange_timeout_retries_only_after_market_edge_guard():
+def test_leg_b_timeout_is_ambiguous_and_never_retried():
     client = MagicMock()
-    client.create_order.side_effect = [
-        TimeoutError("exchange request timed out"),
-        {"id": "entry-b-market", "filled": 1.0, "average": 102.0, "status": "closed"},
-    ]
-    client.fetch_order_book.return_value = {
-        "bids": [[102.0, 5.0]], "asks": [[102.1, 5.0]]
-    }
-    executor = DeltaNeutralExecutor(max_leg_b_retries=1)
+    client.create_order.side_effect = TimeoutError("exchange request timed out")
+    executor = DeltaNeutralExecutor(max_leg_b_retries=2)
 
     filled, order, error = executor._fill_leg_b_with_retries(
         "okx",
@@ -182,8 +176,73 @@ def test_leg_b_exchange_timeout_retries_only_after_market_edge_guard():
         leg_b={"exchange": "okx", "market_type": "spot"},
     )
 
+    assert filled == 0
+    assert order is None
+    assert error.startswith("entry_order_submission_uncertain:")
+    client.create_order.assert_called_once()
+
+
+def test_leg_b_unverified_cancel_stops_retries():
+    client = MagicMock()
+    client.create_order.return_value = {
+        "id": "entry-b-open", "filled": 0.4, "status": "open"
+    }
+    client.fetch_order.return_value = {
+        "id": "entry-b-open", "filled": 0.4, "status": "open"
+    }
+    executor = DeltaNeutralExecutor(max_leg_b_retries=2)
+
+    filled, order, error = executor._fill_leg_b_with_retries(
+        "okx",
+        client,
+        "BTC/USDT",
+        "sell",
+        1.0,
+        101.0,
+        price_a=100.0,
+        side_a="buy",
+        leg_a={"exchange": "okx", "market_type": "spot"},
+        leg_b={"exchange": "okx", "market_type": "spot"},
+    )
+
+    assert filled == pytest.approx(0.4)
+    assert order["id"] == "entry-b-open"
+    assert error.startswith("entry_order_state_unverified:")
+    client.create_order.assert_called_once()
+def test_leg_a_unverified_cancel_blocks_hedge():
+    client_a = MagicMock()
+    client_a.create_order.return_value = {
+        "id": "entry-a-open", "filled": 0.3, "status": "open"
+    }
+    client_a.fetch_order.return_value = {
+        "id": "entry-a-open", "filled": 0.3, "status": "open"
+    }
+    executor = DeltaNeutralExecutor(exchanges={"okx": client_a})
+
+    order, filled, cancelled = executor._place_leg_a(
+        "okx", client_a, "BTC/USDT", "buy", 1.0, 100.0
+    )
+
+    assert order["status"] == "open"
+    assert filled == pytest.approx(0.3)
+    assert cancelled is False
+    assert executor._order_is_terminal(order) is False
+
+
+def test_full_leg_a_fill_requires_terminal_exchange_status():
+    client = MagicMock()
+    client.create_order.return_value = {
+        "id": "entry-a-unknown", "filled": 1.0, "status": "open"
+    }
+    client.fetch_order.return_value = {
+        "id": "entry-a-unknown", "filled": 1.0, "status": "open"
+    }
+    executor = DeltaNeutralExecutor(exchanges={"okx": client})
+
+    order, filled, _ = executor._place_leg_a(
+        "okx", client, "BTC/USDT", "buy", 1.0, 100.0
+    )
+
     assert filled == pytest.approx(1.0)
-    assert order["id"] == "entry-b-market"
-    assert error is None
-    assert client.create_order.call_count == 2
-    assert client.create_order.call_args_list[1].args[1] == "market"
+    assert executor._order_is_terminal(order) is False
+
