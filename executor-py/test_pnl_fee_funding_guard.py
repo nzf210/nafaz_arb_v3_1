@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from pnl import resolve_funding_usdt, calculate_position_funding
+from execution_unwind import _aggregate_order_trade_fees
 
 
 def test_funding_amount_without_provenance_is_not_treated_as_settlement():
@@ -59,7 +60,7 @@ def test_close_fee_backfill_rejects_partial_trade_fee_history():
     ]
     mixin = UnwindMixin()
     mixin.exchanges = {"okx": client}
-    order = {"id": "close-1", "timestamp": 1_000, "filled": 2.0, "average": 100.5}
+    order = {"id": "close-1", "timestamp": 1_700_000_000_000, "filled": 2.0, "average": 100.5}
 
     mixin._refresh_close_prices(
         order, None, {"leg_a": {"exchange": "okx", "symbol": "BTC/USDT"}}
@@ -182,7 +183,7 @@ def test_order_trade_fee_backfill_deduplicates_repeated_trade_ids():
     }
 
     total = _aggregate_order_trade_fees(
-        [trade, dict(trade)], "close-3", {"average": 100.0, "filled": 2.0}, "BTC/USDT"
+        [trade, dict(trade)], "close-3", {"average": 100.0, "filled": 1.0}, "BTC/USDT"
     )
 
     assert total == pytest.approx(0.1)
@@ -207,7 +208,7 @@ def test_order_trade_fee_backfill_rejects_conflicting_duplicate_ids():
         "fee": {"cost": 0.1, "currency": "USDT"},
     }
     second = {
-        "id": "trade-conflict", "order": "close-5", "price": 100.0,
+        "id": "trade-conflict", "order": "close-5", "price": 100.0, "amount": 1.0,
         "fee": {"cost": 0.2, "currency": "USDT"},
     }
 
