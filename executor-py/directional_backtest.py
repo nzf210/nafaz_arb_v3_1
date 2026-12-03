@@ -211,7 +211,8 @@ class DirectionalBacktester:
                 bar for bar in bars_by_symbol.get(signal.symbol, ())
                 if bar.timestamp_ms > signal.timestamp_ms
             ]
-            bars = sorted(bars, key=lambda item: item.timestamp_ms)
+            # Preserve supplied order: sorting first would conceal a malformed
+            # historical series and make an invalid replay look chronological.
             if any(
                 bars[index].timestamp_ms <= bars[index - 1].timestamp_ms
                 for index in range(1, len(bars))

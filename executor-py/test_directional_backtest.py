@@ -130,6 +130,35 @@ def test_backtest_does_not_overlap_positions_in_sequential_portfolio_mode():
     assert report.skipped_signals == (("BTC/USDT", "portfolio_position_already_open"),)
 
 
+
+def test_backtest_rejects_non_monotonic_historical_bars():
+    report = DirectionalBacktester(_config()).run(
+        [_signal()],
+        {"BTC/USDT": [
+            _bar(3000, 100, 101, 99, 100),
+            _bar(2000, 100, 101, 99, 100),
+        ]},
+    )
+    assert report.total_trades == 0
+    assert report.skipped_signals == (
+        ("BTC/USDT", "non_monotonic_historical_timestamps"),
+    )
+
+
+def test_backtest_rejects_duplicate_historical_bar_timestamps():
+    report = DirectionalBacktester(_config()).run(
+        [_signal()],
+        {"BTC/USDT": [
+            _bar(2000, 100, 101, 99, 100),
+            _bar(2000, 100, 101, 99, 100),
+        ]},
+    )
+    assert report.total_trades == 0
+    assert report.skipped_signals == (
+        ("BTC/USDT", "non_monotonic_historical_timestamps"),
+    )
+
+
 def test_backtest_rejects_invalid_structure_levels():
     report = DirectionalBacktester(_config()).run(
         [_signal()],
