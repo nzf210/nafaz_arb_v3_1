@@ -329,28 +329,38 @@ func (e *MatrixEvaluator) RejectionStats() map[string]int64 {
 	return out
 }
 
-func (e *MatrixEvaluator) isBookFresh(book *domain.OrderBookSnapshot, nowMs int64) bool {
-	if book == nil {
+const maxFutureSnapshotSkewMs int64 = 5_000
+
+func snapshotTimestampFresh(timestampMs, nowMs, maxAgeMs int64) bool {
+	if timestampMs <= 0 || maxAgeMs <= 0 {
 		return false
 	}
-	age := nowMs - book.TimestampMs
-	return age <= e.cfg.Freshness.MaxBookAgeMs
+	age := nowMs - timestampMs
+	// Small clock skew is tolerated; materially future-dated data is rejected.
+	return age >= -maxFutureSnapshotSkewMs && age <= maxAgeMs
+}
+
+func (e *MatrixEvaluator) isBookFresh(book *domain.OrderBookSnapshot, nowMs int64) bool {
+	return book != nil && snapshotTimestampFresh(book.TimestampMs, nowMs, e.cfg.Freshness.MaxBookAgeMs)
 }
 
 func (e *MatrixEvaluator) isFundingFresh(funding *domain.FundingSnapshot, nowMs int64) bool {
-	if funding == nil {
+	if funding == nil || funding.Validate() != nil || math.IsNaN(funding.FundingRate) || math.IsInf(funding.FundingRate, 0) {
 		return false
 	}
-	age := nowMs - funding.TimestampMs
-	return age <= e.cfg.Freshness.MaxFundingAgeSec*1000
+	return snapshotTimestampFresh(funding.TimestampMs, nowMs, e.cfg.Freshness.MaxFundingAgeSec*1000)
 }
 
 func (e *MatrixEvaluator) isCollateralFresh(col *domain.CollateralSnapshot, nowMs int64) bool {
-	if col == nil {
+	if col == nil || len(col.AssetRatios) == 0 {
 		return false
 	}
-	age := nowMs - col.TimestampMs
-	return age <= e.cfg.Freshness.MaxCollateralAgeSec*1000
+	for _, ratio := range col.AssetRatios {
+		if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 {
+			return false
+		}
+	}
+	return snapshotTimestampFresh(col.TimestampMs, nowMs, e.cfg.Freshness.MaxCollateralAgeSec*1000)
 }
 
 type routeCandidate struct {
