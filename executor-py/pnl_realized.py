@@ -17,7 +17,16 @@ def leg_closed_qty(position: Dict[str, Any], unwind: Dict[str, Any], suffix: str
     reported = _positive(unwind.get(key))
     if reported is not None:
         return reported
-    if key in unwind or unwind.get("verified_flat") is not True:
+    if key in unwind:
+        return 0.0
+    # An exchange-reported executed quantity is direct evidence of the close,
+    # even when older unwind records omitted the normalized closed_qty field.
+    order_key = f"order_{suffix}"
+    order = unwind.get(order_key)
+    filled = _positive(order.get("filled")) if isinstance(order, dict) else None
+    if filled is not None:
+        return filled
+    if unwind.get("verified_flat") is not True:
         return 0.0
     leg = position.get(f"leg_{suffix}") or {}
     return _positive(leg.get("qty")) or _positive(position.get("qty")) or 0.0
@@ -100,8 +109,8 @@ def compute_realized_pnl(
     legs, gross, priced_legs, fees, fee_data_available, entry_fees, exit_fees, fee_status = resolve_leg_pnl(
         position, unwind, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
     )
-    # Preserve PnL from confirmed closed legs; pnl_status remains incomplete unless both legs price.
-    realized = gross if priced_legs > 0 else None
+    # A paired-position realized total is only valid when both legs are priced.
+    realized = gross if priced_legs == 2 else None
     net = compute_net_pnl(realized, fees, funding_usdt, fee_data_available, funding_data_available)
     pnl_status = determine_pnl_status(priced_legs, fee_status, funding_data_available, funding_source)
 
