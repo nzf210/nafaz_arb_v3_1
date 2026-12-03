@@ -28,9 +28,10 @@ def test_get_real_leg_funding_paginates_beyond_exchange_page_limit():
     ]
     mock_client = MagicMock()
 
-    def fetch_page(symbol, since=None, limit=None):
+    def fetch_page(symbol, since=None, limit=None, params=None):
         assert limit == 50
-        return first_page if since == opened_ms else second_page
+        page_number = (params or {}).get("page_num")
+        return first_page if page_number == 1 else second_page
 
     mock_client.fetch_funding_history.side_effect = fetch_page
 
