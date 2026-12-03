@@ -974,7 +974,7 @@ class PostgresStore:
             str(pnl.get("fee_source_a") or leg_a.get("fee_source") or "missing"),
             str(pnl.get("fee_source_b") or leg_b.get("fee_source") or "missing"),
             str(pnl.get("funding_source") or "missing"),
-            float(pnl.get("unwind_cost_usdt") or 0.0),
+            float(pnl["unwind_cost_usdt"]) if pnl.get("unwind_cost_usdt") is not None else None,
         )
         with conn.cursor() as cur:
             opened_at_val = int(position.get("opened_at_ms") or 0) or None
@@ -1078,7 +1078,7 @@ class PostgresStore:
                                     str(pnl.get("fee_source_a") or leg_a.get("fee_source") or "missing"),
                                     str(pnl.get("fee_source_b") or leg_b.get("fee_source") or "missing"),
                                     str(pnl.get("funding_source") or "missing"),
-                                    float(pnl.get("unwind_cost_usdt") or 0.0),
+                                    float(pnl["unwind_cost_usdt"]) if pnl.get("unwind_cost_usdt") is not None else None,
                                     trade_id,
                                 ),
                             )
