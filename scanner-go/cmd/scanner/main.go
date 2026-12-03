@@ -48,6 +48,21 @@ func BuildDefaultRegistry() *adapter.Registry {
 
 const maxPollBasesPerTick = 8
 
+// Polling needs its own budget: the evaluation tick is not an HTTP deadline.
+const defaultPollTimeout = 8 * time.Second
+
+func pollTimeoutForTick(tickIntervalMs int) time.Duration {
+	minimum := defaultPollTimeout
+	if tickIntervalMs <= 0 {
+		return minimum
+	}
+	configuredFloor := 5 * time.Duration(tickIntervalMs) * time.Millisecond
+	if configuredFloor > minimum {
+		return configuredFloor
+	}
+	return minimum
+}
+
 type exchangePollStats struct {
 	MatchedTargets           int   `json:"matched_targets"`
 	SelectedTargets          int   `json:"selected_targets"`
@@ -363,10 +378,7 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	r.batchCursor = nextCursor
 	r.pollMu.Unlock()
 
-	pollTimeout := time.Duration(r.ScannerCfg.Engine.TickIntervalMs) * time.Millisecond
-	if pollTimeout <= 0 {
-		pollTimeout = 2 * time.Second
-	}
+	pollTimeout := pollTimeoutForTick(r.ScannerCfg.Engine.TickIntervalMs)
 	pollStarted := time.Now()
 	pollCtx, cancel := context.WithTimeout(ctx, pollTimeout)
 	defer cancel()
@@ -514,20 +526,31 @@ func (r *Runner) pollPerpSymbol(ctx context.Context, wg *sync.WaitGroup, exName 
 	if err != nil {
 		return
 	}
-	started := time.Now()
-	book, err := ad.FetchOrderBook(ctx, sym)
-	r.recordPollFetch(exName, "book", started, err == nil && book != nil, err)
-	if err == nil && book != nil {
-		r.Store.UpdateOrderBook(book)
-	}
-	if r.shouldPollFunding(exName+":"+string(sym), sym, exName, pollCfg, nowMs) {
-		fundingStarted := time.Now()
-		fund, fundingErr := ad.FetchFundingRate(ctx, sym)
-		r.recordPollFetch(exName, "funding", fundingStarted, fundingErr == nil && fund != nil, fundingErr)
-		if fundingErr == nil && fund != nil {
-			r.Store.UpdateFunding(fund)
+	var fetchWG sync.WaitGroup
+	fetchWG.Add(1)
+	go func() {
+		defer fetchWG.Done()
+		started := time.Now()
+		book, fetchErr := ad.FetchOrderBook(ctx, sym)
+		r.recordPollFetch(exName, "book", started, fetchErr == nil && book != nil, fetchErr)
+		if fetchErr == nil && book != nil {
+			r.Store.UpdateOrderBook(book)
 		}
+	}()
+
+	if r.shouldPollFunding(exName+":"+string(sym), sym, exName, pollCfg, nowMs) {
+		fetchWG.Add(1)
+		go func() {
+			defer fetchWG.Done()
+			fundingStarted := time.Now()
+			fund, fundingErr := ad.FetchFundingRate(ctx, sym)
+			r.recordPollFetch(exName, "funding", fundingStarted, fundingErr == nil && fund != nil, fundingErr)
+			if fundingErr == nil && fund != nil {
+				r.Store.UpdateFunding(fund)
+			}
+		}()
 	}
+	fetchWG.Wait()
 }
 
 func (r *Runner) RunTick(ctx context.Context, nowMs int64) (int, error) {
