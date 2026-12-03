@@ -4,6 +4,10 @@ import pytest
 from unittest.mock import MagicMock
 
 from pnl import get_real_leg_funding, _clear_funding_cache
+from pnl_funding_history import (
+    _fetch_okx_funding_pages,
+    _fetch_bybit_funding_history,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -42,9 +46,8 @@ def test_get_real_leg_funding_paginates_beyond_exchange_page_limit():
 
     assert result == pytest.approx(0.60)
     assert mock_client.fetch_funding_history.call_count == 2
-    assert mock_client.fetch_funding_history.call_args_list[1].kwargs["since"] == (
-        50 * 3_600_000 + 1
-    )
+    assert mock_client.fetch_funding_history.call_args_list[0].kwargs["params"] == {"page_num": 1}
+    assert mock_client.fetch_funding_history.call_args_list[1].kwargs["params"] == {"page_num": 2}
 
 
 def test_get_real_leg_funding_fails_closed_when_pagination_cannot_advance():
@@ -69,3 +72,54 @@ def test_get_real_leg_funding_fails_closed_when_pagination_cannot_advance():
 
     assert result is None
 
+
+
+
+def test_okx_funding_history_uses_bill_id_cursor():
+    first_page = [
+        {"id": f"bill-{i}", "timestamp": i * 3_600_000, "amount": 0.01,
+         "info": {"billId": f"bill-{i}"}}
+        for i in range(1, 101)
+    ]
+    second_page = [
+        {"id": f"bill-{i}", "timestamp": i * 3_600_000, "amount": 0.01,
+         "info": {"billId": f"bill-{i}"}}
+        for i in range(101, 121)
+    ]
+    client = MagicMock()
+    client.fetch_funding_history.side_effect = [first_page, second_page]
+
+    result = _fetch_okx_funding_pages(client, "BTC/USDT:USDT", 1)
+
+    assert len(result) == 120
+    assert client.fetch_funding_history.call_count == 2
+    assert client.fetch_funding_history.call_args_list[1].kwargs["params"] == {
+        "after": "bill-1"
+    }
+
+
+def test_okx_funding_history_fails_closed_without_bill_id_cursor():
+    page = [
+        {"timestamp": i * 3_600_000, "amount": 0.01}
+        for i in range(1, 101)
+    ]
+    client = MagicMock()
+    client.fetch_funding_history.return_value = page
+
+    assert _fetch_okx_funding_pages(client, "BTC/USDT:USDT", 1) is None
+
+
+def test_bybit_funding_history_uses_ccxt_cursor_pagination():
+    expected = [{"timestamp": 1, "amount": 0.01}]
+    client = MagicMock()
+    client.fetch_funding_history.return_value = expected
+
+    result = _fetch_bybit_funding_history(client, "BTC/USDT:USDT", 1)
+
+    assert result == expected
+    client.fetch_funding_history.assert_called_once_with(
+        "BTC/USDT:USDT",
+        since=1,
+        limit=100,
+        params={"paginate": True, "paginationCalls": 100},
+    )
