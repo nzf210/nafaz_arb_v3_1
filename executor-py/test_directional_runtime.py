@@ -163,9 +163,11 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
         def __init__(self, client, market_type):
             self.market_type = market_type
 
+    market_data_configs = []
+
     class FakeMarketData:
         def __init__(self, *args, **kwargs):
-            pass
+            market_data_configs.append(args[2])
 
     class FakeOptimizer:
         def __init__(self, *args, **kwargs):
@@ -233,3 +235,6 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
     }
     assert runtime.scan_interval_seconds == 900
     assert runtime.reconcile_interval_seconds == 60
+    assert len(market_data_configs) == 2
+    assert all(cfg.max_candle_staleness_intervals == 2 for cfg in market_data_configs)
+    assert all(cfg.max_ticker_staleness_ms == 30000 for cfg in market_data_configs)
