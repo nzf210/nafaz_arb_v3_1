@@ -44,13 +44,8 @@ def validate_signal_schema(signal: Dict[str, Any]) -> None:
         if missing_leg:
             raise ValueError(f"Missing {leg_key} fields: {', '.join(missing_leg)}")
         raw_interval = leg["interval_hours"]
-        try:
-            interval_hours = int(raw_interval)
-            is_integral = float(raw_interval) == interval_hours
-        except (TypeError, ValueError, OverflowError):
-            is_integral = False
-            interval_hours = 0
-        if isinstance(raw_interval, bool) or not is_integral or interval_hours <= 0:
+        is_numeric = isinstance(raw_interval, (int, float)) and not isinstance(raw_interval, bool)
+        if not is_numeric or not float(raw_interval).is_integer() or raw_interval <= 0:
             raise ValueError(f"{leg_key}.interval_hours must be a positive integer")
 
 
