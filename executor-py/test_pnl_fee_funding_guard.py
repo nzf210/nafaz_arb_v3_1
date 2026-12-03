@@ -54,8 +54,8 @@ def test_close_fee_backfill_rejects_partial_trade_fee_history():
 
     client = MagicMock()
     client.fetch_my_trades.return_value = [
-        {"id": "trade-1", "order": "close-1", "price": 100.0, "fee": {"cost": 0.1, "currency": "USDT"}},
-        {"id": "trade-2", "order": "close-1", "price": 101.0, "fee": None},
+        {"id": "trade-1", "order": "close-1", "price": 100.0, "amount": 1.0, "fee": {"cost": 0.1, "currency": "USDT"}},
+        {"id": "trade-2", "order": "close-1", "price": 101.0, "amount": 1.0, "fee": None},
     ]
     mixin = UnwindMixin()
     mixin.exchanges = {"okx": client}
@@ -73,8 +73,8 @@ def test_close_fee_backfill_sums_all_supported_trade_fee_currencies():
 
     client = MagicMock()
     client.fetch_my_trades.return_value = [
-        {"id": "trade-3", "order": "close-2", "price": 100.0, "fee": {"cost": 0.1, "currency": "USDT"}},
-        {"id": "trade-4", "order": "close-2", "price": 100.0, "fee": {"cost": 0.001, "currency": "BTC"}},
+        {"id": "trade-3", "order": "close-2", "price": 100.0, "amount": 1.0, "fee": {"cost": 0.1, "currency": "USDT"}},
+        {"id": "trade-4", "order": "close-2", "price": 100.0, "amount": 1.0, "fee": {"cost": 0.001, "currency": "BTC"}},
     ]
     mixin = UnwindMixin()
     mixin.exchanges = {"okx": client}
@@ -178,10 +178,11 @@ def test_order_trade_fee_backfill_deduplicates_repeated_trade_ids():
         "order": "close-3",
         "price": 100.0,
         "fee": {"cost": 0.1, "currency": "USDT"},
+        "amount": 1.0,
     }
 
     total = _aggregate_order_trade_fees(
-        [trade, dict(trade)], "close-3", {"average": 100.0}, "BTC/USDT"
+        [trade, dict(trade)], "close-3", {"average": 100.0, "filled": 2.0}, "BTC/USDT"
     )
 
     assert total == pytest.approx(0.1)
@@ -191,17 +192,18 @@ def test_order_trade_fee_backfill_rejects_trade_without_stable_id():
     trades = [{
         "order": "close-4",
         "price": 100.0,
+        "amount": 1.0,
         "fee": {"cost": 0.1, "currency": "USDT"},
     }]
 
     assert _aggregate_order_trade_fees(
-        trades, "close-4", {"average": 100.0}, "BTC/USDT"
+        trades, "close-4", {"average": 100.0, "filled": 1.0}, "BTC/USDT"
     ) is None
 
 
 def test_order_trade_fee_backfill_rejects_conflicting_duplicate_ids():
     first = {
-        "id": "trade-conflict", "order": "close-5", "price": 100.0,
+        "id": "trade-conflict", "order": "close-5", "price": 100.0, "amount": 1.0,
         "fee": {"cost": 0.1, "currency": "USDT"},
     }
     second = {
@@ -210,5 +212,20 @@ def test_order_trade_fee_backfill_rejects_conflicting_duplicate_ids():
     }
 
     assert _aggregate_order_trade_fees(
-        [first, second], "close-5", {"average": 100.0}, "BTC/USDT"
+        [first, second], "close-5", {"average": 100.0, "filled": 1.0}, "BTC/USDT"
+    ) is None
+
+
+
+def test_order_trade_fee_backfill_rejects_incomplete_fill_quantity():
+    trades = [{
+        "id": "trade-partial",
+        "order": "close-6",
+        "price": 100.0,
+        "amount": 0.5,
+        "fee": {"cost": 0.1, "currency": "USDT"},
+    }]
+
+    assert _aggregate_order_trade_fees(
+        trades, "close-6", {"average": 100.0, "filled": 1.0}, "BTC/USDT"
     ) is None
