@@ -188,18 +188,44 @@ func (s *StateStore) GetCollateral(exchange string) (*domain.CollateralSnapshot,
 	return snap, ok
 }
 
+func validateBookSide(levels []domain.OrderBookLevel, descending bool) error {
+	for i, lvl := range levels {
+		if !isFinitePositive(lvl.Price) || !isFinitePositive(lvl.Quantity) {
+			return fmt.Errorf("invalid orderbook level %d: price and quantity must be finite and > 0", i)
+		}
+		if i == 0 {
+			continue
+		}
+		prev := levels[i-1].Price
+		if (descending && lvl.Price > prev) || (!descending && lvl.Price < prev) {
+			return fmt.Errorf("orderbook levels are not price-sorted at index %d", i)
+		}
+	}
+	return nil
+}
+
+func isFinitePositive(value float64) bool {
+	return value > 0 && !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
 func ComputeVWAP(book *domain.OrderBookSnapshot, action domain.LegAction, targetNotionalUSDT float64) (VWAPResult, error) {
 	if book == nil || len(book.Bids) == 0 || len(book.Asks) == 0 {
 		return VWAPResult{}, ErrEmptyOrderBook
 	}
-	if targetNotionalUSDT <= 0 {
-		return VWAPResult{}, errors.New("targetNotionalUSDT must be > 0")
+	if !isFinitePositive(targetNotionalUSDT) {
+		return VWAPResult{}, errors.New("targetNotionalUSDT must be finite and > 0")
+	}
+	if err := validateBookSide(book.Bids, true); err != nil {
+		return VWAPResult{}, fmt.Errorf("invalid bids: %w", err)
+	}
+	if err := validateBookSide(book.Asks, false); err != nil {
+		return VWAPResult{}, fmt.Errorf("invalid asks: %w", err)
 	}
 
 	bestBid := book.Bids[0].Price
 	bestAsk := book.Asks[0].Price
-	if bestBid <= 0 || bestAsk <= 0 {
-		return VWAPResult{}, ErrEmptyOrderBook
+	if bestBid >= bestAsk {
+		return VWAPResult{}, errors.New("crossed or locked orderbook")
 	}
 	midPrice := (bestBid + bestAsk) / 2.0
 
@@ -330,27 +356,27 @@ func (e *MatrixEvaluator) RejectionStats() map[string]int64 {
 }
 
 func (e *MatrixEvaluator) isBookFresh(book *domain.OrderBookSnapshot, nowMs int64) bool {
-	if book == nil {
+	if book == nil || book.TimestampMs <= 0 {
 		return false
 	}
 	age := nowMs - book.TimestampMs
-	return age <= e.cfg.Freshness.MaxBookAgeMs
+	return age >= 0 && age <= e.cfg.Freshness.MaxBookAgeMs
 }
 
 func (e *MatrixEvaluator) isFundingFresh(funding *domain.FundingSnapshot, nowMs int64) bool {
-	if funding == nil {
+	if funding == nil || funding.TimestampMs <= 0 {
 		return false
 	}
 	age := nowMs - funding.TimestampMs
-	return age <= e.cfg.Freshness.MaxFundingAgeSec*1000
+	return age >= 0 && age <= e.cfg.Freshness.MaxFundingAgeSec*1000
 }
 
 func (e *MatrixEvaluator) isCollateralFresh(col *domain.CollateralSnapshot, nowMs int64) bool {
-	if col == nil {
+	if col == nil || col.TimestampMs <= 0 {
 		return false
 	}
 	age := nowMs - col.TimestampMs
-	return age <= e.cfg.Freshness.MaxCollateralAgeSec*1000
+	return age >= 0 && age <= e.cfg.Freshness.MaxCollateralAgeSec*1000
 }
 
 type routeCandidate struct {
