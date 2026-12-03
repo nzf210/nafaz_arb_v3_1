@@ -232,6 +232,13 @@ class DeltaNeutralExecutor(UnwindMixin):
         ord_amt_a, ct_size_a = self._to_order_amount(ex_a, sym_a, qty)
         order_a = self._submit_entry_order(client_a, sym_a, "limit", side_a, ord_amt_a, price_a)
         order_a_id = order_a.get("id", "ord_a")
+        # A successful create_order response may omit status/fill fields. Resolve
+        # the exchange's authoritative order state before deciding whether it is
+        # safe to proceed with the hedge leg.
+        if (order_a.get("status") is None or order_a.get("filled") is None) and order_a_id:
+            initial_refresh = self._refresh_order_after_cancel(client_a, order_a_id, sym_a)
+            if initial_refresh is not None:
+                order_a = {**order_a, **initial_refresh}
         filled_a, status_a = self._resolve_filled_base(client_a, sym_a, order_a, ord_amt_a, ct_size_a)
         cancelled_unfilled_a = False
         if filled_a < qty or status_a in ("open", "partially_filled", "partial", "live", "new"):
