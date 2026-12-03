@@ -7,7 +7,7 @@ import math
 import time
 from typing import Any, Callable, Dict, Optional
 
-from execution_unwind import UnwindMixin
+from execution_unwind import UnwindMixin, _fetch_close_order_trades
 from pnl_fee_conversion import convert_fee_to_usdt_historically
 from pnl import _convert_fee_to_usdt, order_fee_usdt, resolve_fill_price, get_taker_fee_rate
 
@@ -459,12 +459,14 @@ class DeltaNeutralExecutor(UnwindMixin):
 
         fee_a = order_fee_usdt(order_a, fill_price=average_a, symbol=sym_a)
         fee_source_a = "actual" if fee_a is not None else "missing"
-        if fee_a is None and hasattr(client_a, "fetch_my_trades"):
+        if fee_a is None:
             try:
                 order_id_a = order_a.get("id")
                 since_a = order_a.get("timestamp") or (int(time.time() * 1000) - 15_000)
-                trades_a = client_a.fetch_my_trades(sym_a, since=since_a)
-                match_trades_a = [t for t in trades_a if str(t.get("order")) == str(order_id_a)] if order_id_a else []
+                trades_a = _fetch_close_order_trades(
+                    client_a, str(leg_a["exchange"]), order_id_a, sym_a, since_a
+                )
+                match_trades_a = [t for t in trades_a if str(t.get("order")) == str(order_id_a)] if order_id_a and isinstance(trades_a, list) else []
                 if match_trades_a:
                     total_fee_a = 0.0
                     all_conv_a = True
@@ -496,12 +498,14 @@ class DeltaNeutralExecutor(UnwindMixin):
 
         fee_b = order_fee_usdt(order_b, fill_price=average_b, symbol=sym_b)
         fee_source_b = "actual" if fee_b is not None else "missing"
-        if fee_b is None and hasattr(client_b, "fetch_my_trades"):
+        if fee_b is None:
             try:
                 order_id_b = order_b.get("id") if order_b else None
                 since_b = (order_b.get("timestamp") if order_b else None) or (int(time.time() * 1000) - 15_000)
-                trades_b = client_b.fetch_my_trades(sym_b, since=since_b)
-                match_trades_b = [t for t in trades_b if str(t.get("order")) == str(order_id_b)] if order_id_b else []
+                trades_b = _fetch_close_order_trades(
+                    client_b, str(leg_b["exchange"]), order_id_b, sym_b, since_b
+                )
+                match_trades_b = [t for t in trades_b if str(t.get("order")) == str(order_id_b)] if order_id_b and isinstance(trades_b, list) else []
                 if match_trades_b:
                     total_fee_b = 0.0
                     all_conv_b = True
