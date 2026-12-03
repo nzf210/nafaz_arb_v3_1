@@ -202,10 +202,19 @@ def get_taker_fee_rate(leg: Dict[str, Any], fee_rates: Optional[Dict[str, Any]] 
 
 
 def leg_closed_qty(position: Dict[str, Any], unwind: Dict[str, Any], suffix: str) -> float:
-    qty = _positive(unwind.get(f"closed_qty_{suffix}"))
-    if qty:
-        return qty
-    return _positive(position.get("qty")) or 0.0
+    """Return exchange-confirmed base quantity closed for this leg.
+
+    Never substitute the original position quantity: doing so fabricates realized
+    PnL when close-fill metadata is absent or a close only partially filled.
+    An already-flat leg has an explicit zero close quantity.
+    """
+    key = f"closed_qty_{suffix}"
+    if key not in unwind or unwind.get(key) is None:
+        return 0.0
+    qty = _non_negative(unwind.get(key))
+    if qty is None:
+        return 0.0
+    return qty
 
 
 def _leg_pnl(
@@ -284,8 +293,13 @@ def compute_realized_pnl(
         position, unwind, fee_rates=fee_rates, fallback_estimated_fees=fallback_estimated_fees
     )
     realized = gross if priced_legs else None
+    close_verified = unwind.get("verified_flat") is True
     net = compute_net_pnl(realized, fees, funding_usdt, fee_data_available, funding_data_available)
-    pnl_status = determine_pnl_status(priced_legs, fee_status, funding_data_available, funding_source)
+    if not close_verified:
+        net = None
+    pnl_status = determine_pnl_status(
+        priced_legs, fee_status, funding_data_available, funding_source, close_verified=close_verified
+    )
 
     fee_src_a = legs.get("leg_a", {}).get("fee_source", "missing")
     fee_src_b = legs.get("leg_b", {}).get("fee_source", "missing")
@@ -396,6 +410,7 @@ def determine_pnl_status(
     fee_status: str,
     funding_available: bool,
     funding_source: str = "settlement",
+    close_verified: bool = True,
 ) -> str:
     """
     Gate 1 PnL status classifier:
@@ -403,7 +418,7 @@ def determine_pnl_status(
     - 'estimated': 2 priced legs, but fee or funding is estimated
     - 'incomplete': missing legs, missing fee, or missing funding
     """
-    if priced_legs < 2:
+    if not close_verified or priced_legs < 2:
         return "incomplete"
     if fee_status == "unavailable" or not funding_available or funding_source == "missing":
         return "incomplete"
