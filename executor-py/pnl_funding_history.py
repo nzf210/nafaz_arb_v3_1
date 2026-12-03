@@ -32,7 +32,7 @@ def _funding_record_timestamp(item: Dict[str, Any]) -> Optional[int]:
 
 
 def _funding_record_is_valid(item: Any) -> bool:
-    if not isinstance(item, dict) or _funding_record_timestamp(item) is None:
+    if not isinstance(item, dict):
         return False
     try:
         amount = float(item.get("amount"))
