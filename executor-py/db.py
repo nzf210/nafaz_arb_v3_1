@@ -241,6 +241,8 @@ class PostgresStore:
                 "FILLED_1TO1",
                 "PARTIAL_ADJUSTED",
                 "PARTIAL_FILLED_1TO1",
+                "UNWIND_PENDING",
+                "ENTRY_STATE_UNKNOWN",
                 "DRY_RUN",
                 "DRY_RUN_Simulated",
             ) and qty > 0:
