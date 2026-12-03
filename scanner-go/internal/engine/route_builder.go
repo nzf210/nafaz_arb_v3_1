@@ -358,7 +358,7 @@ func (e *MatrixEvaluator) evaluateCandidateForProfile(
 	nowMs int64,
 	getVWAP func(*domain.OrderBookSnapshot, domain.LegAction, float64) (VWAPResult, error),
 ) (domain.SignalPayload, bool) {
-	if gross24h <= 0 {
+	if prof.ID != "basis_convergence_fast" && gross24h <= 0 {
 		e.incRejection("negative_gross")
 		return domain.SignalPayload{}, false
 	}
@@ -391,7 +391,25 @@ func (e *MatrixEvaluator) evaluateCandidateForProfile(
 		}
 	}
 
-	metrics := ComputeMetrics(gross24h, cand.feeA, cand.feeB, vwapA.Slippage, vwapB.Slippage, prof.TargetHoldDays)
+	var metrics domain.SignalMetrics
+	if prof.ID == "basis_convergence_fast" {
+		var ok bool
+		metrics, ok = ComputeBasisMetrics(
+			directionalBasis,
+			prof.BasisTargetSpread,
+			cand.feeA,
+			cand.feeB,
+			vwapA.Slippage,
+			vwapB.Slippage,
+			prof.TargetHoldDays,
+		)
+		if !ok {
+			e.incRejection("basis_below_target_or_invalid_costs")
+			return domain.SignalPayload{}, false
+		}
+	} else {
+		metrics = ComputeMetrics(gross24h, cand.feeA, cand.feeB, vwapA.Slippage, vwapB.Slippage, prof.TargetHoldDays)
+	}
 	if metrics.BreakevenDays > prof.MaxBreakevenDays {
 		e.incRejection("high_breakeven")
 		return domain.SignalPayload{}, false
