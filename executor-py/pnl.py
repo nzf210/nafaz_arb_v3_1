@@ -410,7 +410,7 @@ def determine_pnl_status(
     fee_status: str,
     funding_available: bool,
     funding_source: str = "settlement",
-    close_verified: bool = True,
+    close_verified: bool = False,
 ) -> str:
     """
     Gate 1 PnL status classifier:
