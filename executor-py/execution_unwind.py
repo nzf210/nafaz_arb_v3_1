@@ -84,6 +84,27 @@ def _aggregate_order_trade_fees(
     return total_fee if seen else None
 
 
+def _fetch_close_order_trades(
+    client: Any, order_id: Any, symbol: str, since_ms: int
+) -> Optional[list]:
+    """Prefer exchange-native order-scoped trade history, then fall back to account trades."""
+    fetch_order_trades = getattr(client, "fetch_order_trades", None)
+    if callable(fetch_order_trades):
+        try:
+            trades = fetch_order_trades(
+                order_id, symbol, since=since_ms, limit=100
+            )
+            if isinstance(trades, list) and trades:
+                return trades
+        except Exception as exc:
+            logger.debug("Order-scoped trade history unavailable for %s: %s", symbol, exc)
+
+    fetch_my_trades = getattr(client, "fetch_my_trades", None)
+    if callable(fetch_my_trades):
+        return fetch_my_trades(symbol, since=since_ms, limit=100)
+    return None
+
+
 class UnwindMixin:
     """Closes both legs using exchange-verified quantities; host supplies order helpers."""
 
@@ -312,13 +333,13 @@ class UnwindMixin:
                 price = resolve_fill_price(client, symbol or "", order)
                 if price:
                     order["average"] = price
-            if order.get("fee") is None and client and hasattr(client, "fetch_my_trades") and symbol:
+            if order.get("fee") is None and client and symbol:
                 try:
                     order_id = order.get("id")
                     order_timestamp = _normalize_timestamp_ms(order.get("timestamp"))
                     if order_id and order_timestamp is not None:
-                        trades = client.fetch_my_trades(
-                            symbol, since=max(0, order_timestamp - 60_000), limit=100
+                        trades = _fetch_close_order_trades(
+                            client, order_id, symbol, max(0, order_timestamp - 60_000)
                         )
                         total_fee = _aggregate_order_trade_fees(
                             trades, order_id, order, symbol
