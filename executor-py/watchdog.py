@@ -423,6 +423,24 @@ class RiskWatchdog(ReconcileMixin):
                 settings["target_hold_days"] = max_hold_days
             pnl_estimate = self._estimate_exit_pnl(pos, curr_ms)
             reason, issues = self._should_exit_position(pos, curr_ms, settings)
+            # Enforce max_loss_usdt as a portfolio-independent hard stop, not only
+            # for funding/hold exits. Use the full net estimate (gross, entry/exit fees,
+            # and funding) only when both legs and cost data are complete.
+            try:
+                loss_cap_raw = settings.get("max_loss_usdt")
+                loss_cap = abs(float(loss_cap_raw)) if loss_cap_raw is not None else None
+            except (TypeError, ValueError, OverflowError):
+                loss_cap = None
+            estimate_record = self._latest_pnl_estimates.get(str(pos.get("base_asset", "")), {})
+            estimate_data = estimate_record.get("pnl") or {}
+            estimate_net = estimate_data.get("net_pnl_usdt")
+            if (
+                loss_cap is not None and loss_cap > 0
+                and estimate_data.get("data_status") == "complete"
+                and estimate_net is not None
+                and float(estimate_net) <= -loss_cap
+            ):
+                reason = f"hard_net_loss_limit(pnl={float(estimate_net):+.4f},limit={loss_cap:.4f})"
             self._report_exit_data_issues(pos, issues, curr_ms)
             if not reason:
                 self._reset_funding_confirmation(pos)
