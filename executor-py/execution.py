@@ -176,7 +176,14 @@ class DeltaNeutralExecutor(UnwindMixin):
             except Exception as exc:
                 logger.warning("fetch_order fallback failed for %s (%s): %s", order_id, symbol, exc)
         # Unknown fill state is never interpreted as a full fill; reconcile before hedging.
-        filled_amt = float(filled_raw) if filled_raw is not None else 0.0
+        if filled_raw is None:
+            return 0.0, "unknown"
+        try:
+            filled_amt = float(filled_raw)
+            if not math.isfinite(filled_amt) or filled_amt < 0:
+                return 0.0, "unknown"
+        except (TypeError, ValueError, OverflowError):
+            return 0.0, "unknown"
         return float(_to_dec(filled_amt) * _to_dec(ct_size)), (status or "unknown")
 
     def _has_credentials(self, exchange: str) -> bool:
@@ -362,6 +369,9 @@ class DeltaNeutralExecutor(UnwindMixin):
                     step_fill, order_status = self._resolve_filled_base(
                         client_b, sym_b, order_b, ord_amt_b, ct_size_b
                     )
+                if order_status == "unknown":
+                    last_error = "unknown_fill_state_leg_b_after_cancel"
+                    break
                 filled_b = float(_to_dec(filled_b) + _to_dec(step_fill))
                 if filled_b >= target_qty_b:
                     break
@@ -407,13 +417,32 @@ class DeltaNeutralExecutor(UnwindMixin):
             logger.warning("Leg A order failed on %s (%s): %s", leg_a["exchange"], sym_a, exc)
             return {"status": "REJECTED", "reason": "leg_a_order_error", "detail": str(exc), "signal_id": signal["signal_id"], "exchange": leg_a["exchange"]}
 
+        if status_a == "unknown":
+            return {
+                "status": "ENTRY_STATE_UNKNOWN", "signal_id": signal["signal_id"],
+                "base_asset": signal.get("base_asset"), "qty": qty, "qty_requested": qty,
+                "qty_filled_a": filled_a, "qty_filled_b": 0.0,
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": max(filled_a, qty)},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": qty},
+                "order_a": order_a, "cancelled_unfilled_a": cancelled_unfilled_a,
+                "error": "leg_a_fill_state_unknown_after_cancel",
+            }
         if filled_a <= 0:
             return {"status": "ABORTED_ZERO_FILL_A", "signal_id": signal["signal_id"], "qty_requested": qty, "qty_filled_a": 0.0, "qty_filled_b": 0.0, "cancelled_unfilled_a": cancelled_unfilled_a}
 
         target_qty_b = round_qty(filled_a, compatible_step_size(step_a, step_b))
         if target_qty_b <= 0:
-            unwind_order = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
-            return {"status": "EMERGENCY_UNWOUND", "signal_id": signal["signal_id"], "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a, "unwind_order": unwind_order}
+            unwind_result = self._emergency_unwind(leg_a["exchange"], client_a, sym_a, side_a, filled_a)
+            return {
+                "status": "EMERGENCY_UNWOUND" if unwind_result.get("verified") else "UNWIND_PENDING",
+                "signal_id": signal["signal_id"], "base_asset": signal.get("base_asset"),
+                "qty": filled_a if not unwind_result.get("verified") else 0.0,
+                "reason": "filled_a_below_step_size", "unwound_qty_a": filled_a if unwind_result.get("verified") else 0.0,
+                "unwind_order": unwind_result.get("order"), "unwind_result": unwind_result,
+                "verified_flat": bool(unwind_result.get("verified")),
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": filled_a},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": 0.0},
+            }
 
         min_edge = float(signal.get("expected_net_edge") or signal.get("net_edge") or 0.0)
         filled_b, order_b, last_error = self._fill_leg_b_with_retries(
@@ -429,6 +458,22 @@ class DeltaNeutralExecutor(UnwindMixin):
             leg_b=leg_b,
             min_net_edge=min_edge,
         )
+        if last_error and "unknown_fill_state" in last_error:
+            return {
+                "status": "ENTRY_STATE_UNKNOWN",
+                "signal_id": signal["signal_id"],
+                "base_asset": signal.get("base_asset"),
+                "qty": max(filled_a, target_qty_b),
+                "qty_requested": qty,
+                "qty_filled_a": filled_a,
+                "qty_filled_b": filled_b,
+                "leg_a": {**leg_a, "symbol": sym_a, "side": side_a, "qty": max(filled_a, qty)},
+                "leg_b": {**leg_b, "symbol": sym_b, "side": side_b, "qty": max(filled_b, target_qty_b)},
+                "order_a": order_a,
+                "order_b": order_b,
+                "cancelled_unfilled_a": cancelled_unfilled_a,
+                "error": last_error,
+            }
         imbalance = float(_to_dec(filled_a) - _to_dec(filled_b))
         if abs(imbalance) > 1e-10:
             excess_leg = "leg_a" if imbalance > 0 else "leg_b"
