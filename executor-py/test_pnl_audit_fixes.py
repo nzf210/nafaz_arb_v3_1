@@ -475,3 +475,37 @@ def test_funding_amount_without_provenance_is_not_treated_as_settlement():
     assert funding is None
     assert available is False
     assert source == "missing"
+
+
+
+def test_order_fee_rejects_unknown_currency_instead_of_understating_fee():
+    from pnl import order_fee_usdt
+
+    order = {
+        "fees": [
+            {"cost": 0.5, "currency": "USDT"},
+            {"cost": 2.0, "currency": "UNKNOWN"},
+        ]
+    }
+    assert order_fee_usdt(order, fill_price=100.0, symbol="BTC/USDT") is None
+
+
+def test_order_fee_rejects_unknown_primary_fee_even_if_fee_list_is_partial():
+    from pnl import order_fee_usdt
+
+    order = {
+        "fee": {"cost": 1.0, "currency": "UNKNOWN"},
+        "fees": [{"cost": 0.25, "currency": "USDT"}],
+    }
+    assert order_fee_usdt(order, fill_price=100.0, symbol="BTC/USDT") is None
+
+
+def test_zero_fee_is_currency_independent():
+    from pnl import order_fee_usdt, _convert_fee_to_usdt
+
+    assert _convert_fee_to_usdt(0.0, "UNKNOWN") == 0.0
+    assert order_fee_usdt(
+        {"fee": {"cost": 0.0, "currency": "UNKNOWN"}},
+        fill_price=100.0,
+        symbol="BTC/USDT",
+    ) == 0.0
