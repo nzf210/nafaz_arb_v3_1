@@ -43,6 +43,8 @@ def decide_exit(reason: str, pnl_usdt: Optional[float], settings: Optional[Dict[
     - Risk triggers (adverse basis stop, ADL, leg drawdown, drift repair, stale close) always execute.
     - Unknown PnL never traps the position open: risk management wins over stale quotes.
     """
+    if reason.startswith("hard_net_loss_limit"):
+        return True, "risk_exit(hard_net_loss_limit)"
     if reason.startswith("leg_drawdown_exceeded"):
         return True, "risk_exit(leg_drawdown)"
     policy = resolve_policy(settings)
