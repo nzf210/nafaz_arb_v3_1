@@ -225,7 +225,7 @@ class DeltaNeutralExecutor(UnwindMixin):
 
     def _place_leg_a(
         self, ex_a: str, client_a: Any, sym_a: str, side_a: str, qty: float, price_a: float
-    ) -> tuple[Dict[str, Any], float, bool]:
+    ) -> tuple[Dict[str, Any], float, bool, str]:
         ord_amt_a, ct_size_a = self._to_order_amount(ex_a, sym_a, qty)
         order_a = self._submit_entry_order(client_a, sym_a, "limit", side_a, ord_amt_a, price_a)
         order_a_id = order_a.get("id", "ord_a")
@@ -241,7 +241,7 @@ class DeltaNeutralExecutor(UnwindMixin):
             # before sizing the hedge so the hedge uses the exchange's final quantity.
             order_a = self._refresh_order_after_cancel(client_a, order_a, sym_a)
             filled_a, status_a = self._resolve_filled_base(client_a, sym_a, order_a, ord_amt_a, ct_size_a)
-        return order_a, filled_a, cancelled_unfilled_a
+        return order_a, filled_a, cancelled_unfilled_a, status_a
 
     def _refresh_order_after_cancel(
         self, client: Any, order: Dict[str, Any], symbol: str
@@ -412,7 +412,7 @@ class DeltaNeutralExecutor(UnwindMixin):
     ) -> Dict[str, Any]:
         client_a, client_b = self.exchanges[leg_a["exchange"]], self.exchanges[leg_b["exchange"]]
         try:
-            order_a, filled_a, cancelled_unfilled_a = self._place_leg_a(leg_a["exchange"], client_a, sym_a, side_a, qty, price_a)
+            order_a, filled_a, cancelled_unfilled_a, status_a = self._place_leg_a(leg_a["exchange"], client_a, sym_a, side_a, qty, price_a)
         except Exception as exc:
             logger.warning("Leg A order failed on %s (%s): %s", leg_a["exchange"], sym_a, exc)
             return {"status": "REJECTED", "reason": "leg_a_order_error", "detail": str(exc), "signal_id": signal["signal_id"], "exchange": leg_a["exchange"]}
