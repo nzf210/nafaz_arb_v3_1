@@ -197,6 +197,17 @@ class PostgresStore:
         conn = self._get_conn()
         if conn is None:
             return
+        transaction = getattr(conn, "transaction", None)
+        if callable(transaction):
+            with transaction():
+                self._record_execution_impl(signal, result)
+            return
+        self._record_execution_impl(signal, result)
+
+    def _record_execution_impl(self, signal: Dict[str, Any], result: Dict[str, Any]) -> None:
+        conn = self._get_conn()
+        if conn is None:
+            return
         status = str(result.get("status", "UNKNOWN"))
         qty = float(
             result.get("qty")
