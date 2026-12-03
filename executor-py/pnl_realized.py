@@ -142,7 +142,10 @@ def resolve_funding_usdt(unwind: Dict[str, Any]) -> tuple[Optional[float], bool,
         return None, False, "missing"
     if not math.isfinite(funding_usdt):
         return None, False, "missing"
-    funding_source = str(unwind.get("funding_source") or "settlement")
+    funding_source = str(unwind.get("funding_source") or "").strip()
+    if funding_source not in ("settlement", "settlement_history", "estimated"):
+        # A numeric value without provenance is not proof of a settlement.
+        return None, False, "missing"
     return funding_usdt, True, funding_source
 
 
