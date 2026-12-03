@@ -78,11 +78,15 @@ def build_ccxt_exchanges(load_markets: bool = True) -> Dict[str, Any]:
             sandbox_setter = getattr(client, "set_sandbox_mode", None)
             if not callable(sandbox_setter):
                 raise RuntimeError(f"{name} CCXT client does not support sandbox mode")
-            before_urls = repr(getattr(client, "urls", {}).get("api"))
+            before_urls = repr(getattr(client, "urls", {}).get("api")) if isinstance(getattr(client, "urls", None), dict) else None
             sandbox_setter(True)
-            after_urls = repr(getattr(client, "urls", {}).get("api"))
-            if not after_urls or after_urls == before_urls:
-                raise RuntimeError(f"{name} sandbox endpoint could not be verified; refusing Directional startup")
+            urls = getattr(client, "urls", None)
+            if isinstance(urls, dict) and "api" in urls:
+                after_urls = repr(urls.get("api"))
+                if not after_urls or after_urls == before_urls:
+                    raise RuntimeError(f"{name} sandbox endpoint could not be verified; refusing Directional startup")
+            elif getattr(client, "sandbox", None) is not True:
+                raise RuntimeError(f"{name} sandbox state could not be verified; refusing Directional startup")
         if load_markets and hasattr(client, "load_markets"):
             try:
                 client.load_markets()
