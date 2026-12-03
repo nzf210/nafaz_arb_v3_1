@@ -38,6 +38,51 @@ def test_directional_runtime_requires_postgres(monkeypatch):
         main.start_directional_runtime(object(), None, {}, False)
 
 
+@pytest.mark.parametrize(
+    "sandbox_value",
+    [None, "", "false", "0", "no", "off"],
+    ids=["unset", "empty", "false", "zero", "no", "off"],
+)
+def test_directional_runtime_refuses_start_when_cex_sandbox_is_not_true(
+    monkeypatch, sandbox_value
+):
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {"enabled": True})
+    monkeypatch.setattr(
+        main,
+        "build_directional_runtime",
+        lambda *a: pytest.fail("must fail closed before runtime construction"),
+    )
+    if sandbox_value is None:
+        monkeypatch.delenv("CEX_SANDBOX", raising=False)
+    else:
+        monkeypatch.setenv("CEX_SANDBOX", sandbox_value)
+
+    with pytest.raises(RuntimeError, match="CEX_SANDBOX=true"):
+        main.start_directional_runtime(object(), object(), {}, False)
+
+
+def test_directional_runtime_refuses_when_configured_exchange_client_is_missing(
+    monkeypatch,
+):
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
+        "enabled": True,
+        "exchanges": {"spot_long": "okx", "futures_short": "mexc"},
+    })
+    monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.setattr(
+        main,
+        "build_directional_runtime",
+        lambda *a: pytest.fail("must fail closed before runtime construction"),
+    )
+
+    # The configured spot client exists, but the required futures client does not.
+    with pytest.raises(
+        RuntimeError,
+        match="one or more configured exchanges are unavailable",
+    ):
+        main.start_directional_runtime(object(), object(), {"okx": object()}, False)
+
+
 def test_directional_runtime_is_started_when_explicitly_enabled_live(monkeypatch):
     runtime = FakeRuntime()
     monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
