@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 FUNDING_HISTORY_PAGE_SIZE = 50
 FUNDING_HISTORY_MAX_PAGES = 100
+BYBIT_MAX_HISTORY_WINDOW_MS = 7 * 24 * 3600_000
 
 
 def _funding_record_timestamp(item: Dict[str, Any]) -> Optional[int]:
@@ -101,22 +102,41 @@ def _fetch_okx_funding_pages(
 
 
 def _fetch_bybit_funding_history(
-    exchange_client: Any, symbol: str, since_ms: int
+    exchange_client: Any, symbol: str, since_ms: int, end_ms: Optional[int] = None
 ) -> Optional[List[Dict[str, Any]]]:
-    page = exchange_client.fetch_funding_history(
-        symbol, since=since_ms, limit=100,
-        params={"paginate": True, "paginationCalls": FUNDING_HISTORY_MAX_PAGES},
-    )
-    if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+    records: List[Dict[str, Any]] = []
+    window_start = since_ms
+    history_end = end_ms if end_ms is not None else since_ms + BYBIT_MAX_HISTORY_WINDOW_MS
+    if history_end < window_start:
         return None
-    # CCXT's cursor paginator may silently stop at its call cap.
-    if len(page) >= FUNDING_HISTORY_MAX_PAGES * 100:
-        return None
-    return [item for item in page if isinstance(item, dict)]
+
+    while window_start <= history_end:
+        window_end = min(
+            window_start + BYBIT_MAX_HISTORY_WINDOW_MS, history_end
+        )
+        page = exchange_client.fetch_funding_history(
+            symbol,
+            since=window_start,
+            limit=100,
+            params={
+                "paginate": True,
+                "paginationCalls": FUNDING_HISTORY_MAX_PAGES,
+                "until": window_end,
+            },
+        )
+        if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+            return None
+        # CCXT's cursor paginator may silently stop at its call cap.
+        if len(page) >= FUNDING_HISTORY_MAX_PAGES * 100:
+            return None
+        records.extend(page)
+        window_start = window_end + 1
+    return records
 
 
 def _fetch_funding_history_pages(
-    exchange_client: Any, ex_name: str, symbol: str, since_ms: int
+    exchange_client: Any, ex_name: str, symbol: str, since_ms: int,
+    end_ms: Optional[int] = None,
 ) -> Optional[List[Dict[str, Any]]]:
     """Use the exchange's documented pagination mechanism; fail closed if unverified."""
     exchange_id = str(ex_name or "").lower()
@@ -126,7 +146,7 @@ def _fetch_funding_history_pages(
         if exchange_id == "okx":
             return _fetch_okx_funding_pages(exchange_client, symbol, since_ms)
         if exchange_id == "bybit":
-            return _fetch_bybit_funding_history(exchange_client, symbol, since_ms)
+            return _fetch_bybit_funding_history(exchange_client, symbol, since_ms, end_ms)
         page = exchange_client.fetch_funding_history(
             symbol, since=since_ms, limit=FUNDING_HISTORY_PAGE_SIZE
         )
@@ -175,7 +195,7 @@ def get_real_leg_funding(
     tolerance_ms = max(300_000, min(base_tolerance, interval_ms // 2, 900_000))
 
     try:
-        history = _fetch_funding_history_pages(exchange_client, ex_name, symbol, opened_at_ms)
+        history = _fetch_funding_history_pages(exchange_client, ex_name, symbol, opened_at_ms, end_ms)
 
         if isinstance(history, list):
             # Map records exclusively to their closest expected boundary
