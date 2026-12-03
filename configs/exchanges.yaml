@@ -5,7 +5,9 @@ exchanges:
     ws_url: "wss://ws.okx.com:8443/ws/v5/public"
     spot_taker_fee: 0.0008
     perp_taker_fee: 0.0005
-    rate_limit_rps: 15
+    rate_limit_rps: 5
+    rate_limit_burst: 2
+    max_concurrent_requests: 2
     max_retries: 3
     circuit_breaker_threshold: 5
     unified_margin: true
@@ -31,7 +33,9 @@ exchanges:
     ws_url: "wss://stream.bybit.com/v5/public"
     spot_taker_fee: 0.0010
     perp_taker_fee: 0.00055
-    rate_limit_rps: 15
+    rate_limit_rps: 5
+    rate_limit_burst: 2
+    max_concurrent_requests: 2
     max_retries: 3
     circuit_breaker_threshold: 5
     unified_margin: true
@@ -57,7 +61,9 @@ exchanges:
     ws_url: "wss://wbs.mexc.com/ws"
     spot_taker_fee: 0.0005
     perp_taker_fee: 0.0008
-    rate_limit_rps: 15
+    rate_limit_rps: 5
+    rate_limit_burst: 2
+    max_concurrent_requests: 2
     max_retries: 3
     circuit_breaker_threshold: 5
     unified_margin: false
