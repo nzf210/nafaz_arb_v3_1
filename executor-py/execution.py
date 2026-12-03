@@ -7,9 +7,8 @@ import math
 import time
 from typing import Any, Callable, Dict, Optional
 
-from execution_unwind import UnwindMixin, _fetch_close_order_trades
-from pnl_fee_conversion import convert_fee_to_usdt_historically
-from pnl import _convert_fee_to_usdt, order_fee_usdt, resolve_fill_price, get_taker_fee_rate
+from execution_unwind import UnwindMixin, _aggregate_order_trade_fees, _fetch_close_order_trades
+from pnl import order_fee_usdt, resolve_fill_price, get_taker_fee_rate
 
 logger = logging.getLogger(__name__)
 
@@ -466,72 +465,28 @@ class DeltaNeutralExecutor(UnwindMixin):
                 trades_a = _fetch_close_order_trades(
                     client_a, str(leg_a["exchange"]), order_id_a, sym_a, since_a
                 )
-                match_trades_a = [t for t in trades_a if str(t.get("order")) == str(order_id_a)] if order_id_a and isinstance(trades_a, list) else []
-                if match_trades_a:
-                    total_fee_a = 0.0
-                    all_conv_a = True
-                    historical_a = False
-                    for t in match_trades_a:
-                        fee_obj = t.get("fee")
-                        if not isinstance(fee_obj, dict) or fee_obj.get("cost") is None:
-                            all_conv_a = False
-                            break
-                        cost = float(fee_obj["cost"])
-                        curr = fee_obj.get("currency")
-                        t_price = float(t.get("price") or average_a or price_a or 0.0)
-                        converted = _convert_fee_to_usdt(cost, curr, t_price, sym_a)
-                        if converted is None:
-                            historical = convert_fee_to_usdt_historically(
-                                client_a, cost, curr, t.get("timestamp")
-                            )
-                            if historical is None:
-                                all_conv_a = False
-                                break
-                            converted, source = historical
-                            historical_a |= source == "historical_conversion"
-                        total_fee_a += converted
-                    if all_conv_a:
-                        fee_a = total_fee_a
-                        fee_source_a = "historical_conversion" if historical_a else "actual"
+                fee_a = _aggregate_order_trade_fees(
+                    trades_a, order_id_a, order_a, sym_a, client=client_a
+                )
+                if fee_a is not None:
+                    fee_source_a = order_a.get("fee_source") or "actual"
             except Exception as exc:
                 logger.debug("Failed to backfill entry fee for leg_a: %s", exc)
 
         fee_b = order_fee_usdt(order_b, fill_price=average_b, symbol=sym_b)
         fee_source_b = "actual" if fee_b is not None else "missing"
-        if fee_b is None:
+        if fee_b is None and isinstance(order_b, dict):
             try:
-                order_id_b = order_b.get("id") if order_b else None
-                since_b = (order_b.get("timestamp") if order_b else None) or (int(time.time() * 1000) - 15_000)
+                order_id_b = order_b.get("id")
+                since_b = order_b.get("timestamp") or (int(time.time() * 1000) - 15_000)
                 trades_b = _fetch_close_order_trades(
                     client_b, str(leg_b["exchange"]), order_id_b, sym_b, since_b
                 )
-                match_trades_b = [t for t in trades_b if str(t.get("order")) == str(order_id_b)] if order_id_b and isinstance(trades_b, list) else []
-                if match_trades_b:
-                    total_fee_b = 0.0
-                    all_conv_b = True
-                    historical_b = False
-                    for t in match_trades_b:
-                        fee_obj = t.get("fee")
-                        if not isinstance(fee_obj, dict) or fee_obj.get("cost") is None:
-                            all_conv_b = False
-                            break
-                        cost = float(fee_obj["cost"])
-                        curr = fee_obj.get("currency")
-                        t_price = float(t.get("price") or average_b or price_b or 0.0)
-                        converted = _convert_fee_to_usdt(cost, curr, t_price, sym_b)
-                        if converted is None:
-                            historical = convert_fee_to_usdt_historically(
-                                client_b, cost, curr, t.get("timestamp")
-                            )
-                            if historical is None:
-                                all_conv_b = False
-                                break
-                            converted, source = historical
-                            historical_b |= source == "historical_conversion"
-                        total_fee_b += converted
-                    if all_conv_b:
-                        fee_b = total_fee_b
-                        fee_source_b = "historical_conversion" if historical_b else "actual"
+                fee_b = _aggregate_order_trade_fees(
+                    trades_b, order_id_b, order_b, sym_b, client=client_b
+                )
+                if fee_b is not None:
+                    fee_source_b = order_b.get("fee_source") or "actual"
             except Exception as exc:
                 logger.debug("Failed to backfill entry fee for leg_b: %s", exc)
 
