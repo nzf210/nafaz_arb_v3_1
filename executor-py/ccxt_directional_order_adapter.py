@@ -204,7 +204,7 @@ class CCXTDirectionalOrderAdapter:
             if callable(getattr(self.exchange, "cancel_order", None)):
                 self.exchange.cancel_order(order_id, symbol)
                 final_order = self.exchange.fetch_order(order_id, symbol)
-                normalized = self._normalize(final_order, symbol, close_quantity)
+                normalized = self._normalize(final_order, symbol, quantity)
         return normalized
 
     def _perpetual_base_position_qty(self, symbol: str, position_side: str) -> float:
