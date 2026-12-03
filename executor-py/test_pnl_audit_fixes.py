@@ -106,6 +106,8 @@ def test_compute_realized_pnl_fallback_fees():
     
     result = {
         "verified_flat": True,
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "order_a": {
             "average": 0.2505,  # Leg A buy 0.2500 -> sell 0.2505: +0.05 USDT gross
             "filled": 100.0,
@@ -172,6 +174,8 @@ def test_net_pnl_loss_when_gross_smaller_than_fees():
     # Gross is only +0.0014 USDT (just like the live trade on VPS)
     result = {
         "verified_flat": True,
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "order_a": {
             "average": 0.250014,
             "filled": 100.0,
@@ -215,6 +219,8 @@ def test_pnl_status_verified_with_actual_fees_and_funding():
     }
     result = {
         "verified_flat": True,
+        "closed_qty_a": 100.0,
+        "closed_qty_b": 100.0,
         "order_a": {
             "average": 50200.0,
             "filled": 100.0,
@@ -412,3 +418,48 @@ def test_leg_b_retry_adverse_slippage_guard():
     assert filled_b == 0.0
 
 
+
+
+
+def test_realized_pnl_does_not_fall_back_to_original_position_quantity():
+    position = {
+        "qty": 100.0,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "side": "buy", "entry_avg_price": 100.0},
+        "leg_b": {"exchange": "mexc", "symbol": "BTC/USDT:USDT", "side": "sell", "entry_avg_price": 100.0},
+    }
+    unwind = {
+        "verified_flat": True,
+        "order_a": {"average": 101.0, "filled": 100.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "order_b": {"average": 99.0, "filled": 100.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "funding_usdt": 0.0,
+        "funding_source": "settlement_history",
+    }
+
+    pnl = compute_realized_pnl(position, unwind)
+
+    assert pnl["realized_pnl_usdt"] is None
+    assert pnl["net_pnl_usdt"] is None
+    assert pnl["pnl_status"] == "incomplete"
+
+
+def test_partial_close_is_never_reported_as_final_verified_pnl():
+    position = {
+        "qty": 100.0,
+        "leg_a": {"exchange": "okx", "symbol": "BTC/USDT", "side": "buy", "entry_avg_price": 100.0, "entry_fee_usdt": 0.0},
+        "leg_b": {"exchange": "mexc", "symbol": "BTC/USDT:USDT", "side": "sell", "entry_avg_price": 100.0, "entry_fee_usdt": 0.0},
+    }
+    unwind = {
+        "verified_flat": False,
+        "closed_qty_a": 50.0,
+        "closed_qty_b": 100.0,
+        "order_a": {"average": 101.0, "filled": 50.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "order_b": {"average": 99.0, "filled": 100.0, "fee": {"cost": 0.0, "currency": "USDT"}},
+        "funding_usdt": 0.0,
+        "funding_source": "settlement_history",
+    }
+
+    pnl = compute_realized_pnl(position, unwind)
+
+    assert pnl["realized_pnl_usdt"] == pytest.approx(-50.0)
+    assert pnl["net_pnl_usdt"] is None
+    assert pnl["pnl_status"] == "incomplete"
