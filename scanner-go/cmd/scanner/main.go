@@ -516,7 +516,7 @@ func (r *Runner) pollPerpSymbol(ctx context.Context, wg *sync.WaitGroup, exName 
 	}
 	started := time.Now()
 	book, err := ad.FetchOrderBook(ctx, sym)
-	r.recordPollFetch(exName, "book", started, err == nil && book != nil)
+	r.recordPollFetch(exName, "book", started, err == nil && book != nil, err)
 	if err == nil && book != nil {
 		r.Store.UpdateOrderBook(book)
 	}
