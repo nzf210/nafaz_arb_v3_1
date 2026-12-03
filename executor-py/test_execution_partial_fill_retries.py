@@ -156,3 +156,34 @@ def test_entry_fee_aggregation_fails_closed_if_one_retry_fee_is_missing():
 
     assert total is None
     assert source == "missing"
+
+
+def test_leg_b_exchange_timeout_retries_only_after_market_edge_guard():
+    client = MagicMock()
+    client.create_order.side_effect = [
+        TimeoutError("exchange request timed out"),
+        {"id": "entry-b-market", "filled": 1.0, "average": 102.0, "status": "closed"},
+    ]
+    client.fetch_order_book.return_value = {
+        "bids": [[102.0, 5.0]], "asks": [[102.1, 5.0]]
+    }
+    executor = DeltaNeutralExecutor(max_leg_b_retries=1)
+
+    filled, order, error = executor._fill_leg_b_with_retries(
+        "okx",
+        client,
+        "BTC/USDT",
+        "sell",
+        1.0,
+        101.0,
+        price_a=100.0,
+        side_a="buy",
+        leg_a={"exchange": "okx", "market_type": "spot"},
+        leg_b={"exchange": "okx", "market_type": "spot"},
+    )
+
+    assert filled == pytest.approx(1.0)
+    assert order["id"] == "entry-b-market"
+    assert error is None
+    assert client.create_order.call_count == 2
+    assert client.create_order.call_args_list[1].args[1] == "market"
