@@ -69,6 +69,46 @@ func TestComputeVWAP_SlippageAndInsufficientDepth(t *testing.T) {
 	}
 }
 
+func TestComputeVWAP_SortsLevelsAndRejectsInvalidBooks(t *testing.T) {
+	book := &domain.OrderBookSnapshot{
+		Bids: []domain.OrderBookLevel{
+			{Price: 99, Quantity: 10},
+			{Price: 100, Quantity: 10},
+		},
+		Asks: []domain.OrderBookLevel{
+			{Price: 102, Quantity: 10},
+			{Price: 101, Quantity: 10},
+		},
+	}
+	buy, err := ComputeVWAP(book, domain.ActionBuyLong, 500)
+	if err != nil {
+		t.Fatalf("unsorted but valid levels should be normalized: %v", err)
+	}
+	if !almostEqual(buy.MidPrice, 100.5, 1e-9) || !almostEqual(buy.VWAPPrice, 101, 1e-9) {
+		t.Fatalf("unexpected sorted-book VWAP: %+v", buy)
+	}
+	sell, err := ComputeVWAP(book, domain.ActionSellShort, 500)
+	if err != nil {
+		t.Fatalf("sell VWAP failed: %v", err)
+	}
+	if !almostEqual(sell.VWAPPrice, 100, 1e-9) {
+		t.Fatalf("sell should use highest bid first, got %.8f", sell.VWAPPrice)
+	}
+
+	crossed := *book
+	crossed.Bids = []domain.OrderBookLevel{{Price: 102, Quantity: 1}}
+	crossed.Asks = []domain.OrderBookLevel{{Price: 101, Quantity: 1}}
+	if _, err := ComputeVWAP(&crossed, domain.ActionBuyLong, 10); !errors.Is(err, ErrInvalidOrderBook) {
+		t.Fatalf("crossed book must be rejected, got %v", err)
+	}
+
+	invalid := *book
+	invalid.Asks = []domain.OrderBookLevel{{Price: math.NaN(), Quantity: 1}}
+	if _, err := ComputeVWAP(&invalid, domain.ActionBuyLong, 10); !errors.Is(err, ErrInvalidOrderBook) {
+		t.Fatalf("non-finite price must be rejected, got %v", err)
+	}
+}
+
 func TestNormalizeGrossFunding24h_IntervalMismatch(t *testing.T) {
 	// Leg A (Long) = -0.0002 per 4h -> -(-0.0002)*(24/4) = +0.0012
 	// Leg B (Short) = +0.0001 per 1h -> +(0.0001)*(24/1) = +0.0024
