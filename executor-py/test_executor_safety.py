@@ -185,6 +185,10 @@ def test_watchdog_keeps_position_when_unwind_unverified():
     for _ in range(2):
         attempts, _ts = watchdog._unwind_attempts["BTC"]
         watchdog._unwind_attempts["BTC"] = (attempts, 0)
+        redis.set(
+            watchdog._unwind_state_key("BTC"),
+            json.dumps({"attempts": attempts, "last_ms": 0}),
+        )
         watchdog.check_adl_indicators()
     assert redis.get("core:kill_switch") == "true"
     assert str(redis.get("core:kill_switch_reason")).startswith("auto:")
