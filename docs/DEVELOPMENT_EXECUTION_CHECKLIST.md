@@ -31,8 +31,8 @@
 - [x] Verify exchange position is flat after emergency unwind; otherwise report unverified.
 - [x] Reject future-dated order-book, funding, and collateral snapshots.
 - [x] Automatically halt new entries on position drift or unavailable reconciliation data; clear only after healthy reconciliation.
-- [ ] Complete symmetric partial-fill and retry-edge tests; late-fill-after-cancel regression tests are in place.
-- [x] Verify emergency closes by order fill plus exchange position/balance flatness; exchange-specific reduce-only coverage remains to be completed.
+- [x] Complete symmetric partial-fill and retry-edge tests: Leg A/Leg B cancel-race fills, remaining-quantity hedge retry, fail-closed market fallback, and retry-order aggregate price/fee reconciliation.
+- [x] Verify emergency closes by order fill plus exchange position/balance flatness; test perpetual closes always retain `reduceOnly`, reject unsafe fallback, and preserve `reduceOnly` with OKX `posSide`.
 - [x] Complete PnL, fee-currency conversion, funding settlement, and estimated-vs-verified accounting audit.
   - [x] Require executed close fills for realized prices; paired realized total requires both legs priced.
   - [x] Keep unsupported or partial fee-currency histories unavailable rather than assuming USDT or summing partial fees.
@@ -50,8 +50,8 @@
   - [x] Require explicit positive `interval_hours` for perpetual legs at the Go signal boundary and Python consumer; spot legs are exempt.
   - [x] Reject missing or invalid persisted perpetual-leg intervals in funding PnL math instead of silently assuming an 8-hour cycle.
   - [x] Validate exchange-specific funding and fee-history payload contracts for enabled OKX/MEXC markets; Bybit remains disabled in `configs/exchanges.yaml` but its funding history uses bounded 7-day windows.
-- [ ] Confirm DB schema migration and idempotency behavior under restart/failure injection; concurrent PostgreSQL signal claims are covered in CI.
-- [ ] Confirm kill-switch blocks new entries but never blocks monitoring or exits.
+- [x] Confirm DB schema migration rollback, idempotent re-run, and retry after injected SQL failure in isolated PostgreSQL schema; concurrent PostgreSQL signal claims are covered in CI.
+- [x] Confirm kill-switch blocks new entries but never blocks margin monitoring or watchdog exits.
 - [x] ADL monitoring reports unavailable/invalid rank data as unknown instead of silently treating it as rank 0; unknown data does not trigger an automatic early-unwind decision.
 - [x] Re-run full suite after current hardening batch; [ ] complete remaining fault-injection matrix.
 
