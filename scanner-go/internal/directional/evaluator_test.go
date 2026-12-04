@@ -69,6 +69,9 @@ func TestEvaluateRejectsStaleSnapshot(t *testing.T) {
 func TestEvaluateRejectsMissingClosedCandles(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
 	op := validOpportunity(now)
+	last1h := &op.MarketData.Candles["1h"][len(op.MarketData.Candles["1h"])-1]
+	last1h.Close += 5
+	last1h.High += 5
 	op.MarketData.Candles["15m"] = nil
 	if got, reason := (Evaluator{Config: DefaultConfig()}).Evaluate(op, now); got != nil || reason != "15m_candle_history_insufficient" {
 		t.Fatalf("expected missing 15m history rejection, got=%#v reason=%s", got, reason)
