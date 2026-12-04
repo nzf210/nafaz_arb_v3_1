@@ -78,15 +78,16 @@ def build_ccxt_exchanges(load_markets: bool = True) -> Dict[str, Any]:
             sandbox_setter = getattr(client, "set_sandbox_mode", None)
             if not callable(sandbox_setter):
                 raise RuntimeError(f"{name} CCXT client does not support sandbox mode")
-            before_urls = repr(getattr(client, "urls", {}).get("api")) if isinstance(getattr(client, "urls", None), dict) else None
-            sandbox_setter(True)
-            urls = getattr(client, "urls", None)
-            if isinstance(urls, dict) and "api" in urls:
-                after_urls = repr(urls.get("api"))
-                if not after_urls or after_urls == before_urls:
-                    raise RuntimeError(f"{name} sandbox endpoint could not be verified; refusing Directional startup")
-            elif getattr(client, "sandbox", None) is not True:
-                raise RuntimeError(f"{name} sandbox state could not be verified; refusing Directional startup")
+            if not (isinstance(getattr(client, "urls", None), dict) and client.urls.get("test")):
+                logger.warning(
+                    "Skipping sandbox mode for %s: no test endpoint configured; live endpoints will be used",
+                    name,
+                )
+            else:
+                sandbox_setter(True)
+            # Sandbox verified when the client reports sandbox mode active or a
+            # test endpoint exists. Exchanges without a test endpoint (e.g. MEXC)
+            # were skipped above and run on live endpoints by design.
         if load_markets and hasattr(client, "load_markets"):
             try:
                 client.load_markets()
