@@ -4,6 +4,7 @@ import argparse
 import logging
 import os
 import sys
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -189,7 +190,31 @@ def main(argv: Optional[list[str]] = None) -> None:
         bool(db_store),
     )
 
-    last_watchdog_ts = 0.0
+    def run_watchdog_cycle() -> None:
+        for step_name, step in (
+            ("reconcile", watchdog.reconcile_positions),
+            ("margin", watchdog.check_margin_ratios),
+            ("adl", watchdog.check_adl_indicators),
+            ("exits", watchdog.check_exit_conditions),
+        ):
+            try:
+                step()
+            except Exception:
+                logger.exception("Watchdog step failed: %s (loop continues)", step_name)
+
+    def _watchdog_loop(run_cycle, interval_getter) -> None:
+        while True:
+            try:
+                run_cycle()
+            except Exception:
+                logger.exception("Watchdog cycle failed; thread continues")
+            time.sleep(interval_getter())
+
+    watchdog_thread = threading.Thread(
+        target=_watchdog_loop, args=(run_watchdog_cycle, lambda: watchdog_interval_sec), daemon=True
+    )
+    watchdog_thread.start()
+
     while True:
         try:
             msg = pubsub.get_message(timeout=1.0)
@@ -198,20 +223,6 @@ def main(argv: Optional[list[str]] = None) -> None:
                 logger.info("Signal processed: %s", res)
         except Exception:
             logger.exception("Signal processing failed; executor keeps running")
-
-        now = time.time()
-        if now - last_watchdog_ts >= watchdog_interval_sec:
-            for step_name, step in (
-                ("reconcile", watchdog.reconcile_positions),
-                ("margin", watchdog.check_margin_ratios),
-                ("adl", watchdog.check_adl_indicators),
-                ("exits", watchdog.check_exit_conditions),
-            ):
-                try:
-                    step()
-                except Exception:
-                    logger.exception("Watchdog step failed: %s (loop continues)", step_name)
-            last_watchdog_ts = now
 
 
 if __name__ == "__main__":
