@@ -282,7 +282,7 @@ def test_spot_long_does_not_fail_over_after_selected_venue_submission():
         },
         {
             "market_data_provider": FakeMarketProvider(_signal()),
-            "exchange_name": "bybit", "market_type": "spot",
+            "exchange_name": "zbybit", "market_type": "spot",
             "execution_optimizer": MeasuredOptimizer(),
             "order_executor": second_executor,
         },
