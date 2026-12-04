@@ -52,7 +52,7 @@ func DefaultConfig() Config {
 		MinimumVolumeRatio: 1.2,
 		MaxCandleStaleness: 0,
 		MaxSnapshotStaleness: 90 * time.Second,
-		CandidateTTL: 5 * time.Minute,
+		CandidateTTL: 20 * time.Minute,
 	}
 }
 
