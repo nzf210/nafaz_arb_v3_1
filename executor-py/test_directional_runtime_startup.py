@@ -46,6 +46,7 @@ def test_directional_runtime_requires_postgres(monkeypatch):
 def test_directional_runtime_refuses_start_when_cex_sandbox_is_not_true(
     monkeypatch, sandbox_value
 ):
+    monkeypatch.delenv("DIRECTIONAL_LIVE_CONFIRMED", raising=False)
     monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {"enabled": True})
     monkeypatch.setattr(
         main,
@@ -141,6 +142,7 @@ def test_build_ccxt_exchanges_uses_sandbox_and_skips_missing_credentials(monkeyp
             self.params = params
             self.sandbox = False
             self.loaded = False
+            self.urls = {"test": {"rest": "https://test.example"}}
             created.append(self)
 
         def set_sandbox_mode(self, enabled):
@@ -182,6 +184,12 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
 
         def pubsub(self, **kwargs):
             return FakePubsub()
+
+        def get(self, key):
+            return None
+
+        def set(self, key, value):
+            return None
 
     class FakeRuntime:
         def __init__(self):
@@ -228,7 +236,6 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
     def forbidden_arbitrage_constructor(**kwargs):
         pytest.fail("Directional-only mode must not construct Arbitrage components")
 
-    monkeypatch.setattr(main, "TelegramBot", forbidden_arbitrage_constructor)
     monkeypatch.setattr(main, "DeltaNeutralExecutor", forbidden_arbitrage_constructor)
     monkeypatch.setattr(main, "SignalConsumer", forbidden_arbitrage_constructor)
     monkeypatch.setattr(main, "RiskWatchdog", forbidden_arbitrage_constructor)

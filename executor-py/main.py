@@ -203,8 +203,15 @@ def main(argv: Optional[list[str]] = None) -> None:
     config_path = os.getenv("DIRECTIONAL_CONFIG_PATH", "configs/directional_v1.yaml")
     enabled_override = _env_bool_optional("DIRECTIONAL_TRADING_ENABLED")
     directional_config = load_directional_config(config_path, enabled_override=enabled_override)
+    # Live directional trading is allowed when the operator explicitly opts in
+    # via DIRECTIONAL_LIVE_CONFIRMED; sandbox remains the default safety rail.
     if directional_config.get("enabled") and not _env_bool("CEX_SANDBOX", False):
-        raise RuntimeError("Directional Trading is enabled but CEX_SANDBOX is not true; refusing to initialize exchange clients")
+        if not _env_bool("DIRECTIONAL_LIVE_CONFIRMED", False):
+            raise RuntimeError(
+                "Directional Trading is enabled but CEX_SANDBOX is not true; "
+                "set DIRECTIONAL_LIVE_CONFIRMED=true to run directional on live endpoints"
+            )
+        logger.warning("Directional Trading running on LIVE exchange endpoints (sandbox disabled)")
 
     exchanges = {} if dry_run else build_ccxt_exchanges(load_markets=True)
     directional_runtime = start_directional_runtime(
