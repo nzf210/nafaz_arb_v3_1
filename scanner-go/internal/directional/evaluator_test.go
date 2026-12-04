@@ -31,6 +31,7 @@ func validOpportunity(now time.Time) Opportunity {
 func TestEvaluateAllowsHedgeRejectedOpportunity(t *testing.T) {
 	now:=time.UnixMilli(1_800_000_000_000)
 	op:=validOpportunity(now)
+	op.MarketData.Candles["15m"][len(op.MarketData.Candles["15m"])-1].Volume = 150
 	got, reason:= (Evaluator{Config:DefaultConfig()}).Evaluate(op,now)
 	if reason!="" { t.Fatalf("unexpected rejection: %s",reason) }
 	if got==nil || got.Action!="SPOT_LONG" { t.Fatalf("expected Spot LONG candidate, got %#v",got) }
