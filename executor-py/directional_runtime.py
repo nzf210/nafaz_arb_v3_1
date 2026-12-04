@@ -311,8 +311,11 @@ def build_directional_runtime(
         quantity_tolerance=1e-8, stop_price_tolerance=1e-8,
     )
     recovery = DirectionalRecovery(reconciler, db_store)
+    configured_scan_interval = float(cfg["runtime"]["scan_interval_seconds"])
+    candidate_poll_interval = float(cfg["runtime"].get("candidate_poll_interval_seconds", 30.0))
+    scan_interval = min(configured_scan_interval, candidate_poll_interval)
     return DirectionalRuntime(
         runner, position_monitor, reconciler, recovery,
-        scan_interval_seconds=float(cfg["runtime"]["scan_interval_seconds"]),
+        scan_interval_seconds=scan_interval,
         reconcile_interval_seconds=float(cfg["runtime"]["reconcile_interval_seconds"]),
     )
