@@ -75,6 +75,31 @@ func (a *Adapter) ToRawSymbol(canon domain.CanonSymbol) string {
 	return base + "USDT"
 }
 
+
+func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error) {
+	if limit < 2 || limit > 1000 { return nil, fmt.Errorf("bybit: OHLCV limit must be in [2,1000]") }
+	mt,err:=symbol.MarketType(); if err!=nil{return nil,err}
+	interval:=map[string]string{"4h":"240","1h":"60","15m":"15","5m":"5"}[timeframe]
+	if interval=="" { return nil,fmt.Errorf("bybit: unsupported timeframe %q",timeframe) }
+	category:="spot"; if mt==domain.MarketTypeLinearPerp {category="linear"}
+	raw:=a.ToRawSymbol(symbol)
+	url:=strings.TrimRight(a.cfg.BaseURL,"/")+"/v5/market/kline?category="+category+"&symbol="+raw+"&interval="+interval+"&limit="+strconv.Itoa(limit)
+	body,_,err:=a.client.GetJSON(ctx,url); if err!=nil{return nil,err}
+	var response struct { RetCode int `json:"retCode"`; RetMsg string `json:"retMsg"`; Result struct { List [][]string `json:"list"` } `json:"result"` }
+	if err:=json.Unmarshal(body,&response);err!=nil{return nil,fmt.Errorf("bybit: decode OHLCV: %w",err)}
+	if response.RetCode!=0{return nil,fmt.Errorf("bybit: OHLCV API error %d: %s",response.RetCode,response.RetMsg)}
+	duration:=map[string]time.Duration{"4h":4*time.Hour,"1h":time.Hour,"15m":15*time.Minute,"5m":5*time.Minute}[timeframe]
+	now:=time.Now().UnixMilli()
+	out:=make([]domain.OHLCVCandle,0,len(response.Result.List))
+	for _,row:=range response.Result.List {
+		if len(row)<6{return nil,fmt.Errorf("bybit: malformed candle row")}
+		ts,e1:=strconv.ParseInt(row[0],10,64); o,e2:=strconv.ParseFloat(row[1],64); h,e3:=strconv.ParseFloat(row[2],64); l,e4:=strconv.ParseFloat(row[3],64); cl,e5:=strconv.ParseFloat(row[4],64); v,e6:=strconv.ParseFloat(row[5],64)
+		if e1!=nil||e2!=nil||e3!=nil||e4!=nil||e5!=nil||e6!=nil{return nil,fmt.Errorf("bybit: invalid OHLCV numeric field")}
+		out=append(out,domain.OHLCVCandle{TimestampMs:ts,Open:o,High:h,Low:l,Close:cl,Volume:v,Closed:now>=ts+duration.Milliseconds()})
+	}
+	return out,nil
+}
+
 func (a *Adapter) FetchOrderBook(ctx context.Context, symbol domain.CanonSymbol) (*domain.OrderBookSnapshot, error) {
 	mt, err := symbol.MarketType()
 	if err != nil {
