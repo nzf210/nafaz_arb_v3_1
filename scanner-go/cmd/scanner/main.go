@@ -55,6 +55,9 @@ type Runner struct {
 	Store               *engine.StateStore
 	Evaluator           *engine.MatrixEvaluator
 	Publisher           *sink.SignalPublisher
+	OpportunityStore    sink.KVStore
+	poolMu              sync.Mutex
+	lastPoolPublishMs   int64
 	pollMu              sync.Mutex
 	batchCursor         int
 	lastDiscoveryPollMs map[string]int64
@@ -107,6 +110,7 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 		Store:               store,
 		Evaluator:           engine.NewMatrixEvaluator(scannerCfg, store),
 		Publisher:           pub,
+		OpportunityStore:    kv,
 		lastDiscoveryPollMs: make(map[string]int64),
 		lastFundingPollMs:   make(map[string]int64),
 		lastCollatPollMs:    make(map[string]int64),
@@ -274,6 +278,9 @@ func (r *Runner) PollOnce(ctx context.Context) {
 		r.scheduleExchangePoll(pollCtx, &wg, name, ad, batchTargets[name], len(fullTargets))
 	}
 	wg.Wait()
+	poolCtx, poolCancel := context.WithTimeout(ctx, 20*time.Second)
+	r.publishDirectionalOpportunityPool(poolCtx)
+	poolCancel()
 }
 
 func (r *Runner) minProfileVolume() float64 {
