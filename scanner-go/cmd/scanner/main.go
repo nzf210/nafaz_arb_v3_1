@@ -294,6 +294,78 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	poolCancel()
 }
 
+// publishDirectionalOpportunityPool publishes normalized OHLCV snapshots for all discovered markets.
+func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
+	r.poolMu.Lock()
+	nowMs := time.Now().UnixMilli()
+	if r.lastPoolPublishMs > 0 && nowMs-r.lastPoolPublishMs < 60_000 { r.poolMu.Unlock(); return }
+	r.lastPoolPublishMs = nowMs
+	r.poolMu.Unlock()
+	type target struct { ad adapter.ExchangeAdapter; desc domain.MarketDescriptor; hedgeEligible bool }
+	matchRes := r.MatchMarkets()
+	minVol := r.minProfileVolume()
+	var targets []target
+	for name, ad := range r.Adapters {
+		hedge := make(map[domain.CanonSymbol]bool)
+		for _, d := range matchRes.PollingTargets[name] { hedge[d.CanonSymbol] = true }
+		for _, d := range r.MarketRegistry.ExchangeMarkets(name) {
+			if !d.Active || (minVol > 0 && d.Volume24hUSDT > 0 && d.Volume24hUSDT < minVol) { continue }
+			if _, ok := ad.(adapter.OHLCVProvider); !ok { continue }
+			targets = append(targets, target{ad: ad, desc: d, hedgeEligible: hedge[d.CanonSymbol]})
+		}
+	}
+	sort.Slice(targets, func(i,j int) bool {
+		if targets[i].desc.Volume24hUSDT != targets[j].desc.Volume24hUSDT { return targets[i].desc.Volume24hUSDT > targets[j].desc.Volume24hUSDT }
+		if targets[i].desc.Exchange != targets[j].desc.Exchange { return targets[i].desc.Exchange < targets[j].desc.Exchange }
+		return targets[i].desc.CanonSymbol < targets[j].desc.CanonSymbol
+	})
+	if len(targets) > 30 { targets = targets[:30] }
+	type result struct { opportunity directional.Opportunity }
+	results := make(chan result, len(targets))
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, item := range targets {
+		item := item
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select { case sem <- struct{}{}: case <-ctx.Done(): return }
+			defer func(){ <-sem }()
+			provider := item.ad.(adapter.OHLCVProvider)
+			candles := make(map[string][]directional.Candle, 4)
+			for tf, limit := range map[string]int{"4h":80,"1h":30,"15m":30,"5m":6} {
+				rows, err := provider.FetchOHLCV(ctx, item.desc.CanonSymbol, tf, limit)
+				if err != nil || len(rows) == 0 { return }
+				for _, row := range rows {
+					candles[tf] = append(candles[tf], directional.Candle{
+						TimestampMs:row.TimestampMs, Open:row.Open, High:row.High,
+						Low:row.Low, Close:row.Close, Volume:row.Volume, Closed:row.Closed,
+					})
+				}
+			}
+			status, reason := "rejected", "not_selected_by_hedge_route_matrix"
+			if item.hedgeEligible { status, reason = "eligible", "selected_by_hedge_route_matrix" }
+			results <- result{opportunity:directional.Opportunity{
+				OpportunityID:item.desc.Exchange+":"+string(item.desc.CanonSymbol),
+				Exchange:item.desc.Exchange, Symbol:string(item.desc.CanonSymbol),
+				MarketType:string(item.desc.MarketType), HedgeStatus:status, HedgeReason:reason,
+				MarketData:directional.MarketData{SnapshotTimestampMs:time.Now().UnixMilli(),Candles:candles},
+			}}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	pool := make([]directional.Opportunity,0,len(targets))
+	for item := range results { pool = append(pool,item.opportunity) }
+	if len(pool)==0 { return }
+	raw,err := json.Marshal(pool)
+	if err != nil { logJSON("error","encode directional pool failed",map[string]any{"error":err.Error()}); return }
+	if err := r.OpportunityStore.SetTTL(ctx,directional.OpportunityPoolKey,string(raw),2*time.Minute); err != nil {
+		logJSON("error","publish directional pool failed",map[string]any{"error":err.Error()}); return
+	}
+	logJSON("info","directional opportunity pool refreshed",map[string]any{"opportunities":len(pool)})
+}
+
 func (r *Runner) minProfileVolume() float64 {
 	var minVol float64
 	for i, p := range r.ScannerCfg.Profiles {
