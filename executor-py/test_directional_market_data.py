@@ -2,6 +2,7 @@ import pytest
 
 from directional_market_data import (
     CCXTDirectionalMarketDataProvider, DirectionalMarketDataConfig,
+    RedisDirectionalMarketDataProvider, _RedisSnapshotExchange,
 )
 from directional_regime import RegimeThresholds
 
@@ -124,3 +125,44 @@ def test_market_data_provider_rejects_stale_candles_and_tickers():
     )
     with pytest.raises(ValueError, match="stale"):
         ticker_provider.monitor("BTC/USDT")
+
+
+def test_redis_snapshot_exchange_reads_only_closed_sorted_candles():
+    import json
+
+    class FakeRedis:
+        def get(self, key):
+            assert key == "directional:opportunity:okx:BTC/USDT"
+            return json.dumps({
+                "exchange": "okx",
+                "symbol": "BTC/USDT",
+                "market_data": {"candles": {"4h": [
+                    {"timestamp_ms": 2000, "open": 2, "high": 3, "low": 1, "close": 2.5, "volume": 10, "closed": True},
+                    {"timestamp_ms": 1000, "open": 1, "high": 2, "low": 0.5, "close": 1.5, "volume": 8, "closed": True},
+                    {"timestamp_ms": 3000, "open": 3, "high": 4, "low": 2, "close": 3.5, "volume": 0, "closed": False},
+                ]}}
+            })
+
+    class TickerExchange:
+        def fetch_ticker(self, symbol):
+            return {"last": 2.5}
+
+    adapter = _RedisSnapshotExchange(TickerExchange(), FakeRedis(), "okx")
+    rows = adapter.fetch_ohlcv("BTC/USDT", "4h", 10)
+    assert [row[0] for row in rows] == [1000, 2000]
+    assert rows[-1][4] == 2.5
+
+
+def test_redis_directional_provider_requires_go_candidate_before_python_evaluation():
+    class FakeRedis:
+        def get(self, key):
+            assert key == "directional:candidate:latest:okx:BTC/USDT"
+            return None
+
+    provider = RedisDirectionalMarketDataProvider(
+        FakeExchange(), FakeRedis(), "okx", "spot",
+        RegimeThresholds(10, 15, 25, 10), _config(),
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is None
+    assert result.reason == "go_directional_candidate_missing"
