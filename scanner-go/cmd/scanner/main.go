@@ -319,7 +319,17 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		if targets[i].desc.Exchange != targets[j].desc.Exchange { return targets[i].desc.Exchange < targets[j].desc.Exchange }
 		return targets[i].desc.CanonSymbol < targets[j].desc.CanonSymbol
 	})
-	if len(targets) > 30 { targets = targets[:30] }
+	// Keep venue and market-type coverage balanced so the pool does not get
+	// monopolized by the highest-volume exchange or only one side of the market.
+	selected := make([]target, 0, 60)
+	selectedByRoute := make(map[string]int)
+	for _, candidate := range targets {
+		routeKey := candidate.desc.Exchange + ":" + string(candidate.desc.MarketType)
+		if selectedByRoute[routeKey] >= 10 { continue }
+		selected = append(selected, candidate)
+		selectedByRoute[routeKey]++
+	}
+	targets = selected
 	type result struct { opportunity directional.Opportunity }
 	results := make(chan result, len(targets))
 	sem := make(chan struct{}, 6)
