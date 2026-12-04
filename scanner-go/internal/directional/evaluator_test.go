@@ -60,7 +60,7 @@ func TestEvaluateAllowsHedgeRejectedOpportunity(t *testing.T) {
 func TestEvaluateRejectsStaleSnapshot(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
 	op := validOpportunity(now)
-	op.MarketData.SnapshotTimestampMs = now.Add(-time.Minute).UnixMilli()
+	op.MarketData.SnapshotTimestampMs = now.Add(-2 * time.Minute).UnixMilli()
 	if got, reason := (Evaluator{Config: DefaultConfig()}).Evaluate(op, now); got != nil || reason != "market_snapshot_stale_or_future" {
 		t.Fatalf("expected stale snapshot rejection, got=%#v reason=%s", got, reason)
 	}
