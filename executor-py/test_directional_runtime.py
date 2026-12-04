@@ -211,7 +211,7 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
     monkeypatch.setattr(runtime_module, "DirectionalRiskSnapshotProvider", FakeRiskSnapshot)
     monkeypatch.setattr(runtime_module, "DirectionalRiskManager", FakeManager)
     monkeypatch.setattr(runtime_module, "DirectionalPositionManager", FakeManager)
-    monkeypatch.setattr(runtime_module, "CCXTDirectionalMarketDataProvider", FakeMarketData)
+    monkeypatch.setattr(runtime_module, "RedisDirectionalMarketDataProvider", FakeMarketData)
     monkeypatch.setattr(runtime_module, "CCXTDirectionalOrderAdapter", FakeAdapter)
     monkeypatch.setattr(runtime_module, "CCXTTriggerProtectionAdapter", FakeAdapter)
     monkeypatch.setattr(runtime_module, "CCXTExecutionOptimizer", FakeOptimizer)
