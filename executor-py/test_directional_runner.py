@@ -202,3 +202,94 @@ def test_runner_fails_closed_when_redis_is_unavailable():
     assert runner.scan_once() == []
     assert runner._local_halt_reason == "redis_unavailable"
     assert not spot_exec.calls
+
+
+def test_spot_long_selects_one_best_venue_by_total_cost():
+    runner, *_ = _runner(_signal())
+
+    class MeasuredOptimizer(FakeOptimizer):
+        def __init__(self, spread, slippage, depth):
+            super().__init__(True)
+            self.spread_pct = spread
+            self.estimated_slippage_pct = slippage
+            self.available_depth_quote_usdt = depth
+
+        def plan(self, symbol, side, quantity, entry_reference):
+            self.calls.append((symbol, side, quantity))
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=True, side=side, order_type="MARKET",
+                    limit_price=None, reason="test",
+                ),
+                spread_pct=self.spread_pct,
+                estimated_slippage_pct=self.estimated_slippage_pct,
+                available_depth_quote_usdt=self.available_depth_quote_usdt,
+            )
+
+    class CostConstraints(FakeConstraintsProvider):
+        def constraints(self, exchange, symbol, market_type, entry_price):
+            fee_cost = {"okx": 0.30, "bybit": 0.10, "mexc": 0.20}[exchange]
+            return DirectionalMarketConstraints(fee_cost, 1, 0.001, 0.001, 5)
+
+    def candidate(exchange, spread, slippage, depth):
+        executor = FakeExecutor()
+        optimizer = MeasuredOptimizer(spread, slippage, depth)
+        return {
+            "market_data_provider": FakeMarketProvider(_signal()),
+            "exchange_name": exchange,
+            "market_type": "spot",
+            "execution_optimizer": optimizer,
+            "order_executor": executor,
+        }
+
+    okx = candidate("okx", 0.08, 0.03, 10000)
+    bybit = candidate("bybit", 0.02, 0.01, 5000)
+    mexc = candidate("mexc", 0.04, 0.02, 20000)
+    runner.spot_candidates = (okx, bybit, mexc)
+    runner.constraints_provider = CostConstraints()
+
+    results = runner.scan_once()
+
+    assert len(results) == 1
+    assert len(bybit["order_executor"].calls) == 1
+    assert bybit["order_executor"].calls[0]["exchange"] == "bybit"
+    assert not okx["order_executor"].calls
+    assert not mexc["order_executor"].calls
+
+
+def test_spot_long_does_not_fail_over_after_selected_venue_submission():
+    runner, *_ = _runner(_signal())
+
+    class MeasuredOptimizer(FakeOptimizer):
+        def plan(self, symbol, side, quantity, entry_reference):
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=True, side=side, order_type="MARKET",
+                    limit_price=None, reason="test",
+                ),
+                spread_pct=0.01, estimated_slippage_pct=0.01,
+                available_depth_quote_usdt=1000,
+            )
+
+    first_executor = FakeExecutor()
+    second_executor = FakeExecutor()
+    runner.spot_candidates = (
+        {
+            "market_data_provider": FakeMarketProvider(_signal()),
+            "exchange_name": "okx", "market_type": "spot",
+            "execution_optimizer": MeasuredOptimizer(),
+            "order_executor": first_executor,
+        },
+        {
+            "market_data_provider": FakeMarketProvider(_signal()),
+            "exchange_name": "bybit", "market_type": "spot",
+            "execution_optimizer": MeasuredOptimizer(),
+            "order_executor": second_executor,
+        },
+    )
+
+    results = runner.scan_once()
+
+    assert len(results) == 1
+    assert len(first_executor.calls) == 1
+    assert not second_executor.calls

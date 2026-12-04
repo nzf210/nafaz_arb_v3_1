@@ -93,10 +93,15 @@ def build_directional_runtime(
     exchanges_cfg = cfg["exchanges"]
     spot_exchange_name = str(exchanges_cfg["spot_long"])
     futures_exchange_name = str(exchanges_cfg["futures_short"])
+    if futures_exchange_name not in exchange_clients:
+        raise ValueError(f"configured Futures exchange is not connected: {futures_exchange_name}")
+    auto_spot = spot_exchange_name.lower() == "auto"
+    spot_exchange_names = sorted(exchange_clients) if auto_spot else [spot_exchange_name]
     routes = {
-        (spot_exchange_name, "spot"): exchange_clients[spot_exchange_name],
-        (futures_exchange_name, "linear_perpetual"): exchange_clients[futures_exchange_name],
+        (name, "spot"): exchange_clients[name]
+        for name in spot_exchange_names if name in exchange_clients
     }
+    routes[(futures_exchange_name, "linear_perpetual")] = exchange_clients[futures_exchange_name]
     risk_cfg = cfg["risk"]
     cap_validator = getattr(db_store, "validate_directional_allocation_cap", None)
     if not callable(cap_validator) or not cap_validator(float(risk_cfg["total_allocation_usdt"])):
@@ -175,10 +180,9 @@ def build_directional_runtime(
     symbol_market_types = {}
     symbol_routes = {}
 
-    for action, exchange_name, market_type, route_name in (
-        (DirectionalAction.SPOT_LONG, spot_exchange_name, "spot", "spot_long"),
-        (DirectionalAction.FUTURES_SHORT, futures_exchange_name, "linear_perpetual", "futures_short"),
-    ):
+    spot_candidates = []
+
+    def build_route_component(exchange_name, market_type):
         client = routes[(exchange_name, market_type)]
         order_adapter = CCXTDirectionalOrderAdapter(client, market_type)
         protection_adapter = CCXTTriggerProtectionAdapter(client, market_type)
@@ -196,9 +200,7 @@ def build_directional_runtime(
         )
 
         def execution_config_for(symbol, entry_price, ex=exchange_name, mt=market_type):
-            market_constraints = constraints_provider.constraints(
-                ex, symbol, mt, entry_price
-            )
+            market_constraints = constraints_provider.constraints(ex, symbol, mt, entry_price)
             return ExecutionConfig(
                 max_spread_pct=float(urgency_cfg["max_spread_pct"]),
                 max_slippage_pct=float(urgency_cfg["max_slippage_pct"]),
@@ -214,13 +216,45 @@ def build_directional_runtime(
             candle_limit_5m=int(indicators["candle_limit_5m"]),
             max_candle_staleness_intervals=float(indicators.get("max_candle_staleness_intervals", 2.0)),
         )
-        runner_components[action] = {
+        return {
             "market_data_provider": market_data_provider,
             "exchange_name": exchange_name,
             "market_type": market_type,
             "execution_optimizer": optimizer,
             "order_executor": order_executor,
         }
+
+    for exchange_name in spot_exchange_names:
+        if exchange_name not in routes:
+            continue
+        if exchange_name == futures_exchange_name and not cfg.get("allow_same_exchange", False):
+            continue
+        component = build_route_component(exchange_name, "spot")
+        component["symbol_routes"] = {
+            base: route["spot_long"] for base, route in cfg["symbol_routes"].items()
+        }
+        if auto_spot:
+            try:
+                for base_symbol in cfg["symbols"]:
+                    market = routes[(exchange_name, "spot")].market(component["symbol_routes"][base_symbol])
+                    if not market or market.get("spot") is not True or market.get("active") is False:
+                        raise ValueError("spot market unavailable or inactive")
+                    constraints_provider.constraints(
+                        exchange_name, component["symbol_routes"][base_symbol], "spot", 1.0
+                    )
+            except Exception as exc:
+                logger.info("Skipping Spot LONG venue %s: %s", exchange_name, exc)
+                market_data_providers.pop((exchange_name, "spot"), None)
+                protection_adapters.pop((exchange_name, "spot"), None)
+                continue
+        spot_candidates.append(component)
+
+    if not spot_candidates:
+        raise RuntimeError("Spot LONG selection found no connected CEX with the configured active spot markets")
+    runner_components[DirectionalAction.SPOT_LONG] = spot_candidates[0]
+    runner_components[DirectionalAction.FUTURES_SHORT] = build_route_component(
+        futures_exchange_name, "linear_perpetual"
+    )
 
     for base_symbol in cfg["symbols"]:
         route_cfg = cfg["symbol_routes"][base_symbol]
@@ -231,7 +265,7 @@ def build_directional_runtime(
             DirectionalAction.FUTURES_SHORT: futures_symbol,
         }
         for exchange_name, market_type, symbol in (
-            (spot_exchange_name, "spot", spot_symbol),
+            *((item["exchange_name"], "spot", spot_symbol) for item in spot_candidates),
             (futures_exchange_name, "linear_perpetual", futures_symbol),
         ):
             market_constraints = constraints_provider.constraints(
@@ -262,6 +296,7 @@ def build_directional_runtime(
         constraints_provider=constraints_provider,
         redis_client=redis_client,
         symbol_routes=symbol_routes,
+        spot_candidates=spot_candidates,
     )
     position_monitor = DirectionalPositionMonitor(
         db_store, market_data_providers, exit_managers, redis_client,

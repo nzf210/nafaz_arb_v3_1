@@ -12,7 +12,8 @@ timeframes:
   execution: "5m"
 
 exchanges:
-  spot_long: null
+  # auto compares connected CEX clients listing every configured active cash-spot pair.
+  spot_long: auto
   futures_short: null
 
 indicators:

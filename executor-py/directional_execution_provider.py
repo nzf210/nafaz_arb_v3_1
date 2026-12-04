@@ -13,6 +13,10 @@ from directional_indicators import normalize_closed_ohlcv, validate_closed_candl
 class ExecutionOptimizationResult:
     plan: ExecutionPlan
     urgency: Optional[ExecutionUrgency]
+    spread_pct: float = 0.0
+    estimated_slippage_pct: float = 0.0
+    available_depth_quote_usdt: float = 0.0
+    estimated_execution_price: float = 0.0
 
 
 class CCXTExecutionOptimizer:
@@ -57,7 +61,11 @@ class CCXTExecutionOptimizer:
                 if callable(self.execution_config) else self.execution_config
             )
             plan = choose_execution_plan(direction, quantity, book, execution_config, urgency.urgency)
-            return ExecutionOptimizationResult(plan, urgency)
+            mid = (book.best_bid + book.best_ask) / 2
+            spread_pct = (book.best_ask - book.best_bid) / mid * 100
+            depth_quote = book.ask_depth * book.best_ask if direction == "BUY" else book.bid_depth * book.best_bid
+            estimated_price = mid * (1 + book.estimated_slippage_pct / 100) if direction == "BUY" else mid * (1 - book.estimated_slippage_pct / 100)
+            return ExecutionOptimizationResult(plan, urgency, spread_pct, book.estimated_slippage_pct, depth_quote, estimated_price)
         except Exception as exc:
             return ExecutionOptimizationResult(
                 ExecutionPlan(False, "NONE", direction, quantity, None, f"execution_data_unavailable:{exc}"),

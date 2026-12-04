@@ -57,6 +57,7 @@ class DirectionalRunner:
         constraints_provider: Any,
         redis_client: Any,
         symbol_routes: Mapping[str, Mapping[DirectionalAction, str]] = None,
+        spot_candidates: Sequence[Mapping[str, Any]] = None,
     ):
         self.symbols = tuple(dict.fromkeys(str(s).strip() for s in symbols if str(s).strip()))
         if not self.symbols:
@@ -68,6 +69,7 @@ class DirectionalRunner:
         self.redis = redis_client
         self._local_halt_reason = None
         self.symbol_routes = dict(symbol_routes or {})
+        self.spot_candidates = tuple(dict(item) for item in (spot_candidates or ()))
         for action in (DirectionalAction.SPOT_LONG, DirectionalAction.FUTURES_SHORT):
             if action not in self.components:
                 raise ValueError(f"missing execution components for {action.value}")
@@ -117,6 +119,78 @@ class DirectionalRunner:
             else:
                 stop_event.wait(max(0.0, interval_seconds - elapsed))
 
+    def _spot_candidate(self, base_symbol: str, fallback_symbol: str, component: Mapping[str, Any], signal: Any):
+        route_symbol = component.get("symbol_routes", {}).get(base_symbol, fallback_symbol)
+        if signal is None or signal.action != DirectionalAction.SPOT_LONG:
+            return None
+        exchange_name = str(component["exchange_name"])
+        snapshot = self.risk_snapshot_provider.snapshot(exchange_name, route_symbol, "spot")
+        budget = calculate_risk_budget(
+            snapshot.directional_equity_usdt, self.config.risk_pct,
+            self.config.max_trade_risk_usdt, snapshot.daily_remaining_usdt,
+            snapshot.portfolio_remaining_usdt,
+        )
+        if budget.trade_risk_usdt <= 0 or snapshot.remaining_allocation_usdt <= 0:
+            return None
+        constraints = self.constraints_provider.constraints(
+            exchange_name, route_symbol, "spot", signal.entry_price
+        )
+        try:
+            size = size_directional_position(
+                entry_price=signal.entry_price, stop_price=signal.initial_stop,
+                risk_budget_usdt=budget.trade_risk_usdt,
+                cost_per_unit_usdt=constraints.cost_per_unit_usdt,
+                contract_multiplier=constraints.contract_multiplier,
+                quantity_step=constraints.quantity_step,
+                minimum_quantity=constraints.minimum_quantity,
+                minimum_notional_usdt=constraints.minimum_notional_usdt,
+                remaining_allocation_usdt=snapshot.remaining_allocation_usdt,
+            )
+        except PositionSizingRejected:
+            return None
+        execution = component["execution_optimizer"].plan(
+            route_symbol, "BUY", size.quantity, signal.entry_price
+        )
+        if not execution.plan.accepted:
+            return None
+        timestamp = getattr(signal, "signal_timestamp_ms", None)
+        if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
+            self._halt("directional_signal_timestamp_missing_or_invalid")
+            return None
+        spread_pct = float(getattr(execution, "spread_pct", 0.0) or 0.0)
+        slippage_pct = float(getattr(execution, "estimated_slippage_pct", 0.0) or 0.0)
+        depth_quote = float(getattr(execution, "available_depth_quote_usdt", 0.0) or 0.0)
+        estimated_cost_pct = (
+            float(constraints.cost_per_unit_usdt) / float(signal.entry_price) * 100.0
+            + spread_pct + slippage_pct
+        )
+        if not all(math.isfinite(v) and v >= 0 for v in (
+            estimated_cost_pct, spread_pct, slippage_pct, depth_quote
+        )):
+            return None
+        return {
+            "component": component, "exchange": exchange_name, "symbol": route_symbol,
+            "signal": signal, "budget": budget, "constraints": constraints,
+            "size": size, "execution": execution,
+            "score": (estimated_cost_pct, -depth_quote, exchange_name),
+        }
+
+    def _execute_spot_candidate(self, candidate: Mapping[str, Any]):
+        signal = candidate["signal"]
+        exchange_name = candidate["exchange"]
+        route_symbol = candidate["symbol"]
+        timestamp = int(signal.signal_timestamp_ms)
+        base_symbol = route_symbol.split("/")[0]
+        signal_id = f"directional_v1:spot_long:{base_symbol}:{timestamp}"
+        return candidate["component"]["order_executor"].execute(
+            signal=signal, exchange=exchange_name, symbol=route_symbol,
+            quantity=candidate["size"].quantity * candidate["constraints"].contract_multiplier,
+            group_budget_usdt=candidate["budget"].trade_risk_usdt,
+            risk_amount_usdt=candidate["size"].estimated_risk_usdt,
+            notional_usdt=candidate["size"].notional_usdt,
+            execution_plan=candidate["execution"].plan, signal_id=signal_id,
+        )
+
     def scan_once(self) -> List[Any]:
         if self._entries_halted():
             return []
@@ -124,96 +198,99 @@ class DirectionalRunner:
         for symbol in self.symbols:
             routes = self.symbol_routes.get(symbol, {})
             spot_symbol = routes.get(DirectionalAction.SPOT_LONG, symbol)
-            spot_component = self.components[DirectionalAction.SPOT_LONG]
-            # The 4H/1H/15M signal is evaluated from the corresponding market;
-            # 5M is used only by the execution optimizer.
-            spot_evaluation = spot_component["market_data_provider"].evaluate(spot_symbol)
-            signal = spot_evaluation.signal
-            if signal is None or signal.action == DirectionalAction.NO_ENTRY:
-                continue
-            if signal.action == DirectionalAction.SPOT_LONG:
-                component = spot_component
-                route_symbol = spot_symbol
-            elif signal.action == DirectionalAction.FUTURES_SHORT:
-                component = self.components[DirectionalAction.FUTURES_SHORT]
-                route_symbol = routes.get(DirectionalAction.FUTURES_SHORT, symbol)
-                futures_evaluation = component["market_data_provider"].evaluate(route_symbol)
-                if (
-                    futures_evaluation.signal is None
-                    or futures_evaluation.signal.action != DirectionalAction.FUTURES_SHORT
-                ):
+            components = self.spot_candidates or (self.components[DirectionalAction.SPOT_LONG],)
+            eligible = []
+            spot_signal_seen = False
+            for component in components:
+                route_symbol = component.get("symbol_routes", {}).get(symbol, spot_symbol)
+                try:
+                    spot_signal = component["market_data_provider"].evaluate(route_symbol).signal
+                    if spot_signal is not None and spot_signal.action == DirectionalAction.SPOT_LONG:
+                        spot_signal_seen = True
+                    candidate = self._spot_candidate(symbol, spot_symbol, component, spot_signal)
+                except Exception:
                     continue
-                signal = futures_evaluation.signal
-            else:
+                if candidate is not None:
+                    eligible.append(candidate)
+                if self._entries_halted():
+                    break
+            if self._entries_halted():
+                break
+            if eligible:
+                newest_timestamp = max(int(item["signal"].signal_timestamp_ms) for item in eligible)
+                eligible = [item for item in eligible if int(item["signal"].signal_timestamp_ms) == newest_timestamp]
+                execution_prices = [
+                    float(getattr(item["execution"], "estimated_execution_price", 0.0) or item["signal"].entry_price)
+                    for item in eligible
+                ]
+                reference_price = min(execution_prices)
+                for item, execution_price in zip(eligible, execution_prices):
+                    price_premium_pct = max(0.0, (execution_price / reference_price - 1.0) * 100.0)
+                    item["score"] = (
+                        item["score"][0] + price_premium_pct,
+                        item["score"][1],
+                        item["score"][2],
+                    )
+                selected = min(eligible, key=lambda item: item["score"])
+                results.append(self._execute_spot_candidate(selected))
+                if self._entries_halted():
+                    break
+                continue
+            if spot_signal_seen:
+                # A bullish signal rejected by all Spot venues must not
+                # turn into an opposite Futures entry on another venue.
+                continue
+
+            component = self.components[DirectionalAction.FUTURES_SHORT]
+            route_symbol = routes.get(DirectionalAction.FUTURES_SHORT, symbol)
+            signal = component["market_data_provider"].evaluate(route_symbol).signal
+            if signal is None or signal.action != DirectionalAction.FUTURES_SHORT:
                 continue
             exchange_name = component["exchange_name"]
             market_type = component["market_type"]
-            side = "BUY" if signal.action == DirectionalAction.SPOT_LONG else "SELL"
-
             snapshot = self.risk_snapshot_provider.snapshot(exchange_name, route_symbol, market_type)
             budget = calculate_risk_budget(
-                snapshot.directional_equity_usdt,
-                self.config.risk_pct,
-                self.config.max_trade_risk_usdt,
-                snapshot.daily_remaining_usdt,
+                snapshot.directional_equity_usdt, self.config.risk_pct,
+                self.config.max_trade_risk_usdt, snapshot.daily_remaining_usdt,
                 snapshot.portfolio_remaining_usdt,
             )
-            remaining_allocation_usdt = snapshot.remaining_allocation_usdt
-            if signal.action == DirectionalAction.FUTURES_SHORT:
-                collateral = snapshot.venue_available_usdt
-                if isinstance(collateral, bool) or not isinstance(collateral, (int, float)) or not math.isfinite(collateral) or collateral < 0:
-                    self._halt("futures_collateral_unavailable_or_invalid")
-                    break
-                # Conservative 1x initial-margin floor plus configured headroom.
-                # This does not assert the exchange's actual leverage/margin tier.
-                margin_limited_notional = float(collateral) / (1.0 + self.config.futures_margin_buffer_pct / 100.0)
-                remaining_allocation_usdt = min(float(remaining_allocation_usdt), margin_limited_notional)
-            if budget.trade_risk_usdt <= 0 or remaining_allocation_usdt <= 0:
+            collateral = snapshot.venue_available_usdt
+            if isinstance(collateral, bool) or not isinstance(collateral, (int, float)) or not math.isfinite(collateral) or collateral < 0:
+                self._halt("futures_collateral_unavailable_or_invalid")
+                break
+            margin_notional = float(collateral) / (1.0 + self.config.futures_margin_buffer_pct / 100.0)
+            allocation = min(float(snapshot.remaining_allocation_usdt), margin_notional)
+            if budget.trade_risk_usdt <= 0 or allocation <= 0:
                 continue
-            constraints = self.constraints_provider.constraints(
-                exchange_name, route_symbol, market_type, signal.entry_price
-            )
+            constraints = self.constraints_provider.constraints(exchange_name, route_symbol, market_type, signal.entry_price)
             try:
                 size = size_directional_position(
-                    entry_price=signal.entry_price,
-                    stop_price=signal.initial_stop,
+                    entry_price=signal.entry_price, stop_price=signal.initial_stop,
                     risk_budget_usdt=budget.trade_risk_usdt,
                     cost_per_unit_usdt=constraints.cost_per_unit_usdt,
                     contract_multiplier=constraints.contract_multiplier,
                     quantity_step=constraints.quantity_step,
                     minimum_quantity=constraints.minimum_quantity,
                     minimum_notional_usdt=constraints.minimum_notional_usdt,
-                    remaining_allocation_usdt=remaining_allocation_usdt,
+                    remaining_allocation_usdt=allocation,
                 )
             except PositionSizingRejected:
                 continue
-            execution = component["execution_optimizer"].plan(
-                route_symbol, side, size.quantity, signal.entry_price
-            )
+            execution = component["execution_optimizer"].plan(route_symbol, "SELL", size.quantity, signal.entry_price)
             if not execution.plan.accepted:
                 continue
-            signal_timestamp = getattr(signal, "signal_timestamp_ms", None)
-            if (
-                signal_timestamp is None
-                or not math.isfinite(float(signal_timestamp))
-                or float(signal_timestamp) <= 0
-            ):
+            timestamp = getattr(signal, "signal_timestamp_ms", None)
+            if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
                 self._halt("directional_signal_timestamp_missing_or_invalid")
                 break
-            signal_id = (
-                f"directional_v1:{exchange_name}:{market_type}:{route_symbol}:"
-                f"{signal.action.value}:{int(signal_timestamp)}"
-            )
+            signal_id = f"directional_v1:{exchange_name}:{market_type}:{route_symbol}:{signal.action.value}:{int(timestamp)}"
             result = component["order_executor"].execute(
-                signal=signal,
-                exchange=exchange_name,
-                symbol=route_symbol,
+                signal=signal, exchange=exchange_name, symbol=route_symbol,
                 quantity=size.quantity * constraints.contract_multiplier,
                 group_budget_usdt=budget.trade_risk_usdt,
                 risk_amount_usdt=size.estimated_risk_usdt,
                 notional_usdt=size.notional_usdt,
-                execution_plan=execution.plan,
-                signal_id=signal_id,
+                execution_plan=execution.plan, signal_id=signal_id,
             )
             results.append(result)
             if self._entries_halted():
