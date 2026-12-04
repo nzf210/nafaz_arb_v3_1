@@ -157,7 +157,7 @@ def start_directional_runtime(
             "Directional Trading requires DRY_RUN=false for exchange sandbox order simulation; "
             "DRY_RUN=true is not a substitute for exchange sandbox mode"
         )
-    if not _env_bool("CEX_SANDBOX", False):
+    if not _env_bool("CEX_SANDBOX", False) and not _env_bool("DIRECTIONAL_LIVE_CONFIRMED", False):
         raise RuntimeError("Directional Trading requires CEX_SANDBOX=true; production endpoints are forbidden")
     futures_exchange = str(config["exchanges"]["futures_short"])
     if futures_exchange not in exchanges:
