@@ -46,6 +46,9 @@ func (e Evaluator) Evaluate(op Opportunity, now time.Time) (*Candidate, string) 
 
 	action, regime := "", ""
 	if fast > slow { action, regime = "SPOT_LONG", "bullish" } else if fast < slow { action, regime = "FUTURES_SHORT", "bearish" } else { return nil, "4h_regime_sideways" }
+	marketType := strings.ToLower(strings.TrimSpace(op.MarketType))
+	if action == "SPOT_LONG" && marketType != "spot" { return nil, "spot_long_requires_spot_market" }
+	if action == "FUTURES_SHORT" && marketType != "linear_perp" && marketType != "linear_perpetual" { return nil, "futures_short_requires_linear_perpetual_market" }
 
 	latest1h := c1h[len(c1h)-1]
 	prior1h := c1h[len(c1h)-cfg.StructureLookback-1 : len(c1h)-1]
