@@ -98,6 +98,48 @@ func (a *Adapter) ToRawSymbol(canon domain.CanonSymbol) string {
 	return base + "USDT"
 }
 
+
+func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error) {
+	if limit<2||limit>1000{return nil,fmt.Errorf("mexc: OHLCV limit must be in [2,1000]")}
+	mt,err:=symbol.MarketType();if err!=nil{return nil,err}
+	interval:=map[string]string{"4h":"Hour4","1h":"Hour1","15m":"Min15","5m":"Min5"}[timeframe]
+	if interval==""{return nil,fmt.Errorf("mexc: unsupported timeframe %q",timeframe)}
+	raw:=a.ToRawSymbol(symbol)
+	var body []byte
+	if mt==domain.MarketTypeSpot {
+		spotInterval:=map[string]string{"4h":"4h","1h":"1h","15m":"15m","5m":"5m"}[timeframe]
+		url:=strings.TrimRight(a.cfg.BaseURL,"/")+"/api/v3/klines?symbol="+raw+"&interval="+spotInterval+"&limit="+strconv.Itoa(limit)
+		body,_,err=a.client.GetJSON(ctx,url)
+	} else {
+		end:=time.Now().Unix()
+		start:=end-int64(limit)*int64(map[string]time.Duration{"4h":4*time.Hour,"1h":time.Hour,"15m":15*time.Minute,"5m":5*time.Minute}[timeframe]/time.Second)
+		url:=strings.TrimRight(a.cfg.BaseURL,"/")+"/api/v1/contract/kline/"+raw+"?interval="+interval+"&start="+strconv.FormatInt(start,10)+"&end="+strconv.FormatInt(end,10)
+		body,_,err=a.client.GetJSON(ctx,url)
+	}
+	if err!=nil{return nil,err}
+	type row []json.RawMessage
+	out:=make([]domain.OHLCVCandle,0,limit)
+	if mt==domain.MarketTypeSpot {
+		var rows []row
+		if err:=json.Unmarshal(body,&rows);err!=nil{return nil,fmt.Errorf("mexc: decode spot OHLCV: %w",err)}
+		duration:=map[string]time.Duration{"4h":4*time.Hour,"1h":time.Hour,"15m":15*time.Minute,"5m":5*time.Minute}[timeframe]
+		now:=time.Now().UnixMilli()
+		for _,r:=range rows { if len(r)<6{return nil,fmt.Errorf("mexc: malformed spot candle")}
+			var vals [6]float64; for i:=0;i<6;i++{if err:=json.Unmarshal(r[i],&vals[i]);err!=nil{return nil,fmt.Errorf("mexc: invalid spot candle field")}}
+			ts:=int64(vals[0]); if ts<10_000_000_000{ts*=1000}
+			out=append(out,domain.OHLCVCandle{TimestampMs:ts,Open:vals[1],High:vals[2],Low:vals[3],Close:vals[4],Volume:vals[5],Closed:now>=ts+duration.Milliseconds()})
+		}
+		return out,nil
+	}
+	var contract struct { Success bool `json:"success"`; Data struct { Time []int64 `json:"time"`; Open []float64 `json:"open"`; High []float64 `json:"high"`; Low []float64 `json:"low"`; Close []float64 `json:"close"`; Vol []float64 `json:"vol"` } `json:"data"` }
+	if err:=json.Unmarshal(body,&contract);err!=nil{return nil,fmt.Errorf("mexc: decode contract OHLCV: %w",err)}
+	n:=len(contract.Data.Time); if len(contract.Data.Open)!=n||len(contract.Data.High)!=n||len(contract.Data.Low)!=n||len(contract.Data.Close)!=n||len(contract.Data.Vol)!=n{return nil,fmt.Errorf("mexc: inconsistent contract OHLCV arrays")}
+	duration:=map[string]time.Duration{"4h":4*time.Hour,"1h":time.Hour,"15m":15*time.Minute,"5m":5*time.Minute}[timeframe]
+	now:=time.Now().UnixMilli()
+	for i:=0;i<n;i++{ts:=contract.Data.Time[i];if ts<10_000_000_000{ts*=1000};out=append(out,domain.OHLCVCandle{TimestampMs:ts,Open:contract.Data.Open[i],High:contract.Data.High[i],Low:contract.Data.Low[i],Close:contract.Data.Close[i],Volume:contract.Data.Vol[i],Closed:now>=ts+duration.Milliseconds()})}
+	return out,nil
+}
+
 func (a *Adapter) FetchOrderBook(ctx context.Context, symbol domain.CanonSymbol) (*domain.OrderBookSnapshot, error) {
 	mt, err := symbol.MarketType()
 	if err != nil {
