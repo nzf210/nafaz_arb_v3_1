@@ -214,3 +214,119 @@ class CCXTDirectionalMarketDataProvider:
             swing_high_1h=highs[-1] if highs else None,
         )
 
+
+
+class _RedisSnapshotExchange:
+    """CCXT-shaped OHLCV reader backed by the Go Market Scanner's Redis snapshots."""
+
+    def __init__(self, exchange: Any, redis_client: Any, exchange_name: str):
+        self.exchange = exchange
+        self.redis = redis_client
+        self.exchange_name = str(exchange_name)
+
+    def _snapshot(self, symbol: str):
+        import json
+        key = f"directional:opportunity:{self.exchange_name}:{symbol}"
+        raw = self.redis.get(key)
+        if raw is None:
+            raise ValueError(f"Directional market snapshot missing: {key}")
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        payload = json.loads(raw)
+        if payload.get("exchange") != self.exchange_name or payload.get("symbol") != symbol:
+            raise ValueError("Directional market snapshot identity mismatch")
+        return payload
+
+    def fetch_ohlcv(self, symbol: str, timeframe: str = "1h", limit: int = 100):
+        payload = self._snapshot(symbol)
+        candles = payload.get("market_data", {}).get("candles", {}).get(timeframe)
+        if not isinstance(candles, list) or not candles:
+            raise ValueError(f"Directional {timeframe} candles unavailable in Redis snapshot")
+        ordered = sorted(candles, key=lambda row: int(row.get("timestamp_ms", 0)))
+        rows = []
+        for candle in ordered[-int(limit):]:
+            if not candle.get("closed"):
+                continue
+            rows.append([
+                int(candle["timestamp_ms"]), float(candle["open"]),
+                float(candle["high"]), float(candle["low"]),
+                float(candle["close"]), float(candle["volume"]),
+            ])
+        if not rows:
+            raise ValueError(f"Directional {timeframe} has no closed candles")
+        return rows
+
+    def fetch_ticker(self, symbol: str):
+        # Position monitoring may use a live ticker; entry OHLCV remains Redis-backed.
+        return self.exchange.fetch_ticker(symbol)
+
+
+class RedisDirectionalMarketDataProvider:
+    """Requires a fresh Go Directional candidate, then revalidates its setup in Python.
+
+    Entry OHLCV is read from the same Redis snapshot as the Go scanner. The
+    existing CCXT provider remains only for open-position monitoring/ticker data.
+    """
+
+    def __init__(
+        self, exchange: Any, redis_client: Any, exchange_name: str,
+        market_type: str, regime_thresholds: RegimeThresholds,
+        config: DirectionalMarketDataConfig, cost_per_unit_provider=None,
+        clock_ms=None,
+    ):
+        self.redis = redis_client
+        self.exchange_name = str(exchange_name)
+        self.market_type = str(market_type)
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        snapshot_exchange = _RedisSnapshotExchange(exchange, redis_client, self.exchange_name)
+        self.entry_provider = CCXTDirectionalMarketDataProvider(
+            snapshot_exchange, regime_thresholds, config, cost_per_unit_provider, self.clock_ms
+        )
+        self.monitor_provider = CCXTDirectionalMarketDataProvider(
+            exchange, regime_thresholds, config, cost_per_unit_provider, self.clock_ms
+        )
+
+    def evaluate(self, symbol: str) -> SignalEvaluation:
+        import json
+        from directional_regime import DirectionalAction
+        key = f"directional:candidate:latest:{self.exchange_name}:{symbol}"
+        try:
+            raw = self.redis.get(key)
+            if raw is None:
+                return SignalEvaluation(None, "go_directional_candidate_missing")
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            candidate = json.loads(raw)
+            if candidate.get("exchange") != self.exchange_name or candidate.get("symbol") != symbol:
+                return SignalEvaluation(None, "go_directional_candidate_identity_mismatch")
+            if candidate.get("market_type") != self.market_type:
+                return SignalEvaluation(None, "go_directional_candidate_market_type_mismatch")
+            now_ms = int(self.clock_ms())
+            if int(candidate.get("expires_at_ms", 0)) <= now_ms:
+                return SignalEvaluation(None, "go_directional_candidate_expired")
+            snapshot = self.entry_provider.exchange._snapshot(symbol)
+            candles_15m = snapshot.get("market_data", {}).get("candles", {}).get("15m", [])
+            closed_15m = [row for row in candles_15m if row.get("closed")]
+            if not closed_15m:
+                return SignalEvaluation(None, "go_directional_candidate_snapshot_missing_15m")
+            latest_15m = max(closed_15m, key=lambda row: int(row.get("timestamp_ms", 0)))
+            if int(latest_15m.get("timestamp_ms", 0)) != int(candidate.get("signal_timestamp_ms", 0)):
+                return SignalEvaluation(None, "go_directional_candidate_snapshot_advanced")
+            evaluation = self.entry_provider.evaluate(symbol)
+            if evaluation.signal is None:
+                return evaluation
+            expected = (
+                DirectionalAction.SPOT_LONG.value
+                if self.market_type == "spot"
+                else DirectionalAction.FUTURES_SHORT.value
+            )
+            if evaluation.signal.action.value != expected or candidate.get("action") != expected:
+                return SignalEvaluation(None, "go_python_directional_action_mismatch")
+            if int(evaluation.signal.signal_timestamp_ms or 0) != int(candidate.get("signal_timestamp_ms", 0)):
+                return SignalEvaluation(None, "go_python_directional_timestamp_mismatch")
+            return evaluation
+        except Exception as exc:
+            return SignalEvaluation(None, f"go_directional_snapshot_unavailable_or_invalid:{exc}")
+
+    def monitor(self, symbol: str) -> DirectionalPositionMarketSnapshot:
+        return self.monitor_provider.monitor(symbol)
