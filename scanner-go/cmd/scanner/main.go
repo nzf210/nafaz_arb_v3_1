@@ -64,29 +64,29 @@ func pollTimeoutForTick(tickIntervalMs int) time.Duration {
 }
 
 type exchangePollStats struct {
-	MatchedTargets           int   `json:"matched_targets"`
-	SelectedTargets          int   `json:"selected_targets"`
-	ScheduledTargets         int   `json:"scheduled_targets"`
-	SkippedInFlight          int   `json:"skipped_in_flight"`
-	CancelledBeforeStart     int   `json:"cancelled_before_start"`
-	BookRequests             int   `json:"book_requests"`
-	BookSuccess              int   `json:"book_success"`
+	MatchedTargets           int            `json:"matched_targets"`
+	SelectedTargets          int            `json:"selected_targets"`
+	ScheduledTargets         int            `json:"scheduled_targets"`
+	SkippedInFlight          int            `json:"skipped_in_flight"`
+	CancelledBeforeStart     int            `json:"cancelled_before_start"`
+	BookRequests             int            `json:"book_requests"`
+	BookSuccess              int            `json:"book_success"`
 	BookErrors               int            `json:"book_errors"`
 	BookErrorReasons         map[string]int `json:"book_error_reasons,omitempty"`
-	BookLatencyTotalMs       int64 `json:"book_latency_total_ms"`
-	BookLatencyMaxMs         int64 `json:"book_latency_max_ms"`
-	FundingRequests          int   `json:"funding_requests"`
-	FundingSuccess           int   `json:"funding_success"`
+	BookLatencyTotalMs       int64          `json:"book_latency_total_ms"`
+	BookLatencyMaxMs         int64          `json:"book_latency_max_ms"`
+	FundingRequests          int            `json:"funding_requests"`
+	FundingSuccess           int            `json:"funding_success"`
 	FundingErrors            int            `json:"funding_errors"`
 	FundingErrorReasons      map[string]int `json:"funding_error_reasons,omitempty"`
-	FundingLatencyTotalMs    int64 `json:"funding_latency_total_ms"`
-	FundingLatencyMaxMs      int64 `json:"funding_latency_max_ms"`
-	CollateralRequests       int   `json:"collateral_requests"`
-	CollateralSuccess        int   `json:"collateral_success"`
+	FundingLatencyTotalMs    int64          `json:"funding_latency_total_ms"`
+	FundingLatencyMaxMs      int64          `json:"funding_latency_max_ms"`
+	CollateralRequests       int            `json:"collateral_requests"`
+	CollateralSuccess        int            `json:"collateral_success"`
 	CollateralErrors         int            `json:"collateral_errors"`
 	CollateralErrorReasons   map[string]int `json:"collateral_error_reasons,omitempty"`
-	CollateralLatencyTotalMs int64 `json:"collateral_latency_total_ms"`
-	CollateralLatencyMaxMs   int64 `json:"collateral_latency_max_ms"`
+	CollateralLatencyTotalMs int64          `json:"collateral_latency_total_ms"`
+	CollateralLatencyMaxMs   int64          `json:"collateral_latency_max_ms"`
 }
 
 type Runner struct {
@@ -405,7 +405,7 @@ func (r *Runner) PollOnce(ctx context.Context) {
 		"poll_duration_ms":       time.Since(pollStarted).Milliseconds(),
 		"poll_timeout_ms":        pollTimeout.Milliseconds(),
 		"poll_deadline_exceeded": pollCtx.Err() == context.DeadlineExceeded,
-		"exchanges":               r.pollStatsSnapshot(),
+		"exchanges":              r.pollStatsSnapshot(),
 	})
 }
 
@@ -554,9 +554,26 @@ func (r *Runner) pollPerpSymbol(ctx context.Context, wg *sync.WaitGroup, exName 
 }
 
 func (r *Runner) RunTick(ctx context.Context, nowMs int64) (int, error) {
+	evalStart := time.Now()
 	signals := r.Evaluator.EvaluateTick(nowMs)
+	evalDur := time.Since(evalStart)
+
+	pubStart := time.Now()
 	published, err := r.Publisher.PublishBatch(ctx, signals)
+	pubDur := time.Since(pubStart)
+
+	statsStart := time.Now()
 	_ = r.Publisher.RecordRejectionStats(ctx, r.Evaluator.DrainRejectionStats())
+	statsDur := time.Since(statsStart)
+
+	if evalDur > 500*time.Millisecond || pubDur > 500*time.Millisecond || statsDur > 500*time.Millisecond {
+		logJSON("warn", "tick phase latency", map[string]any{
+			"evaluate_ms":  evalDur.Milliseconds(),
+			"publish_ms":   pubDur.Milliseconds(),
+			"rejection_ms": statsDur.Milliseconds(),
+			"signals":      len(signals),
+		})
+	}
 	return published, err
 }
 
@@ -601,12 +618,12 @@ func main() {
 	defer stop()
 
 	logJSON("info", "nafaz_arb v3.1 scanner started", map[string]any{
-		"dry_run":                    scannerCfg.Engine.DryRun,
-		"tick_interval_ms":           scannerCfg.Engine.TickIntervalMs,
-		"max_book_age_ms":             scannerCfg.Freshness.MaxBookAgeMs,
-		"max_funding_age_sec":         scannerCfg.Freshness.MaxFundingAgeSec,
-		"max_bases_per_poll_batch":    maxPollBasesPerTick,
-		"exchanges":                   runner.Registry.Names(),
+		"dry_run":                  scannerCfg.Engine.DryRun,
+		"tick_interval_ms":         scannerCfg.Engine.TickIntervalMs,
+		"max_book_age_ms":          scannerCfg.Freshness.MaxBookAgeMs,
+		"max_funding_age_sec":      scannerCfg.Freshness.MaxFundingAgeSec,
+		"max_bases_per_poll_batch": maxPollBasesPerTick,
+		"exchanges":                runner.Registry.Names(),
 	})
 
 	if *onceFlag {
