@@ -31,13 +31,17 @@ func (e Evaluator) Evaluate(op Opportunity, now time.Time) (*Candidate, string) 
 		return nil, "market_snapshot_stale_or_future"
 	}
 
-	c4h, reason := closedCandles(op.MarketData.Candles["4h"], cfg.EMASlowPeriod, 4*time.Hour, now, cfg.MaxCandleStaleness)
+	stalenessFor := func(interval time.Duration) time.Duration {
+		if cfg.MaxCandleStaleness > 0 { return cfg.MaxCandleStaleness }
+		return 2 * interval
+	}
+	c4h, reason := closedCandles(op.MarketData.Candles["4h"], cfg.EMASlowPeriod, 4*time.Hour, now, stalenessFor(4*time.Hour))
 	if reason != "" { return nil, "4h_" + reason }
-	c1h, reason := closedCandles(op.MarketData.Candles["1h"], cfg.StructureLookback+1, time.Hour, now, cfg.MaxCandleStaleness)
+	c1h, reason := closedCandles(op.MarketData.Candles["1h"], cfg.StructureLookback+1, time.Hour, now, stalenessFor(time.Hour))
 	if reason != "" { return nil, "1h_" + reason }
-	c15m, reason := closedCandles(op.MarketData.Candles["15m"], cfg.VolumeLookback+1, 15*time.Minute, now, cfg.MaxCandleStaleness)
+	c15m, reason := closedCandles(op.MarketData.Candles["15m"], cfg.VolumeLookback+1, 15*time.Minute, now, stalenessFor(15*time.Minute))
 	if reason != "" { return nil, "15m_" + reason }
-	c5m, reason := closedCandles(op.MarketData.Candles["5m"], 2, 5*time.Minute, now, cfg.MaxCandleStaleness)
+	c5m, reason := closedCandles(op.MarketData.Candles["5m"], 2, 5*time.Minute, now, stalenessFor(5*time.Minute))
 	if reason != "" { return nil, "5m_" + reason }
 
 	fast := ema(closes(c4h), cfg.EMAFastPeriod)
