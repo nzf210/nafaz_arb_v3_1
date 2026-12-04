@@ -15,7 +15,7 @@ from directional_execution_provider import CCXTExecutionOptimizer
 from directional_exit_manager import DirectionalExitManager
 from directional_market_constraints import CCXTMarketConstraintsProvider
 from directional_market_data import (
-    CCXTDirectionalMarketDataProvider, DirectionalMarketDataConfig,
+    RedisDirectionalMarketDataProvider, DirectionalMarketDataConfig,
 )
 from directional_order_executor import DirectionalOrderExecutor
 from directional_position_manager import DirectionalPositionManager
@@ -190,8 +190,9 @@ def build_directional_runtime(
         cost_provider = lambda symbol, price, ex=exchange_name, mt=market_type: (
             constraints_provider.cost_per_base_unit(ex, symbol, mt, price)
         )
-        market_data_provider = CCXTDirectionalMarketDataProvider(
-            client, regime_thresholds, market_data_config, cost_provider
+        market_data_provider = RedisDirectionalMarketDataProvider(
+            client, redis_client, exchange_name, market_type,
+            regime_thresholds, market_data_config, cost_provider,
         )
         market_data_providers[(exchange_name, market_type)] = market_data_provider
         order_executor = DirectionalOrderExecutor(
