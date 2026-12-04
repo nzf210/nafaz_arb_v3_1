@@ -19,7 +19,7 @@ The intended data flow is:
 - Durable candidate key prefix: `directional:candidate:`
 - Candidate schema: `directional.v1`
 
-The input key contains a JSON array of Opportunity records. Each record includes an immutable `opportunity_id`, exchange, canonical symbol, market type, Hedge route-selection metadata, a market snapshot timestamp, and closed OHLCV candles for 4h/1h/15m/5m. The publisher also writes each record to `directional:opportunity:{exchange}:{canonical_symbol}` with a 2-minute TTL. The initial producer refreshes every 60 seconds and caps the pool at 30 discovered markets, ranked by reported 24h volume.
+The input key contains a JSON array of Opportunity records. Each record includes an immutable `opportunity_id`, exchange, canonical symbol, market type, Hedge route-selection metadata, a market snapshot timestamp, and closed OHLCV candles for 4h/1h/15m/5m. The publisher also writes each record to `directional:opportunity:{exchange}:{canonical_symbol}` with a 2-minute TTL. The initial producer refreshes every 60 seconds and caps the pool at 10 markets per exchange/market-type route (up to 60 for three venues), ranked by reported 24h volume within each route.
 
 A Hedge-rejected opportunity remains eligible for Directional evaluation unless it fails a shared data-quality, venue, market-status, or safety gate. A strategy-specific Hedge rejection such as insufficient arbitrage spread must never be interpreted as a Directional rejection.
 
