@@ -41,16 +41,27 @@ func newContractTestServer(attempts *atomic.Int32) *httptest.Server {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
-		_, _ = w.Write([]byte(`{
-			"bids": [{"price": 60000, "quantity": 1.5}],
-			"asks": [{"price": 60010, "quantity": 1.5}],
-			"volume_24h_usdt": 10000000,
-			"funding_rate": 0.0004,
-			"interval_hours": 8,
-			"next_settlement_ms": 1700028800000,
-			"timestamp_ms": 1700000000000,
-			"asset_ratios": {"USDT": 1.0, "BTC": 0.95}
-		}`))
+		switch r.URL.Path {
+		case "/api/v5/market/candles":
+			_, _ = w.Write([]byte(`{"code":"0","data":[["1700000000000","60000","60100","59900","60050","12","12","720000","1"]]}`))
+		case "/v5/market/kline":
+			_, _ = w.Write([]byte(`{"retCode":0,"result":{"list":[["1700000000000","60000","60100","59900","60050","12","720000"]]}}`))
+		case "/api/v3/klines":
+			_, _ = w.Write([]byte(`[["1700000000000","60000","60100","59900","60050","12","1700000001000","720000","1","1","1","0"]]`))
+		case "/api/v1/contract/kline/BTC_USDT":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"time":[1700000000],"open":[60000],"high":[60100],"low":[59900],"close":[60050],"vol":[12]}}`))
+		default:
+			_, _ = w.Write([]byte(`{
+				"bids": [{"price": 60000, "quantity": 1.5}],
+				"asks": [{"price": 60010, "quantity": 1.5}],
+				"volume_24h_usdt": 10000000,
+				"funding_rate": 0.0004,
+				"interval_hours": 8,
+				"next_settlement_ms": 1700028800000,
+				"timestamp_ms": 1700000000000,
+				"asset_ratios": {"USDT": 1.0, "BTC": 0.95}
+			}`))
+		}
 	}))
 }
 
@@ -118,5 +129,14 @@ func verifyAdapterEndpoints(t *testing.T, ad adapter.ExchangeAdapter, name strin
 	markets, err := ad.FetchMarkets(context.Background())
 	if err != nil || len(markets) == 0 {
 		t.Fatalf("%s FetchMarkets failed: len=%d err=%v", name, len(markets), err)
+	}
+
+	for _, symbol := range []domain.CanonSymbol{"BTC/USDT", "BTC/USDT:USDT"} {
+		provider, ok := ad.(adapter.OHLCVProvider)
+		if !ok { t.Fatalf("%s does not implement OHLCVProvider", name) }
+		candles, err := provider.FetchOHLCV(context.Background(), symbol, "1h", 20)
+		if err != nil || len(candles) == 0 || candles[0].TimestampMs <= 0 {
+			t.Fatalf("%s invalid OHLCV for %s: len=%d err=%v", name, symbol, len(candles), err)
+		}
 	}
 }
