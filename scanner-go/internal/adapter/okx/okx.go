@@ -99,6 +99,30 @@ func (a *Adapter) ToRawSymbol(canon domain.CanonSymbol) string {
 	return base + okxSpotSuffix
 }
 
+
+// FetchOHLCV returns normalized OKX candles. OKX marks completed candles with confirm=1.
+func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error) {
+	if limit < 2 || limit > 300 { return nil, fmt.Errorf("okx: OHLCV limit must be in [2,300]") }
+	if _, err := symbol.MarketType(); err != nil { return nil, err }
+	bar := map[string]string{"4h":"4H","1h":"1H","15m":"15m","5m":"5m"}[timeframe]
+	if bar == "" { return nil, fmt.Errorf("okx: unsupported timeframe %q", timeframe) }
+	raw := a.ToRawSymbol(symbol)
+	url := strings.TrimRight(a.cfg.BaseURL, "/") + "/api/v5/market/candles?instId=" + raw + "&bar=" + bar + "&limit=" + strconv.Itoa(limit)
+	body, _, err := a.client.GetJSON(ctx, url); if err != nil { return nil, err }
+	var response struct { Code string `json:"code"`; Data [][]string `json:"data"` }
+	if err := json.Unmarshal(body, &response); err != nil { return nil, fmt.Errorf("okx: decode OHLCV: %w", err) }
+	if response.Code != "" && response.Code != "0" { return nil, fmt.Errorf("okx: OHLCV API code %s", response.Code) }
+	out := make([]domain.OHLCVCandle, 0, len(response.Data))
+	for _, row := range response.Data {
+		if len(row) < 6 { return nil, fmt.Errorf("okx: malformed candle row") }
+		ts, e1 := strconv.ParseInt(row[0],10,64); o,e2:=strconv.ParseFloat(row[1],64); h,e3:=strconv.ParseFloat(row[2],64); l,e4:=strconv.ParseFloat(row[3],64); cl,e5:=strconv.ParseFloat(row[4],64); v,e6:=strconv.ParseFloat(row[5],64)
+		if e1!=nil||e2!=nil||e3!=nil||e4!=nil||e5!=nil||e6!=nil { return nil, fmt.Errorf("okx: invalid OHLCV numeric field") }
+		closed := len(row)>8 && row[8]=="1"
+		out=append(out,domain.OHLCVCandle{TimestampMs:ts,Open:o,High:h,Low:l,Close:cl,Volume:v,Closed:closed})
+	}
+	return out,nil
+}
+
 func (a *Adapter) FetchOrderBook(ctx context.Context, symbol domain.CanonSymbol) (*domain.OrderBookSnapshot, error) {
 	mt, err := symbol.MarketType()
 	if err != nil {
