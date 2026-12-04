@@ -624,9 +624,11 @@ func main() {
 		case <-ctx.Done():
 			logJSON("info", "shutting down scanner gracefully", nil)
 			return
-		case t := <-ticker.C:
+		case <-ticker.C:
 			runner.PollOnce(ctx)
-			pub, _ := runner.RunTick(ctx, t.UnixMilli())
+			// Evaluate with the current time: PollOnce takes seconds, so the
+			// ticker fire time would make every signal expire before publish.
+			pub, _ := runner.RunTick(ctx, time.Now().UnixMilli())
 			logJSON("info", "tick evaluated", map[string]any{"published": pub})
 		}
 	}
