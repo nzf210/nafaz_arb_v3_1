@@ -234,7 +234,7 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
         runtime_module.DirectionalAction.SPOT_LONG,
         runtime_module.DirectionalAction.FUTURES_SHORT,
     }
-    assert runtime.scan_interval_seconds == 900
+    assert runtime.scan_interval_seconds == 30
     assert runtime.reconcile_interval_seconds == 60
     assert len(market_data_configs) == 2
     assert all(cfg.max_candle_staleness_intervals == 2 for cfg in market_data_configs)
