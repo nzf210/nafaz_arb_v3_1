@@ -278,10 +278,10 @@ func NormalizeGrossFunding24h(longRate float64, longIntervalHours int, isSpotLon
 	return longTerm + shortTerm
 }
 
-func ComputeMetrics(grossFunding24h, feeLegA, feeLegB, slipLegA, slipLegB, targetHoldDays float64) domain.SignalMetrics {
+func ComputeMetrics(grossFunding24h, feeLegA, feeLegB, slipLegA, slipLegB, targetHoldDays, basisLoss float64) domain.SignalMetrics {
 	cFeeRT := 2.0*feeLegA + 2.0*feeLegB
 	cSlipRT := 2.0 * (slipLegA + slipLegB)
-	cRT := cFeeRT + cSlipRT
+	cRT := cFeeRT + cSlipRT + basisLoss
 
 	netDailyYield := grossFunding24h - (cRT / targetHoldDays)
 	denom := math.Max(grossFunding24h, 1e-6)
@@ -309,7 +309,7 @@ func ComputeBasisMetrics(expectedBasisSpread, targetBasisSpread, feeLegA, feeLeg
 		return domain.SignalMetrics{}, false
 	}
 	expectedMove := expectedBasisSpread - targetBasisSpread
-	metrics := ComputeMetrics(expectedMove/targetHoldDays, feeLegA, feeLegB, slipLegA, slipLegB, targetHoldDays)
+	metrics := ComputeMetrics(expectedMove/targetHoldDays, feeLegA, feeLegB, slipLegA, slipLegB, targetHoldDays, 0)
 	metrics.GrossFunding24h = 0
 	metrics.ExpectedBasisSpread = expectedBasisSpread
 	return metrics, true

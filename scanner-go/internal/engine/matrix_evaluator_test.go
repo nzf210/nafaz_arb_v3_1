@@ -423,8 +423,6 @@ func TestMatrixEvaluator_MultiProfileAndVWAPCacheSharing(t *testing.T) {
 	}
 }
 
-
-
 func TestMatrixEvaluatorRejectsFutureAndInvalidSnapshots(t *testing.T) {
 	nowMs := int64(1_700_000_000_000)
 	cfg := &domain.ScannerConfig{
@@ -482,8 +480,6 @@ func TestMatrixEvaluatorRejectsFutureAndInvalidSnapshots(t *testing.T) {
 	}
 }
 
-
-
 func TestComputeBasisMetricsIncludesRoundTripCosts(t *testing.T) {
 	metrics, ok := ComputeBasisMetrics(0.006, 0.001, 0.0005, 0.0005, 0.0001, 0.0001, 1.0)
 	if !ok {
@@ -507,5 +503,89 @@ func TestComputeBasisMetricsIncludesRoundTripCosts(t *testing.T) {
 	}
 	if _, ok := ComputeBasisMetrics(0.006, 0.001, -0.0001, 0.0005, 0, 0, 1); ok {
 		t.Fatal("negative fee input must be rejected")
+	}
+}
+
+func TestComputeMetricsIncludesBasisLoss(t *testing.T) {
+	// fees 0.0005 x2 legs x2 sides = 0.002, slippage 0.0001 x2 x2 = 0.0004, basis loss 0.0007
+	m := ComputeMetrics(0.001629, 0.0005, 0.0005, 0.0001, 0.0001, 7.0, 0.0007)
+	if !almostEqual(m.RoundTripCost, 0.0031, 1e-12) {
+		t.Fatalf("expected round-trip cost 0.0031 (incl. basis loss), got %.8f", m.RoundTripCost)
+	}
+	if !almostEqual(m.BreakevenDays, 0.0031/0.001629, 1e-9) {
+		t.Fatalf("expected breakeven (cRT+basisLoss)/gross, got %.8f", m.BreakevenDays)
+	}
+	if !almostEqual(m.NetDailyYield, 0.001629-0.0031/7.0, 1e-12) {
+		t.Fatalf("expected net daily yield net of basis loss, got %.8f", m.NetDailyYield)
+	}
+}
+
+func TestMatrixEvaluator_RejectsNegativeEntryBasisForFundingCarry(t *testing.T) {
+	nowMs := int64(1_700_000_000_000)
+	cfg := &domain.ScannerConfig{
+		Engine: domain.EngineConfig{
+			TickIntervalMs:   1000,
+			SignalValidityMs: 2500,
+			DedupCooldownSec: 300,
+			MinYieldDelta:    0.0005,
+		},
+		Freshness: domain.FreshnessConfig{
+			MaxBookAgeMs:     2500,
+			MaxFundingAgeSec: 120,
+		},
+		RoutePolicies: domain.RoutePolicyConfig{
+			EnablePerpPerpCrossCEX: true,
+			MinCollateralRatio:     0.85,
+		},
+		Profiles: []domain.ProfileConfig{
+			{
+				ID:                    "funding_carry_core",
+				TargetNotionalUSDT:    1000,
+				TargetHoldDays:        7,
+				MaxBreakevenDays:      3.0,
+				MinNetDailyYield:      0.001,
+				MinVolume24hUSDT:      1_000_000,
+				MaxInitialBasisSpread: 0.02,
+			},
+		},
+	}
+
+	store := NewStateStore()
+	store.UpsertExchange(ExchangeMeta{Name: "okx", Healthy: true, Capabilities: adapter.Capabilities{HasPerp: true}, PerpTakerFee: 0.0005})
+	store.UpsertExchange(ExchangeMeta{Name: "bybit", Healthy: true, Capabilities: adapter.Capabilities{HasPerp: true}, PerpTakerFee: 0.0005})
+
+	// Long OKX @2000.2 (ask), short Bybit @1990.0 (bid) -> NEGATIVE basis (-0.51%)
+	store.UpdateOrderBook(&domain.OrderBookSnapshot{
+		Exchange: "okx", CanonSymbol: "ETH/USDT:USDT", RawSymbol: "ETH-USDT-SWAP",
+		MarketType:    domain.MarketTypeLinearPerp,
+		Bids:          []domain.OrderBookLevel{{Price: 2000.0, Quantity: 10}},
+		Asks:          []domain.OrderBookLevel{{Price: 2000.2, Quantity: 10}},
+		Volume24hUSDT: 25_000_000, TimestampMs: nowMs - 200,
+	})
+	store.UpdateOrderBook(&domain.OrderBookSnapshot{
+		Exchange: "bybit", CanonSymbol: "ETH/USDT:USDT", RawSymbol: "ETHUSDT",
+		MarketType:    domain.MarketTypeLinearPerp,
+		Bids:          []domain.OrderBookLevel{{Price: 1990.0, Quantity: 10}},
+		Asks:          []domain.OrderBookLevel{{Price: 1990.2, Quantity: 10}},
+		Volume24hUSDT: 25_000_000, TimestampMs: nowMs - 200,
+	})
+	// Strong positive gross funding so only the basis gate can reject.
+	store.UpdateFunding(&domain.FundingSnapshot{
+		Exchange: "okx", CanonSymbol: "ETH/USDT:USDT", RawSymbol: "ETH-USDT-SWAP",
+		FundingRate: -0.0002, IntervalHours: 4, TimestampMs: nowMs - 5000,
+	})
+	store.UpdateFunding(&domain.FundingSnapshot{
+		Exchange: "bybit", CanonSymbol: "ETH/USDT:USDT", RawSymbol: "ETHUSDT",
+		FundingRate: 0.0010, IntervalHours: 8, TimestampMs: nowMs - 5000,
+	})
+
+	ev := NewMatrixEvaluator(cfg, store)
+	out := ev.evaluateTickInternal(nowMs)
+
+	if len(out.signals) != 0 {
+		t.Fatalf("expected 0 signals with negative entry basis, got %d", len(out.signals))
+	}
+	if got := ev.DrainRejectionStats()["negative_entry_basis"]; got != 1 {
+		t.Fatalf("expected 1 negative_entry_basis rejection, got %d", got)
 	}
 }

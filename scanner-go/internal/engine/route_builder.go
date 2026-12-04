@@ -418,6 +418,17 @@ func (e *MatrixEvaluator) evaluateCandidateForProfile(
 		}
 	}
 
+	// Funding carry must not enter with negative basis: short leg below long leg
+	// locks in an upfront loss the breakeven math must recover.
+	basisLoss := 0.0
+	if prof.ID != "basis_convergence_fast" {
+		if directionalBasis <= 0 {
+			e.incRejection("negative_entry_basis")
+			return domain.SignalPayload{}, false
+		}
+		basisLoss = -directionalBasis
+	}
+
 	var metrics domain.SignalMetrics
 	if prof.ID == "basis_convergence_fast" {
 		var ok bool
@@ -435,7 +446,7 @@ func (e *MatrixEvaluator) evaluateCandidateForProfile(
 			return domain.SignalPayload{}, false
 		}
 	} else {
-		metrics = ComputeMetrics(gross24h, cand.feeA, cand.feeB, vwapA.Slippage, vwapB.Slippage, prof.TargetHoldDays)
+		metrics = ComputeMetrics(gross24h, cand.feeA, cand.feeB, vwapA.Slippage, vwapB.Slippage, prof.TargetHoldDays, basisLoss)
 	}
 	if math.IsNaN(metrics.RoundTripCost) || math.IsInf(metrics.RoundTripCost, 0) ||
 		math.IsNaN(metrics.NetDailyYield) || math.IsInf(metrics.NetDailyYield, 0) ||
