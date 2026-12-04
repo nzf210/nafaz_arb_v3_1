@@ -1,0 +1,46 @@
+# Override for running a SECOND stack (e.g. hedge bot) alongside the main one.
+# Usage on VPS, from the second checkout directory:
+#   ~/.venvs/podman-compose/bin/podman-compose -p nafaz2 -f compose.yaml -f compose.second.yaml up -d --build
+#
+# Isolation provided:
+#   - container names suffixed _2 (no name clash)
+#   - redis on 6380, postgres on 5433 (host networking free for main stack)
+#   - separate volumes (redis_data_2 / pg_data_2)
+#   - .env must set: REDIS_ADDR=127.0.0.1:6380, REDIS_URL=redis://127.0.0.1:6380/0,
+#     DATABASE_URL=postgresql://nafaz:nafaz_secret@127.0.0.1:5433/nafaz_arb,
+#     POSTGRES ports below, and a DIFFERENT TELEGRAM_BOT_TOKEN.
+#
+# WARNING: use separate exchange sub-accounts per stack. Redis asset/exchange locks
+# are per-stack and cannot prevent two stacks from trading the same symbol on the
+# same account.
+
+services:
+  redis:
+    container_name: nafaz_redis_2
+    ports: !override
+      - "127.0.0.1:6380:6379"
+    volumes: !override
+      - redis_data_2:/data
+
+  postgres:
+    container_name: nafaz_postgres_2
+    ports: !override
+      - "127.0.0.1:5433:5432"
+    volumes: !override
+      - pg_data_2:/var/lib/postgresql/data
+      - ./configs/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+
+  scanner:
+    container_name: nafaz_scanner_2
+    environment:
+      REDIS_ADDR: ${REDIS_ADDR:-127.0.0.1:6380}
+
+  executor:
+    container_name: nafaz_executor_2
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://127.0.0.1:6380/0}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://nafaz:nafaz_secret@127.0.0.1:5433/nafaz_arb}
+
+volumes:
+  redis_data_2:
+  pg_data_2:
