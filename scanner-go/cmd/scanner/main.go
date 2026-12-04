@@ -343,8 +343,8 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 					})
 				}
 			}
-			status, reason := "rejected", "not_selected_by_hedge_route_matrix"
-			if item.hedgeEligible { status, reason = "eligible", "selected_by_hedge_route_matrix" }
+			status, reason := "not_selected", "not_selected_by_hedge_route_matrix"
+			if item.hedgeEligible { status, reason = "route_eligible", "selected_by_hedge_route_matrix" }
 			results <- result{opportunity:directional.Opportunity{
 				OpportunityID:item.desc.Exchange+":"+string(item.desc.CanonSymbol),
 				Exchange:item.desc.Exchange, Symbol:string(item.desc.CanonSymbol),
