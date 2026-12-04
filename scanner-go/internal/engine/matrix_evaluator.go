@@ -188,20 +188,28 @@ func (s *StateStore) GetCollateral(exchange string) (*domain.CollateralSnapshot,
 	return snap, ok
 }
 
+
+func isFinitePositive(value float64) bool {
+	return value > 0 && !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
 func ComputeVWAP(book *domain.OrderBookSnapshot, action domain.LegAction, targetNotionalUSDT float64) (VWAPResult, error) {
 	if book == nil || len(book.Bids) == 0 || len(book.Asks) == 0 {
 		return VWAPResult{}, ErrEmptyOrderBook
 	}
-	if targetNotionalUSDT <= 0 {
-		return VWAPResult{}, errors.New("targetNotionalUSDT must be > 0")
+	if !isFinitePositive(targetNotionalUSDT) {
+		return VWAPResult{}, errors.New("targetNotionalUSDT must be finite and > 0")
 	}
 
 	bestBid := book.Bids[0].Price
 	bestAsk := book.Asks[0].Price
-	if bestBid <= 0 || bestAsk <= 0 {
+	if !isFinitePositive(bestBid) || !isFinitePositive(bestAsk) {
 		return VWAPResult{}, ErrEmptyOrderBook
 	}
 	midPrice := (bestBid + bestAsk) / 2.0
+	if !isFinitePositive(midPrice) {
+		return VWAPResult{}, errors.New("orderbook midpoint is not finite and positive")
+	}
 
 	var levels []domain.OrderBookLevel
 	switch action {
@@ -217,10 +225,16 @@ func ComputeVWAP(book *domain.OrderBookSnapshot, action domain.LegAction, target
 	var accumNotional, accumQty float64
 
 	for _, lvl := range levels {
+		if math.IsNaN(lvl.Price) || math.IsInf(lvl.Price, 0) || math.IsNaN(lvl.Quantity) || math.IsInf(lvl.Quantity, 0) {
+			return VWAPResult{}, errors.New("orderbook contains non-finite price or quantity")
+		}
 		if lvl.Price <= 0 || lvl.Quantity <= 0 {
 			continue
 		}
 		lvlNotional := lvl.Price * lvl.Quantity
+		if math.IsNaN(lvlNotional) || math.IsInf(lvlNotional, 0) {
+			return VWAPResult{}, errors.New("orderbook level notional is not finite")
+		}
 		if lvlNotional >= remainingNotional {
 			takeQty := remainingNotional / lvl.Price
 			accumNotional += remainingNotional
@@ -239,6 +253,9 @@ func ComputeVWAP(book *domain.OrderBookSnapshot, action domain.LegAction, target
 
 	vwap := accumNotional / accumQty
 	slippage := math.Abs(vwap-midPrice) / midPrice
+	if !isFinitePositive(vwap) || math.IsNaN(slippage) || math.IsInf(slippage, 0) {
+		return VWAPResult{}, errors.New("computed VWAP or slippage is not finite")
+	}
 
 	return VWAPResult{
 		VWAPPrice: vwap,
