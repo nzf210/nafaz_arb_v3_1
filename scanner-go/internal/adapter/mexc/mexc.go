@@ -125,7 +125,7 @@ func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, tim
 		duration:=map[string]time.Duration{"4h":4*time.Hour,"1h":time.Hour,"15m":15*time.Minute,"5m":5*time.Minute}[timeframe]
 		now:=time.Now().UnixMilli()
 		for _,r:=range rows { if len(r)<6{return nil,fmt.Errorf("mexc: malformed spot candle")}
-			var vals [6]float64; for i:=0;i<6;i++{if err:=json.Unmarshal(r[i],&vals[i]);err!=nil{return nil,fmt.Errorf("mexc: invalid spot candle field")}}
+			var vals [6]float64; for i:=0;i<6;i++{parsed,parseErr:=strconv.ParseFloat(strings.Trim(string(r[i]), `"`),64);if parseErr!=nil{return nil,fmt.Errorf("mexc: invalid spot candle field: %w",parseErr)};vals[i]=parsed}
 			ts:=int64(vals[0]); if ts<10_000_000_000{ts*=1000}
 			out=append(out,domain.OHLCVCandle{TimestampMs:ts,Open:vals[1],High:vals[2],Low:vals[3],Close:vals[4],Volume:vals[5],Closed:now>=ts+duration.Milliseconds()})
 		}
