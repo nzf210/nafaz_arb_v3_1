@@ -83,6 +83,11 @@ func scanOnce(ctx context.Context, store *sink.RESPClient, evaluator directional
 		if err := store.SetTTL(ctx, key, string(payload), ttl); err != nil {
 			return err
 		}
+		latestKey := "directional:candidate:latest:" + candidate.Exchange + ":" + candidate.Symbol
+		if err := store.SetTTL(ctx, latestKey, string(payload), ttl); err != nil {
+			_ = store.Del(ctx, key)
+			return err
+		}
 		if err := store.Publish(ctx, directional.CandidateChannel, string(payload)); err != nil {
 			_ = store.Del(ctx, key)
 			return err
