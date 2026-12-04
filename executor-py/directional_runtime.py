@@ -225,7 +225,7 @@ def build_directional_runtime(
         }
 
     for exchange_name in spot_exchange_names:
-        if exchange_name not in routes:
+        if (exchange_name, "spot") not in routes:
             continue
         if exchange_name == futures_exchange_name and not cfg.get("allow_same_exchange", False):
             continue

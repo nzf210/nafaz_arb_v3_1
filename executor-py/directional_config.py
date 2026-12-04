@@ -143,7 +143,9 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if not auto_spot:
         required_strategy_exchanges.add(config["exchanges"]["spot_long"])
     if not required_strategy_exchanges.issubset(equity_exchanges):
-        raise ValueError("equity routes must include the configured Futures exchange and fixed Spot exchange")
+        if auto_spot:
+            raise ValueError("equity routes must include the configured Futures exchange and at least one Spot account")
+        raise ValueError("equity routes must include both configured strategy exchanges")
     if auto_spot and not any(route["market_type"] == "spot" for route in equity_routes):
         raise ValueError("automatic Spot LONG selection requires at least one Spot account in risk.equity_routes")
     return config
