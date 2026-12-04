@@ -15,7 +15,7 @@ from directional_execution_provider import CCXTExecutionOptimizer
 from directional_exit_manager import DirectionalExitManager
 from directional_market_constraints import CCXTMarketConstraintsProvider
 from directional_market_data import (
-    RedisDirectionalMarketDataProvider, DirectionalMarketDataConfig,
+    CCXTDirectionalMarketDataProvider, RedisDirectionalMarketDataProvider, DirectionalMarketDataConfig,
 )
 from directional_order_executor import DirectionalOrderExecutor
 from directional_position_manager import DirectionalPositionManager
