@@ -29,6 +29,11 @@ type ExchangeAdapter interface {
 	ToRawSymbol(canon domain.CanonSymbol) string
 }
 
+// OHLCVProvider is implemented by exchange adapters that support normalized candle retrieval.
+type OHLCVProvider interface {
+	FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error)
+}
+
 type Factory func(cfg domain.ExchangeConfig) (ExchangeAdapter, error)
 
 type Registry struct {
