@@ -168,7 +168,7 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
 
     class FakeMarketData:
         def __init__(self, *args, **kwargs):
-            market_data_configs.append(args[2])
+            market_data_configs.append(args[5])
 
     class FakeOptimizer:
         def __init__(self, *args, **kwargs):
