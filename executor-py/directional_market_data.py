@@ -276,7 +276,8 @@ class RedisDirectionalMarketDataProvider:
     ):
         self.redis = redis_client
         self.exchange_name = str(exchange_name)
-        self.market_type = str(market_type)
+        raw_market_type = str(market_type)
+        self.market_type = "linear_perp" if raw_market_type == "linear_perpetual" else raw_market_type
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
         snapshot_exchange = _RedisSnapshotExchange(exchange, redis_client, self.exchange_name)
         self.entry_provider = CCXTDirectionalMarketDataProvider(
