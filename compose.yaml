@@ -33,24 +33,6 @@ services:
       retries: 5
     restart: unless-stopped
 
-  scanner:
-    build:
-      context: .
-      dockerfile: Containerfile.scanner
-    container_name: nafaz_scanner
-    network_mode: host
-    env_file:
-      - .env
-    environment:
-      REDIS_ADDR: ${REDIS_ADDR:-127.0.0.1:6379}
-      DRY_RUN: ${DRY_RUN:-true}
-      HTTPS_PROXY: ${HTTPS_PROXY:-}
-      HTTP_PROXY: ${HTTP_PROXY:-}
-    depends_on:
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
-
   executor:
     build:
       context: .
@@ -71,6 +53,25 @@ services:
       redis:
         condition: service_healthy
       postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  scanner:
+    profiles: ["hedge"]
+    build:
+      context: .
+      dockerfile: Containerfile.scanner
+    container_name: nafaz_scanner
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      REDIS_ADDR: ${REDIS_ADDR:-127.0.0.1:6379}
+      DRY_RUN: ${DRY_RUN:-true}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+    depends_on:
+      redis:
         condition: service_healthy
     restart: unless-stopped
 

@@ -83,3 +83,15 @@ not protected. Do not change the code to ignore these conditions.
 This runbook does not authorize production orders or VPS deployment. Production
 activation requires a separate release decision after out-of-sample backtest,
 sandbox acceptance, fault testing, and an owner-reviewed rollback plan.
+
+## Container composition
+
+The default `compose.yaml` is the Directional stack: `executor`, `redis`,
+and `postgres`. The Go `scanner` service is assigned to the opt-in Compose
+profile `hedge` and is not started by the default `podman compose up`.
+
+- Directional: `podman compose up -d --build`
+- Hedge/arbitrage: `podman compose --profile hedge up -d --build`
+
+The Directional executor obtains candles, tickers, and order books directly
+through its CCXT clients. It does not read `core:signals` from the scanner.

@@ -354,3 +354,23 @@ cd ../executor-py && pytest -q
 podman compose up --build -d
 podman compose exec executor python main.py --preflight
 ```
+
+## Directional Trading v1 (separate runtime)
+
+Directional runs in `executor-py` and obtains its own market data through CCXT.
+It does **not** consume the Go arbitrage scanner's Redis channel. The default
+Compose stack therefore contains only the Directional executor, Redis, and
+PostgreSQL. The Go scanner is opt-in and reserved for the Hedge/arbitrage stack:
+
+```bash
+# Directional stack (default; scanner is not started)
+podman compose up -d --build
+
+# Hedge/arbitrage stack (explicitly opt into scanner)
+podman compose --profile hedge up -d --build
+```
+
+Do not enable the Hedge scanner in the Directional stack: it polls exchange
+markets and publishes arbitrage signals that Directional-only mode does not
+consume. Keep the two trading modes isolated by their own environment and
+exchange account configuration.
