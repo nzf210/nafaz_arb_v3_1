@@ -360,10 +360,20 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	if len(pool)==0 { return }
 	raw,err := json.Marshal(pool)
 	if err != nil { logJSON("error","encode directional pool failed",map[string]any{"error":err.Error()}); return }
-	if err := r.OpportunityStore.SetTTL(ctx,directional.OpportunityPoolKey,string(raw),2*time.Minute); err != nil {
-		logJSON("error","publish directional pool failed",map[string]any{"error":err.Error()}); return
+	for _, opportunity := range pool {
+		snapshot, marshalErr := json.Marshal(opportunity)
+		if marshalErr != nil { continue }
+		key := "directional:opportunity:" + opportunity.Exchange + ":" + opportunity.Symbol
+		if err := r.OpportunityStore.SetTTL(ctx, key, string(snapshot), 2*time.Minute); err != nil {
+			logJSON("error", "publish directional opportunity snapshot failed", map[string]any{"key": key, "error": err.Error()})
+			return
+		}
 	}
-	logJSON("info","directional opportunity pool refreshed",map[string]any{"opportunities":len(pool)})
+	if err := r.OpportunityStore.SetTTL(ctx, directional.OpportunityPoolKey, string(raw), 2*time.Minute); err != nil {
+		logJSON("error", "publish directional pool failed", map[string]any{"error": err.Error()})
+		return
+	}
+	logJSON("info", "directional opportunity pool refreshed", map[string]any{"opportunities": len(pool)})
 }
 
 func (r *Runner) minProfileVolume() float64 {
