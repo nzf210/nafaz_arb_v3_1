@@ -90,6 +90,14 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 		})
 	}
 
+	opportunityStore := kv
+	if opportunityStore == nil {
+		if strings.TrimSpace(scannerCfg.Engine.RedisAddr) != "" {
+			opportunityStore = sink.NewRESPClient(scannerCfg.Engine.RedisAddr, 2*time.Second)
+		} else {
+			opportunityStore = sink.NewMemoryKVStore()
+		}
+	}
 	if kv == nil {
 		if scannerCfg.Engine.DryRun {
 			kv = sink.NewMemoryKVStore()
@@ -110,7 +118,7 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 		Store:               store,
 		Evaluator:           engine.NewMatrixEvaluator(scannerCfg, store),
 		Publisher:           pub,
-		OpportunityStore:    kv,
+		OpportunityStore:    opportunityStore,
 		lastDiscoveryPollMs: make(map[string]int64),
 		lastFundingPollMs:   make(map[string]int64),
 		lastCollatPollMs:    make(map[string]int64),
