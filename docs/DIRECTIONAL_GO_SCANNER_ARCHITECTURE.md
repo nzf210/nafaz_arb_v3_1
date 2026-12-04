@@ -35,10 +35,10 @@ It publishes candidate events and stores expiring candidate records. It cannot s
 
 ## Important integration work still required
 
-The current Hedge Go scanner publishes Arbitrage signals and its existing state currently contains orderbook/funding data; it does not yet populate this Directional OHLCV Opportunity Pool contract. A subsequent integration step must:
-1. Extend the Go market-data adapter contract with bounded OHLCV retrieval for 4h/1h/15m/5m.
-2. Publish complete Opportunity snapshots into `directional:opportunities:active`, including both Hedge-passed and Hedge-rejected candidates.
+The Hedge Go scanner now has an initial OHLCV publisher path that reads all discovered markets (not only Hedge route-matrix matches), selects up to 30 by discovered 24h volume, fetches 4h/1h/15m/5m candles through the OKX, Bybit, and MEXC adapters, and writes both a pool snapshot and per-market Redis snapshots. The `hedge_status` field describes route-matrix selection only; it is not a final Hedge signal verdict. Remaining integration work includes:
+1. Run and harden the exchange adapter OHLCV contract tests against actual exchange response fixtures, including pagination/limit behavior and timestamp units.
+2. Add production-grade bounded queueing and incremental per-symbol refresh instead of rebuilding the entire pool on each 60-second refresh.
 3. Add contract tests for snapshot freshness, symbol/market mapping, duplicate IDs, TTL/expiry, and Redis outage.
-4. Add a Redis-backed Python candidate consumer and change the Directional runtime so it no longer independently polls OHLCV for entry scanning. Existing CCXT orderbook/execution and position-monitoring paths must be migrated deliberately, not silently removed.
+4. Validate the Redis-backed Python entry provider end-to-end; entry OHLCV now reads the same Go snapshot and requires a current Go candidate, while open-position monitoring deliberately retains its live CCXT ticker/candle path.
 
 No live orders, production credentials, deployment, or merge are authorized by this change. The Go scanner defaults to dry-run and refuses non-dry-run operation.
