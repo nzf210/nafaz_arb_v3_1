@@ -50,8 +50,8 @@ func DefaultConfig() Config {
 		EMAFastPeriod: 20, EMASlowPeriod: 50,
 		StructureLookback: 20, VolumeLookback: 20,
 		MinimumVolumeRatio: 1.2,
-		MaxCandleStaleness: 2 * time.Hour,
-		MaxSnapshotStaleness: 30 * time.Second,
+		MaxCandleStaleness: 0,
+		MaxSnapshotStaleness: 90 * time.Second,
 		CandidateTTL: 5 * time.Minute,
 	}
 }
