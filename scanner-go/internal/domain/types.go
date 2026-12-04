@@ -156,6 +156,16 @@ const (
 	ActionSellShort LegAction = "SELL_SHORT"
 )
 
+type OHLCVCandle struct {
+	TimestampMs int64   `json:"timestamp_ms"`
+	Open        float64 `json:"open"`
+	High        float64 `json:"high"`
+	Low         float64 `json:"low"`
+	Close       float64 `json:"close"`
+	Volume      float64 `json:"volume"`
+	Closed      bool    `json:"closed"`
+}
+
 type OrderBookLevel struct {
 	Price    float64 `json:"price"`
 	Quantity float64 `json:"quantity"`
