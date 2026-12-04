@@ -212,6 +212,17 @@ def main(argv: Optional[list[str]] = None) -> None:
     )
     if directional_runtime is not None:
         logger.warning("Directional-only mode active; Arbitrage consumer and watchdog are intentionally not started")
+        tg_bot = TelegramBot(
+            dry_run=dry_run,
+            redis_client=redis_client,
+            db_store=db_store,
+            exchanges=exchanges,
+            canary_cap=canary_cap or 20.0,
+            max_open_positions=max_open_positions,
+            max_leg_drawdown_pct=max_leg_drawdown_pct or 0.60,
+        )
+        tg_bot.directional_runtime = directional_runtime
+        tg_bot.start()
         try:
             while True:
                 time.sleep(1.0)
