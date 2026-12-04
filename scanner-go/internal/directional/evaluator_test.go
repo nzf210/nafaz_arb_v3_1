@@ -20,7 +20,7 @@ func validOpportunity(now time.Time) Opportunity {
 		OpportunityID:"opp-1", Exchange:"okx", Symbol:"BTC/USDT", MarketType:"spot",
 		HedgeStatus:"rejected", HedgeReason:"spread_below_minimum",
 		MarketData:MarketData{SnapshotTimestampMs:now.UnixMilli(), Candles:map[string][]Candle{
-			"4h":series(now.Add(-200*4*time.Hour).UnixMilli(), 80, 4*time.Hour, 100, 1),
+			"4h":series(now.Add(-80*4*time.Hour).UnixMilli(), 80, 4*time.Hour, 100, 1),
 			"1h":series(now.Add(-30*time.Hour).UnixMilli(), 30, time.Hour, 100, 1),
 			"15m":series(now.Add(-10*time.Hour).UnixMilli(), 40, 15*time.Minute, 100, 1),
 			"5m":series(now.Add(-20*time.Minute).UnixMilli(), 4, 5*time.Minute, 130, 0.1),
