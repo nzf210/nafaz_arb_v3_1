@@ -71,7 +71,11 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if not exchanges.get("spot_long") or not exchanges.get("futures_short"):
         raise ValueError("spot_long and futures_short exchanges must be configured")
     auto_spot = str(exchanges["spot_long"]).lower() == "auto"
-    if not auto_spot and exchanges["spot_long"] == exchanges["futures_short"]:
+    auto_futures = str(exchanges["futures_short"]).lower() == "auto"
+    if (
+        not auto_spot and not auto_futures
+        and exchanges["spot_long"] == exchanges["futures_short"]
+    ):
         # Same-venue use is allowed only if separately validated; do not assume it.
         if not config.get("allow_same_exchange", False):
             raise ValueError("same-exchange directional routing requires explicit allow_same_exchange")
@@ -139,15 +143,22 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
         if route_key not in balance_params or not isinstance(balance_params[route_key], dict):
             raise ValueError(f"risk.balance_params must define explicit CCXT fetch_balance params for {route_key}")
     equity_exchanges = {route["exchange"] for route in equity_routes}
-    required_strategy_exchanges = {config["exchanges"]["futures_short"]}
+    required_strategy_exchanges = set()
+    if not auto_futures:
+        required_strategy_exchanges.add(config["exchanges"]["futures_short"])
     if not auto_spot:
         required_strategy_exchanges.add(config["exchanges"]["spot_long"])
     if not required_strategy_exchanges.issubset(equity_exchanges):
-        if auto_spot:
-            raise ValueError("equity routes must include the configured Futures exchange and at least one Spot account")
+        if auto_spot or auto_futures:
+            raise ValueError("equity routes must include fixed strategy exchanges and distinct accounts for automatic venue selection")
         raise ValueError("equity routes must include both configured strategy exchanges")
     if auto_spot and not any(route["market_type"] == "spot" for route in equity_routes):
         raise ValueError("automatic Spot LONG selection requires at least one Spot account in risk.equity_routes")
+    if auto_futures:
+        if len(equity_exchanges) < 2:
+            raise ValueError("automatic Futures SHORT selection requires at least two distinct exchange accounts")
+        if not any(route["market_type"] == "linear_perpetual" for route in equity_routes):
+            raise ValueError("automatic Futures SHORT selection requires a Futures account in risk.equity_routes")
     return config
 
 
