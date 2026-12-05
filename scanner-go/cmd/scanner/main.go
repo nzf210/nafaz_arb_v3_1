@@ -490,20 +490,11 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	}
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
 	matchRes := r.MatchMarkets()
-	// MatchedBaseAssets is the Hedge route-matcher's selected asset universe.
-	// It is independent of profitability/funding rejection: Directional may
-	// analyze a selected asset even when Hedge has not published an arb signal.
-	hedgeSelectedBases := make(map[string]struct{}, len(matchRes.MatchedBaseAssets))
-	for _, base := range matchRes.MatchedBaseAssets {
-		if base = strings.TrimSpace(base); base != "" {
-			hedgeSelectedBases[base] = struct{}{}
-		}
-	}
+	// Directional's asset universe is sourced only from Hedge route matching.
+	// Match selection is independent of profitability/funding rejection.
+	hegeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
 	var targets []target
-	for _, market := range eligibleSharedMarkets(registrySnapshot) {
-		if _, selectedByHedge := hedgeSelectedBases[market.BaseAsset]; !selectedByHedge {
-			continue
-		}
+	for _, market := range hedgeSelectedMarkets {
 		ad := r.Adapters[market.Exchange]
 		if ad == nil {
 			continue
@@ -623,7 +614,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		r.poolMu.Lock()
 		r.lastPoolPublishMs = nowMs
 		r.poolMu.Unlock()
-		logJSON("info", "directional opportunity pool cleared; hedge selected no eligible assets", map[string]any{"hedge_selected_base_assets": len(hedgeSelectedBases)})
+		logJSON("info", "directional opportunity pool cleared; hedge selected no eligible assets", map[string]any{"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
 		return
 	}
 	raw, err := json.Marshal(pool)
@@ -650,7 +641,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	r.lastPoolPublishMs = time.Now().UnixMilli()
 	r.poolMu.Unlock()
 	logJSON("info", "directional opportunity pool refreshed", map[string]any{
-		"opportunities": len(pool), "hedge_selected_base_assets": len(hedgeSelectedBases),
+		"opportunities": len(pool), "hedge_selected_base_assets": len(matchRes.MatchedBaseAssets),
 	})
 }
 
