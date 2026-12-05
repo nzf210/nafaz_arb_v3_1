@@ -129,3 +129,18 @@ def test_equity_routes_reject_duplicate_exchange_account_even_across_market_type
     }
     with pytest.raises(ValueError, match="same exchange account"):
         validate_directional_config(config)
+
+
+def test_auto_futures_requires_two_exchange_accounts_and_a_futures_equity_route():
+    config = _valid_config()
+    config["exchanges"]["futures_short"] = "auto"
+    assert validate_directional_config(config)["enabled"] is True
+
+    config = _valid_config()
+    config["exchanges"]["futures_short"] = "auto"
+    config["risk"]["equity_routes"] = [
+        {"exchange": "okx", "market_type": "spot"},
+    ]
+    config["risk"]["balance_params"] = {"okx:spot": {"type": "spot"}}
+    with pytest.raises(ValueError, match="at least two distinct exchange accounts"):
+        validate_directional_config(config)
