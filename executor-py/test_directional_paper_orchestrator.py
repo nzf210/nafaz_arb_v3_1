@@ -234,3 +234,101 @@ def test_orchestrator_reconciles_ohlc_stop_fill_to_closed_position(tmp_path):
     assert runtime.fetch_stop(stop_id, "BTC/USDT").status == "closed"
     assert runtime.reconcile()["ready"] is True
     assert risk.released == ["paper-ohlc-stop"]
+
+
+
+def test_recovery_restores_broker_and_validates_protected_position(tmp_path):
+    database = str(tmp_path / "restart.sqlite3")
+    runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100.0})
+    store, risk, redis = Store(), Risk(), Redis()
+    first = PaperDirectionalOrchestrator(
+        runtime, store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        clock_ms=lambda: 1234567890000,
+    )
+    result = first.open_from_signal(
+        {
+            "position_id": "restart-position",
+            "risk_group_id": "restart-position",
+            "strategy_type": "SPOT_LONG",
+            "market_type": "spot",
+            "symbol": "BTC/USDT",
+            "side": "LONG",
+            "risk_budget_usdt": 2.0,
+            "entry_price": 100.0,
+            "current_sl": 90.0,
+            "tp1_price": 108.0,
+            "tp2_price": 115.0,
+            "tp1_hit": False,
+            "trailing_active": False,
+            "realized_pnl_usdt": 0.0,
+            "exit_fee_usdt": 0.0,
+        },
+        quantity=0.5,
+        execution_plan=ExecutionPlan(True, "MARKET", "BUY", 0.5, None, "paper"),
+        group_budget_usdt=2.0,
+        risk_amount_usdt=2.0,
+        notional_usdt=50.0,
+        client_order_id="restart-entry",
+    )
+    assert result["status"] == PositionState.PROTECTED.value
+
+    restarted_runtime = PaperDirectionalRuntime(database)
+    restarted = PaperDirectionalOrchestrator(
+        restarted_runtime, store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    report = restarted.recover()
+
+    assert report["ready"] is True
+    assert report["action"] == "RESUME"
+    assert report["open_positions_checked"] == 1
+    assert restarted_runtime.spot_balance("BTC/USDT") == pytest.approx(0.5)
+
+
+def test_recovery_fails_closed_when_protective_stop_is_missing(tmp_path):
+    database = str(tmp_path / "restart-missing-stop.sqlite3")
+    runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100.0})
+    store, risk, redis = Store(), Risk(), Redis()
+    first = PaperDirectionalOrchestrator(
+        runtime, store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        clock_ms=lambda: 1234567890000,
+    )
+    first.open_from_signal(
+        {
+            "position_id": "restart-unprotected",
+            "risk_group_id": "restart-unprotected",
+            "strategy_type": "SPOT_LONG",
+            "market_type": "spot",
+            "symbol": "BTC/USDT",
+            "side": "LONG",
+            "risk_budget_usdt": 2.0,
+            "entry_price": 100.0,
+            "current_sl": 90.0,
+            "tp1_price": 108.0,
+            "tp2_price": 115.0,
+            "tp1_hit": False,
+            "trailing_active": False,
+            "realized_pnl_usdt": 0.0,
+            "exit_fee_usdt": 0.0,
+        },
+        quantity=0.5,
+        execution_plan=ExecutionPlan(True, "MARKET", "BUY", 0.5, None, "paper"),
+        group_budget_usdt=2.0,
+        risk_amount_usdt=2.0,
+        notional_usdt=50.0,
+        client_order_id="restart-unprotected-entry",
+    )
+    store.position["exchange_stop_order_id"] = "missing-stop"
+
+    restarted = PaperDirectionalOrchestrator(
+        PaperDirectionalRuntime(database), store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    report = restarted.recover()
+
+    assert report["ready"] is False
+    assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
+    assert any(item["type"] == "POSITION_RECOVERY_MISMATCH" for item in report["issues"])
+    assert redis.get("directional_kill_switch") is not None
