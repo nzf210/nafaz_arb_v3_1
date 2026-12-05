@@ -3,13 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"sort"
 	"time"
 
 	"nafaz_arb/internal/domain"
 	"nafaz_arb/internal/engine"
-	"nafaz_arb/internal/sink"
 )
 
 const (
@@ -20,6 +18,7 @@ const (
 	directionalMarketBookSchema = "directional.market_book.v1"
 	directionalMinimumVenues = 2
 	directionalBookPublishInterval = 5 * time.Second
+	directionalBookPollInterval = 10 * time.Second
 	directionalBookMaxAge = 15 * time.Second
 	directionalBookTTL = 15 * time.Second
 	directionalRegistryRefreshInterval = 15 * time.Minute
@@ -222,12 +221,90 @@ func eligibleSharedMarkets(snapshot sharedMarketRegistrySnapshot) []sharedMarket
 	return out
 }
 
-func sharedMarketRegistryJSON(snapshot sharedMarketRegistrySnapshot) (string, error) {
-	raw, err := json.Marshal(snapshot)
-	if err != nil {
-		return "", fmt.Errorf("marshal shared market registry: %w", err)
+func (r *Runner) shouldPollDirectionalBook(key string, nowMs int64) bool {
+	r.pollMu.Lock()
+	defer r.pollMu.Unlock()
+	last := r.lastDirectionalBookPollMs[key]
+	if last == 0 || nowMs-last >= directionalBookPollInterval.Milliseconds() {
+		r.lastDirectionalBookPollMs[key] = nowMs
+		return true
 	}
-	return string(raw), nil
+	return false
 }
 
-var _ sink.KVStore = (*sink.MemoryKVStore)(nil)
+func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]bool {
+	markets := eligibleSharedMarkets(snapshot)
+	sort.Slice(markets, func(i, j int) bool {
+		if markets[i].Volume24hUSDT != markets[j].Volume24hUSDT {
+			return markets[i].Volume24hUSDT > markets[j].Volume24hUSDT
+		}
+		if markets[i].Exchange != markets[j].Exchange {
+			return markets[i].Exchange < markets[j].Exchange
+		}
+		return markets[i].CanonSymbol < markets[j].CanonSymbol
+	})
+	selected := make(map[string]bool)
+	counts := make(map[string]int)
+	for _, market := range markets {
+		route := market.Exchange + ":" + string(market.MarketType)
+		if counts[route] >= 20 {
+			continue
+		}
+		counts[route]++
+		selected[market.Exchange+":"+string(market.CanonSymbol)] = true
+	}
+	return selected
+}
+
+// scheduleDirectionalBookPoll reuses the Hedge scanner adapters and StateStore.
+// Hedge-selected markets keep their existing high-frequency polling; only other
+// common Directional markets are refreshed here, at a bounded 10-second cadence.
+func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engine.MatchResult) {
+	nowMs := time.Now().UnixMilli()
+	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
+	selected := selectedSharedMarketKeys(registrySnapshot)
+	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
+	for exchange, markets := range matchRes.PollingTargets {
+		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
+		for _, market := range markets {
+			hedgeSelected[exchange][market.CanonSymbol] = true
+		}
+	}
+	sem := make(chan struct{}, 4)
+	for _, market := range eligibleSharedMarkets(registrySnapshot) {
+		key := market.Exchange + ":" + string(market.CanonSymbol)
+		if !selected[key] || hedgeSelected[market.Exchange][market.CanonSymbol] {
+			continue
+		}
+		ad := r.Adapters[market.Exchange]
+		if ad == nil || !r.shouldPollDirectionalBook(key, nowMs) {
+			continue
+		}
+		taskKey := "directional-book:" + key
+		if !r.tryAcquireTask(taskKey) {
+			continue
+		}
+		market := market
+		go func() {
+			defer r.releaseTask(taskKey)
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			book, err := ad.FetchOrderBook(pollCtx, market.CanonSymbol)
+			if err != nil || book == nil {
+				if err != nil {
+					logJSON("warn", "shared Directional orderbook poll failed", map[string]any{
+						"exchange": market.Exchange, "symbol": market.CanonSymbol, "error": err.Error(),
+					})
+				}
+				return
+			}
+			r.Store.UpdateOrderBook(book)
+		}()
+	}
+}
