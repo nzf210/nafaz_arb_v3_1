@@ -269,8 +269,8 @@ def test_build_directional_runtime_auto_futures_uses_two_linear_contract_venues(
     class FakeClient:
         def market(self, symbol):
             return {
-                "symbol": symbol, "swap": True, "linear": True, "active": True,
-                "quote": "USDT", "settle": "USDT",
+                "symbol": symbol, "spot": True, "swap": True, "linear": True,
+                "active": True, "quote": "USDT", "settle": "USDT",
             }
 
     class FakeAdapter:
