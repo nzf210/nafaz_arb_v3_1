@@ -124,10 +124,11 @@ Start the stack with:
 The shared universe is restricted to base assets in Hedge's current
 `MatchResult.MatchedBaseAssets` route-matcher result. This selection depends on
 active market availability, healthy configured CEXs, and enabled Hedge route
-policies, not on funding/basis profitability. For each selected base, Spot and
-linear USDT Futures eligibility are evaluated independently and records are
-published for every eligible venue. Directional must not add an independent
-top-volume asset universe.
+policies, not on funding/basis profitability. For each selected base, the
+producer publishes active Spot and linear USDT Futures records for every
+available venue, including a single-venue record for analysis. Directional must
+not add an independent top-volume asset universe. The Python execution path
+still requires two eligible venues of the same market type before an entry.
 At runtime, at least two venues must also have explicit per-venue
 `risk.balance_params`, fresh shared books, valid market constraints, and the
 same signal-candle timestamp. The template uses `spot_long: auto` and
