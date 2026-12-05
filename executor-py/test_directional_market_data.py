@@ -140,7 +140,7 @@ def test_redis_snapshot_exchange_reads_only_closed_sorted_candles():
                 "symbol": "BTC/USDT",
                 "market_type": "spot",
                 "opportunity_id": "fixture-opportunity",
-                "market_data": {"candles": {"4h": [
+                "market_data": {"snapshot_timestamp_ms": 2500, "candles": {"4h": [
                     {"timestamp_ms": 2000, "open": 2, "high": 3, "low": 1, "close": 2.5, "volume": 10, "closed": True},
                     {"timestamp_ms": 1000, "open": 1, "high": 2, "low": 0.5, "close": 1.5, "volume": 8, "closed": True},
                     {"timestamp_ms": 3000, "open": 3, "high": 4, "low": 2, "close": 3.5, "volume": 0, "closed": False},
@@ -151,7 +151,7 @@ def test_redis_snapshot_exchange_reads_only_closed_sorted_candles():
         def fetch_ticker(self, symbol):
             return {"last": 2.5}
 
-    adapter = _RedisSnapshotExchange(TickerExchange(), FakeRedis(), "okx")
+    adapter = _RedisSnapshotExchange(TickerExchange(), FakeRedis(), "okx", clock_ms=lambda: 3000)
     rows = adapter.fetch_ohlcv("BTC/USDT", "4h", 10)
     assert [row[0] for row in rows] == [1000, 2000]
     assert rows[-1][4] == 2.5
@@ -305,7 +305,7 @@ def test_redis_directional_provider_does_not_recheck_hedge_venue_selection():
         "opportunity_id": "fixture",
         "eligible_venue_count": 1,
         "eligible_exchanges": ["okx"],
-        "market_data": {"candles": {"15m": []}},
+        "market_data": {"snapshot_timestamp_ms": now_ms - 100, "candles": {"15m": []}},
     }
 
     class FakeRedis:
