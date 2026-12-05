@@ -235,33 +235,47 @@ class PaperDirectionalRuntime:
             return report
 
     def reconcile(self) -> dict:
-        """Check durable paper orders/stops against simulated exposure."""
+        """Check durable paper orders/stops against aggregate simulated exposure."""
         issues = []
         for order_id, order in self.broker._orders.items():
             if order.order_id != order_id or order.filled_quantity < 0:
                 issues.append({"type": "ORDER_STATE_INVALID", "order_id": order_id})
             if order.filled_quantity > order.requested_quantity + 1e-9:
                 issues.append({"type": "ORDER_OVERFILLED", "order_id": order_id})
+
+        active_stops = {}
         for stop_id, stop in self.broker._stops.items():
             if stop.order_id != stop_id:
                 issues.append({"type": "STOP_ID_MISMATCH", "order_id": stop_id})
                 continue
             if stop.status.lower() != "open":
                 continue
-            if stop.side.lower() == "sell":
-                exposure = self.broker._spot_owned(
-                    stop.symbol, self.broker._spot_baselines.get(stop.symbol)
-                )
-            else:
-                exposure = self.broker.short_quantity(stop.symbol)
-            if stop.quantity > exposure + 1e-9:
+            key = (stop.symbol, stop.side.lower())
+            active_stops[key] = active_stops.get(key, 0.0) + stop.quantity
+
+        for (symbol, side), protected_quantity in active_stops.items():
+            try:
+                if side == "sell":
+                    exposure = self.broker._spot_owned(
+                        symbol, self.broker._spot_baselines.get(symbol)
+                    )
+                elif side == "buy":
+                    exposure = self.broker.short_quantity(symbol)
+                else:
+                    issues.append({
+                        "type": "STOP_SIDE_INVALID", "symbol": symbol, "side": side,
+                    })
+                    continue
+            except Exception as exc:
+                issues.append({
+                    "type": "STOP_EXPOSURE_UNAVAILABLE", "symbol": symbol,
+                    "side": side, "reason": str(exc),
+                })
+                continue
+            if protected_quantity > exposure + 1e-9:
                 issues.append({
                     "type": "STOP_EXCEEDS_EXPOSURE",
-                    "order_id": stop_id, "exposure": exposure,
-                    "stop_quantity": stop.quantity,
+                    "symbol": symbol, "side": side,
+                    "exposure": exposure, "stop_quantity": protected_quantity,
                 })
         return {"ready": not issues, "issues": issues}
-
-    def close(self):
-        """No persistent connection is held; provided for lifecycle symmetry."""
-        return None
