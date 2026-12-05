@@ -323,6 +323,41 @@ func (c *RESPClient) HIncrBy(ctx context.Context, key, field string, delta int64
 	return val, err
 }
 
+// AcquireRateLimit atomically consumes weighted tokens from a Redis-backed token bucket.
+// The bucket and cooldown keys are shared by Go Scanner and Python executor processes.
+func (c *RESPClient) AcquireRateLimit(ctx context.Context, key string, rate, burst, cost float64) (time.Duration, error) {
+	if rate <= 0 || burst <= 0 || cost <= 0 { return 0, errors.New("rate, burst and cost must be positive") }
+	const script = `local cooldown = redis.call('PTTL', KEYS[2])
+if cooldown > 0 then return cooldown end
+local tm = redis.call('TIME')
+local now = tonumber(tm[1]) * 1000 + math.floor(tonumber(tm[2]) / 1000)
+local vals = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+local tokens = tonumber(vals[1])
+local ts = tonumber(vals[2])
+local rate = tonumber(ARGV[1])
+local burst = tonumber(ARGV[2])
+local cost = tonumber(ARGV[3])
+if tokens == nil then tokens = burst end
+if ts == nil then ts = now end
+tokens = math.min(burst, tokens + math.max(0, now - ts) * rate / 1000)
+local wait = 0
+if tokens >= cost then tokens = tokens - cost else wait = math.ceil((cost - tokens) * 1000 / rate) end
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+redis.call('PEXPIRE', KEYS[1], math.max(1000, math.ceil(burst * 2000 / rate)))
+return wait`
+	_, waitMs, _, err := c.execCommand(ctx, "EVAL", script, "2", key, key+":cooldown",
+		strconv.FormatFloat(rate, 'f', 6, 64), strconv.FormatFloat(burst, 'f', 6, 64), strconv.FormatFloat(cost, 'f', 6, 64))
+	if err != nil { return 0, err }
+	if waitMs < 0 { waitMs = 0 }
+	return time.Duration(waitMs) * time.Millisecond, nil
+}
+
+// SetRateLimitCooldown publishes an exchange Retry-After cooldown to all processes.
+func (c *RESPClient) SetRateLimitCooldown(ctx context.Context, key string, duration time.Duration) error {
+	if duration <= 0 { return nil }
+	return c.SetTTL(ctx, key+":cooldown", "1", duration)
+}
+
 type SignalPublisher struct {
 	store            KVStore
 	dedupCooldown    time.Duration
