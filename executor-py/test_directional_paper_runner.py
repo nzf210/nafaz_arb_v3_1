@@ -226,3 +226,65 @@ def test_paper_directional_runner_reuses_production_sizing_but_replaces_live_exe
     assert store.position["quantity"] > 0
     assert runtime.spot_balance("BTC/USDT") == pytest.approx(store.position["quantity"])
     assert len(store.claimed) == 1
+
+
+def test_paper_directional_runner_routes_futures_short_to_paper_perpetual_adapter(tmp_path):
+    symbol = "BTC/USDT:USDT"
+    runtime = PaperDirectionalRuntime(
+        str(tmp_path / "paper-futures-runner.sqlite3"), {symbol: 100.0}
+    )
+    store, risk, redis = Store(), Risk(), Redis()
+    orchestrators = {
+        "spot": _orchestrator(runtime, store, risk, redis, "spot"),
+        "linear_perpetual": _orchestrator(runtime, store, risk, redis, "linear_perpetual"),
+    }
+    no_spot = MarketProvider(None)
+    short_signal = _signal(DirectionalAction.FUTURES_SHORT)
+    spot_component = {
+        "market_data_provider": no_spot,
+        "exchange_name": "paper-spot-a",
+        "market_type": "spot",
+        "execution_optimizer": Optimizer(),
+        "order_executor": ForbiddenLiveExecutor(),
+    }
+    spot_other = {
+        **spot_component,
+        "market_data_provider": MarketProvider(None),
+        "exchange_name": "paper-spot-b",
+    }
+    futures_component = {
+        "market_data_provider": MarketProvider(short_signal),
+        "exchange_name": "paper-futures-a",
+        "market_type": "linear_perpetual",
+        "execution_optimizer": Optimizer(),
+        "order_executor": ForbiddenLiveExecutor(),
+    }
+    futures_other = {
+        **futures_component,
+        "market_data_provider": MarketProvider(short_signal),
+        "exchange_name": "paper-futures-b",
+    }
+    runner = PaperDirectionalRunner(
+        ["BTC/USDT"],
+        DirectionalRunnerConfig(0.02, 2.0),
+        {
+            DirectionalAction.SPOT_LONG: spot_component,
+            DirectionalAction.FUTURES_SHORT: futures_component,
+        },
+        RiskSnapshots(), Constraints(), redis, orchestrators, store,
+        symbol_routes={"BTC/USDT": {
+            DirectionalAction.SPOT_LONG: "BTC/USDT",
+            DirectionalAction.FUTURES_SHORT: symbol,
+        }},
+        spot_candidates=(spot_component, spot_other),
+        futures_candidates=(futures_component, futures_other),
+    )
+
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert results[0].status == "PROTECTED"
+    assert store.position["strategy_type"] == "FUTURES_SHORT"
+    assert store.position["market_type"] == "linear_perpetual"
+    assert store.position["side"] == "SHORT"
+    assert runtime.short_quantity(symbol) == pytest.approx(store.position["quantity"])
+    assert store.position["exchange_stop_order_id"]
