@@ -137,6 +137,72 @@ class PaperDirectionalOrchestrator:
             self.market_type, record["symbol"], spec[1], quantity,
             execution_plan, client_order_id,
         )
+        if order.status == "open":
+            order = self.runtime.cancel_entry(
+                self.market_type, order.order_id, record["symbol"]
+            )
+
+        filled = float(order.filled_quantity)
+        if not math.isfinite(filled) or filled < 0 or filled > quantity + 1e-9:
+            self.position_manager.transition(
+                position_id, PositionState.EMERGENCY_EXIT,
+                {"reason": "paper_entry_fill_quantity_invalid"},
+            )
+            emergency = self.exit_manager.retry_emergency_exit(position_id)
+            return {"position_id": position_id, "status": emergency.status, "emergency_exit": emergency}
+
+        if filled <= 0:
+            persisted = self.db_store.upsert_directional_order({
+                "position_id": position_id,
+                "exchange": "paper",
+                "exchange_order_id": order.order_id,
+                "client_order_id": client_order_id,
+                "order_role": "ENTRY",
+                "side": order.side,
+                "order_type": order.order_type,
+                "requested_qty": quantity,
+                "filled_qty": 0.0,
+                "reduce_only": False,
+                "trigger_price": None,
+                "status": order.status,
+                "raw_response": order.raw_response,
+            })
+            if not persisted:
+                self.position_manager.transition(
+                    position_id, PositionState.EMERGENCY_EXIT,
+                    {"reason": "paper_unfilled_entry_order_persistence_failed"},
+                )
+                return {"position_id": position_id, "status": PositionState.EMERGENCY_EXIT.value}
+            self.position_manager.cancel_position(
+                position_id, self.risk_manager, {"reason": "paper_entry_not_filled"}
+            )
+            return {"position_id": position_id, "status": PositionState.CANCELLED.value, "order": order}
+
+        # Persist exposure before order bookkeeping so a bookkeeping failure can
+        # still be recovered by the emergency-close path using the known quantity.
+        entry_price = order.average_price
+        updates = {
+            "quantity": filled,
+            "protection_status": "PENDING",
+            "notional_usdt": filled * float(entry_price) if entry_price is not None else 0.0,
+        }
+        if entry_price is not None:
+            if not math.isfinite(float(entry_price)) or float(entry_price) <= 0:
+                entry_price = None
+            else:
+                updates["entry_price"] = float(entry_price)
+        if not self.db_store.update_directional_position(position_id, updates):
+            self.position_manager.transition(
+                position_id, PositionState.EMERGENCY_EXIT,
+                {"reason": "paper_entry_fill_state_persistence_failed", "filled_quantity": filled},
+            )
+            emergency = self.exit_manager.retry_emergency_exit(position_id)
+            return {"position_id": position_id, "status": emergency.status, "emergency_exit": emergency}
+
+        self.position_manager.transition(
+            position_id, PositionState.POSITION_OPEN,
+            {"filled_quantity": filled, "entry_price": entry_price, "order_id": order.order_id},
+        )
         persisted = self.db_store.upsert_directional_order({
             "position_id": position_id,
             "exchange": "paper",
@@ -146,7 +212,7 @@ class PaperDirectionalOrchestrator:
             "side": order.side,
             "order_type": order.order_type,
             "requested_qty": quantity,
-            "filled_qty": order.filled_quantity,
+            "filled_qty": filled,
             "reduce_only": False,
             "trigger_price": None,
             "status": order.status,
@@ -157,50 +223,45 @@ class PaperDirectionalOrchestrator:
                 position_id, PositionState.EMERGENCY_EXIT,
                 {"reason": "paper_entry_order_persistence_failed"},
             )
-            return {"position_id": position_id, "status": PositionState.EMERGENCY_EXIT.value}
+            emergency = self.exit_manager.retry_emergency_exit(position_id)
+            return {"position_id": position_id, "status": emergency.status, "emergency_exit": emergency}
 
-        filled = float(order.filled_quantity)
-        if filled <= 0:
-            if order.status == "open":
-                self.runtime.cancel_entry(self.market_type, order.order_id, record["symbol"])
-            self.position_manager.cancel_position(
-                position_id, self.risk_manager, {"reason": "paper_entry_not_filled"}
-            )
-            return {"position_id": position_id, "status": PositionState.CANCELLED.value, "order": order}
-
-        if order.status == "open":
-            self.runtime.cancel_entry(self.market_type, order.order_id, record["symbol"])
-        entry_price = order.average_price
-        if entry_price is None or not math.isfinite(float(entry_price)) or float(entry_price) <= 0:
+        if entry_price is None:
             self.position_manager.transition(
                 position_id, PositionState.EMERGENCY_EXIT,
                 {"reason": "paper_entry_fill_price_unavailable"},
             )
-            return {"position_id": position_id, "status": PositionState.EMERGENCY_EXIT.value, "order": order}
+            emergency = self.exit_manager.retry_emergency_exit(position_id)
+            return {"position_id": position_id, "status": emergency.status, "emergency_exit": emergency}
 
-        updates = {
-            "quantity": filled,
-            "entry_price": float(entry_price),
-            "protection_status": "PENDING",
-        }
-        if not self.db_store.update_directional_position(position_id, updates):
-            self.position_manager.transition(
-                position_id, PositionState.EMERGENCY_EXIT,
-                {"reason": "paper_entry_fill_state_persistence_failed"},
-            )
-            return {"position_id": position_id, "status": PositionState.EMERGENCY_EXIT.value, "order": order}
-
-        self.position_manager.transition(
-            position_id, PositionState.POSITION_OPEN,
-            {"filled_quantity": filled, "entry_price": float(entry_price), "order_id": order.order_id},
-        )
         self.position_manager.transition(position_id, PositionState.PROTECTION_PENDING)
-        protection = self.position_manager.protect_position(
-            position_id, self.protection_adapter, filled,
-            self._finite_positive(record.get("current_sl"), "current_sl"),
-            f"paper-stop-{position_id}",
-        )
+        try:
+            protection = self.position_manager.protect_position(
+                position_id, self.protection_adapter, filled,
+                self._finite_positive(record.get("current_sl"), "current_sl"),
+                f"paper-stop-{position_id}",
+            )
+        except Exception as exc:
+            current = self.position_manager._load_position(position_id)
+            if current["status"] != PositionState.EMERGENCY_EXIT.value:
+                self.position_manager.transition(
+                    position_id, PositionState.EMERGENCY_EXIT,
+                    {"reason": f"paper_protection_exception:{exc}"},
+                )
+            emergency = self.exit_manager.retry_emergency_exit(position_id)
+            return {
+                "position_id": position_id,
+                "status": emergency.status,
+                "emergency_exit": emergency,
+            }
+
         current = self.position_manager._load_position(position_id)
+        emergency = None
+        if current["status"] == PositionState.EMERGENCY_EXIT.value:
+            emergency = self.exit_manager.retry_emergency_exit(position_id)
+            current = self.position_manager._load_position(position_id) if emergency.status != "CLOSED" else {
+                "status": PositionState.CLOSED.value
+            }
         return {
             "position_id": position_id,
             "status": current["status"],
@@ -208,6 +269,7 @@ class PaperDirectionalOrchestrator:
             "entry_price": float(entry_price),
             "entry_order_id": order.order_id,
             "protection": protection,
+            "emergency_exit": emergency,
         }
 
     def process_exit_update(
