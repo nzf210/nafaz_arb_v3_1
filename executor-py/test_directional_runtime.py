@@ -134,7 +134,7 @@ def _runtime_config():
             "passive_offset_ticks": 0,
         },
         "runtime": {
-            "scan_interval_seconds": 900, "monitor_interval_seconds": 300,
+            "scan_interval_seconds": 60, "monitor_interval_seconds": 300,
             "reconcile_interval_seconds": 60,
         },
     }
