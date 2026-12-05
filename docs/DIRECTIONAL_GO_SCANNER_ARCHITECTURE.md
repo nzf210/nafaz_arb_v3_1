@@ -85,7 +85,7 @@ alone is not enough.
 | \`directional:market:book:{exchange}:{symbol}\` | Normalized bids/asks, best bid/ask, mid-price, timestamp, eligibility | 15-second TTL; publish every 5 seconds |
 | \`directional:market:price:{exchange}:{symbol}\` | Best-bid/best-ask-derived mid-price reference and timestamp | 15-second TTL |
 | \`directional:opportunity:{exchange}:{symbol}\` | Versioned per-market OHLCV snapshot and eligibility metadata | 2-minute TTL; refresh every 60 seconds |
-| \`directional:opportunities:active\` | Bounded pool of cross-venue-eligible OHLCV snapshots | 2-minute TTL; refresh every 60 seconds |
+| \`directional:opportunities:active\` | Hedge-selected OHLCV snapshots for all active venue/market records, including single-venue analysis records | 2-minute TTL; refresh every 60 seconds |
 | \`directional:candidates\` | Best-effort candidate notification channel | Pub/Sub |
 | \`directional:candidate:{id}\` | Durable idempotent candidate record | Candidate TTL |
 | \`directional:candidate:latest:{exchange}:{symbol}\` | Authoritative latest candidate for Python polling | Candidate TTL |
