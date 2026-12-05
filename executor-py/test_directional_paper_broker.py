@@ -112,3 +112,17 @@ def test_paper_protection_rejects_exposure_overrun_and_non_reduce_only():
         protection.place_stop_market("BTC/USDT", "sell", 0.1, 90, False, "stop-3")
     with pytest.raises(ValueError, match="exceeds simulated exposure"):
         protection.place_stop_market("BTC/USDT", "sell", 0.2, 90, True, "stop-4")
+
+
+def test_paper_protection_stop_can_be_cancelled_and_cannot_trigger_afterward():
+    broker = PaperDirectionalBroker({"BTC/USDT": 100})
+    orders = PaperDirectionalOrderAdapter(broker, "spot")
+    protection = PaperDirectionalProtectionAdapter(broker, "spot")
+    orders.fetch_spot_base_balance("BTC/USDT")
+    orders.place_entry("BTC/USDT", "buy", 0.1, _market_plan(), "entry-cancel")
+    stop = protection.place_stop_market("BTC/USDT", "sell", 0.1, 90, True, "stop-cancel")
+
+    assert protection.cancel_stop_order(stop.order_id, "BTC/USDT") is True
+    assert protection.fetch_stop_order(stop.order_id, "BTC/USDT").status == "canceled"
+    assert broker.process_bar("BTC/USDT", 95, 96, 89, 91) == ()
+    assert broker.spot_balance("BTC/USDT") == pytest.approx(0.1)
