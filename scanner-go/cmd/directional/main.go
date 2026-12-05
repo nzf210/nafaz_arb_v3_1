@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,12 +33,30 @@ func main() {
 	redisAddr := flag.String("redis-addr", envOr("REDIS_ADDR", "127.0.0.1:6379"), "Redis address")
 	poll := flag.Duration("poll", 2*time.Second, "Opportunity Pool polling interval")
 	dryRun := flag.Bool("dry-run", true, "publish candidates only; never submit orders")
+	emaFast := flag.Int("ema-fast", envInt("DIRECTIONAL_EMA_FAST_PERIOD", 20), "4H screening EMA fast period; must match Python")
+	emaSlow := flag.Int("ema-slow", envInt("DIRECTIONAL_EMA_SLOW_PERIOD", 50), "4H screening EMA slow period; must match Python")
+	structureLookback := flag.Int("structure-lookback", envInt("DIRECTIONAL_STRUCTURE_LOOKBACK", 20), "minimum 1H history lookback")
+	volumeLookback := flag.Int("volume-lookback", envInt("DIRECTIONAL_VOLUME_LOOKBACK", 20), "minimum 15M history lookback")
+	minVolumeRatio := flag.Float64("minimum-volume-ratio", envFloat("DIRECTIONAL_MINIMUM_VOLUME_RATIO", 1.2), "screening volume threshold configuration")
+	maxSnapshotStaleness := flag.Duration("max-snapshot-staleness", envDuration("DIRECTIONAL_MAX_SNAPSHOT_STALENESS", 90*time.Second), "maximum Redis snapshot age")
+	maxCandleStaleness := flag.Duration("max-candle-staleness", envDuration("DIRECTIONAL_MAX_CANDLE_STALENESS", 0), "maximum candle age; zero uses two intervals")
+	candidateTTL := flag.Duration("candidate-ttl", envDuration("DIRECTIONAL_CANDIDATE_TTL", 20*time.Minute), "candidate lifetime")
+	maxCandleGap := flag.Float64("max-candle-gap-intervals", envFloat("DIRECTIONAL_MAX_CANDLE_GAP_INTERVALS", 2.0), "maximum adjacent candle timestamp gap in intervals")
 	flag.Parse()
 	if !*dryRun { log.Fatal("Directional scanner is analysis-only; order execution is not supported") }
 	if strings.TrimSpace(*redisAddr) == "" || *poll <= 0 { log.Fatal("invalid Redis address or poll interval") }
 
+	cfg := directional.DefaultConfig()
+	cfg.EMAFastPeriod, cfg.EMASlowPeriod = *emaFast, *emaSlow
+	cfg.StructureLookback, cfg.VolumeLookback = *structureLookback, *volumeLookback
+	cfg.MinimumVolumeRatio = *minVolumeRatio
+	cfg.MaxSnapshotStaleness, cfg.MaxCandleStaleness = *maxSnapshotStaleness, *maxCandleStaleness
+	cfg.CandidateTTL, cfg.MaxCandleGapIntervals = *candidateTTL, *maxCandleGap
+	evaluator := directional.Evaluator{Config: cfg}
+	if _, reason := evaluator.Evaluate(directional.Opportunity{}, time.Now()); reason != "invalid_opportunity_identity_or_clock" {
+		log.Fatalf("invalid Directional scanner configuration: %s", reason)
+	}
 	store := sink.NewRESPClient(*redisAddr, 3*time.Second)
-	evaluator := directional.Evaluator{Config: directional.DefaultConfig()}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.Printf("Directional Go scanner started; pool=%s channel=%s dry_run=true", directional.OpportunityPoolKey, directional.CandidateChannel)
@@ -148,4 +167,28 @@ func safeMetricField(value string) string {
 func envOr(key, fallback string) string {
 	if value := strings.TrimSpace(os.Getenv(key)); value != "" { return value }
 	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" { return fallback }
+	parsed, err := strconv.Atoi(value)
+	if err != nil { log.Fatalf("invalid %s: %v", key, err) }
+	return parsed
+}
+
+func envFloat(key string, fallback float64) float64 {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" { return fallback }
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil { log.Fatalf("invalid %s: %v", key, err) }
+	return parsed
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" { return fallback }
+	parsed, err := time.ParseDuration(value)
+	if err != nil { log.Fatalf("invalid %s: %v", key, err) }
+	return parsed
 }
