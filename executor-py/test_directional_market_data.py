@@ -166,3 +166,28 @@ def test_redis_directional_provider_requires_go_candidate_before_python_evaluati
     result = provider.evaluate("BTC/USDT")
     assert result.signal is None
     assert result.reason == "go_directional_candidate_missing"
+
+
+
+def test_redis_directional_provider_rejects_legacy_or_untrusted_candidate_schema():
+    import json
+
+    class FakeRedis:
+        def get(self, key):
+            assert key == "directional:candidate:latest:okx:BTC/USDT"
+            return json.dumps({
+                "schema_version": "directional.v1",
+                "exchange": "okx",
+                "symbol": "BTC/USDT",
+                "market_type": "spot",
+                "action": "SPOT_LONG",
+                # Missing screening stage and explicit Python validation requirement.
+            })
+
+    provider = RedisDirectionalMarketDataProvider(
+        FakeExchange(), FakeRedis(), "okx", "spot",
+        RegimeThresholds(10, 15, 25, 10), _config(),
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is None
+    assert result.reason == "go_directional_candidate_schema_or_stage_invalid"
