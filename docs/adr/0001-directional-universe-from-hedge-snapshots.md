@@ -9,8 +9,11 @@ profitability checks reject it or Hedge publishes no arbitrage signal.
 
 For every Hedge-selected base asset, the shared producer publishes available
 Directional-eligible Spot and linear USDT Futures market snapshots across all
-eligible venues. Directional still applies its own strategy rules and current
-multi-venue, data-freshness, account-route, balance, and risk checks. Static symbol lists and manually configured per-symbol routes are disabled;
+eligible venues. Directional trusts Hedge's venue-eligibility decision and does not repeat a
+minimum-venue-count gate when reading the shared pool. It still applies its own
+strategy confirmation (including synchronized signal-candle checks across
+candidate venues), data-freshness, account-route, balance, and risk checks.
+Static symbol lists and manually configured per-symbol routes are disabled;
 the runtime must use `universe_mode: hedge_shared` and derive its symbols and
 routes from the active Hedge pool.
 
