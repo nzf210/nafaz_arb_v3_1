@@ -13,6 +13,7 @@ class Store:
         self.orders = []
         self.pnl_events = []
         self.fail_stop_order = False
+        self.fail_entry_order = False
 
     def create_directional_position(self, position):
         if self.position is not None:
@@ -34,6 +35,8 @@ class Store:
         return True
 
     def upsert_directional_order(self, order):
+        if self.fail_entry_order and order.get("order_role") == "ENTRY":
+            return False
         if self.fail_stop_order and order.get("order_role") == "STOP_LOSS":
             return False
         self.orders.append(order)
@@ -332,3 +335,196 @@ def test_recovery_fails_closed_when_protective_stop_is_missing(tmp_path):
     assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
     assert any(item["type"] == "POSITION_RECOVERY_MISMATCH" for item in report["issues"])
     assert redis.get("core:kill_switch") is not None
+
+
+
+def _open_recovery_fixture(tmp_path, position_id="fault-injection-position"):
+    runtime = PaperDirectionalRuntime(
+        str(tmp_path / f"{position_id}.sqlite3"), {"BTC/USDT": 100.0}
+    )
+    store, risk, redis = Store(), Risk(), Redis()
+    orchestrator = PaperDirectionalOrchestrator(
+        runtime, store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        clock_ms=lambda: 1234567890000,
+    )
+    result = orchestrator.open_from_signal(
+        {
+            "position_id": position_id,
+            "risk_group_id": position_id,
+            "strategy_type": "SPOT_LONG",
+            "market_type": "spot",
+            "symbol": "BTC/USDT",
+            "side": "LONG",
+            "risk_budget_usdt": 2.0,
+            "entry_price": 100.0,
+            "current_sl": 90.0,
+            "tp1_price": 108.0,
+            "tp2_price": 115.0,
+            "tp1_hit": False,
+            "trailing_active": False,
+            "realized_pnl_usdt": 0.0,
+            "exit_fee_usdt": 0.0,
+        },
+        quantity=0.5,
+        execution_plan=ExecutionPlan(True, "MARKET", "BUY", 0.5, None, "paper"),
+        group_budget_usdt=2.0,
+        risk_amount_usdt=2.0,
+        notional_usdt=50.0,
+        client_order_id=f"{position_id}-entry",
+    )
+    return runtime, store, risk, redis, orchestrator, result
+
+
+def test_fault_injection_entry_fill_before_position_quantity_persisted_halts_on_restart(tmp_path):
+    runtime, store, risk, redis, first, _ = _open_recovery_fixture(
+        tmp_path, "fault-entry-before-position"
+    )
+    submit_entry = runtime.submit_entry
+
+    def fill_then_crash(*args, **kwargs):
+        submit_entry(*args, **kwargs)
+        raise RuntimeError("simulated process crash after broker fill")
+
+    runtime.submit_entry = fill_then_crash
+    # Re-create the state from before entry submission, since the fixture opens
+    # a protected position; the crash simulation uses a fresh position/store.
+    runtime2 = PaperDirectionalRuntime(
+        str(tmp_path / "entry-crash.sqlite3"), {"BTC/USDT": 100.0}
+    )
+    store2, risk2, redis2 = Store(), Risk(), Redis()
+    first2 = PaperDirectionalOrchestrator(
+        runtime2, store2, risk2, redis2, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    position = {
+        "position_id": "entry-fill-crash",
+        "risk_group_id": "entry-fill-crash",
+        "strategy_type": "SPOT_LONG",
+        "market_type": "spot",
+        "symbol": "BTC/USDT",
+        "side": "LONG",
+        "risk_budget_usdt": 2.0,
+        "entry_price": 100.0,
+        "current_sl": 90.0,
+        "tp1_price": 108.0,
+        "tp2_price": 115.0,
+        "tp1_hit": False,
+        "trailing_active": False,
+        "realized_pnl_usdt": 0.0,
+        "exit_fee_usdt": 0.0,
+    }
+    submit = runtime2.submit_entry
+
+    def crash_after_fill(*args, **kwargs):
+        submit(*args, **kwargs)
+        raise RuntimeError("simulated crash after durable broker fill")
+
+    runtime2.submit_entry = crash_after_fill
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        first2.open_from_signal(
+            position, quantity=0.5,
+            execution_plan=ExecutionPlan(True, "MARKET", "BUY", 0.5, None, "paper"),
+            group_budget_usdt=2.0, risk_amount_usdt=2.0,
+            notional_usdt=50.0, client_order_id="entry-fill-crash-order",
+        )
+
+    restarted = PaperDirectionalOrchestrator(
+        PaperDirectionalRuntime(str(tmp_path / "entry-crash.sqlite3")),
+        store2, risk2, redis2, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    report = restarted.recover()
+    assert report["ready"] is False
+    assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
+    assert any("does not match DB quantity" in item["reason"] for item in report["issues"])
+
+
+def test_fault_injection_entry_fill_but_order_record_missing_emergency_closes(tmp_path):
+    runtime = PaperDirectionalRuntime(
+        str(tmp_path / "entry-order-record-failure.sqlite3"), {"BTC/USDT": 100.0}
+    )
+    store, risk, redis = Store(), Risk(), Redis()
+    store.fail_entry_order = True
+    orchestrator = PaperDirectionalOrchestrator(
+        runtime, store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    result = orchestrator.open_from_signal(
+        {
+            "position_id": "entry-order-record-failure",
+            "risk_group_id": "entry-order-record-failure",
+            "strategy_type": "SPOT_LONG",
+            "market_type": "spot",
+            "symbol": "BTC/USDT",
+            "side": "LONG",
+            "risk_budget_usdt": 2.0,
+            "entry_price": 100.0,
+            "current_sl": 90.0,
+            "tp1_price": 108.0,
+            "tp2_price": 115.0,
+            "tp1_hit": False,
+            "trailing_active": False,
+            "realized_pnl_usdt": 0.0,
+            "exit_fee_usdt": 0.0,
+        },
+        quantity=0.5,
+        execution_plan=ExecutionPlan(True, "MARKET", "BUY", 0.5, None, "paper"),
+        group_budget_usdt=2.0,
+        risk_amount_usdt=2.0,
+        notional_usdt=50.0,
+        client_order_id="entry-order-record-failure-client",
+    )
+    assert result["status"] == PositionState.CLOSED.value
+    assert result["emergency_exit"].status == "CLOSED"
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.0)
+    assert risk.released == ["entry-order-record-failure"]
+
+
+def test_fault_injection_stop_placed_but_position_not_marked_protected_halts(tmp_path):
+    runtime, store, risk, redis, first, result = _open_recovery_fixture(
+        tmp_path, "stop-status-crash"
+    )
+    assert result["status"] == PositionState.PROTECTED.value
+    store.position["status"] = PositionState.PROTECTION_PENDING.value
+    store.position["protection_status"] = "PENDING"
+    store.position["exchange_stop_order_id"] = None
+
+    restarted = PaperDirectionalOrchestrator(
+        PaperDirectionalRuntime(str(tmp_path / "stop-status-crash.sqlite3")),
+        store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    report = restarted.recover()
+    assert report["ready"] is False
+    assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
+    assert any(
+        "not in a verified protected state" in item["reason"]
+        for item in report["issues"]
+    )
+
+
+def test_fault_injection_failed_emergency_exit_never_resumes_unprotected_after_restart(tmp_path):
+    runtime, store, risk, redis, first, result = _open_recovery_fixture(
+        tmp_path, "emergency-exit-restart"
+    )
+    assert result["status"] == PositionState.PROTECTED.value
+    stop_id = store.position["exchange_stop_order_id"]
+    assert runtime.cancel_stop("spot", stop_id, "BTC/USDT") is True
+    store.position["status"] = PositionState.EMERGENCY_EXIT.value
+    store.position["protection_status"] = "FAILED"
+    store.position["exchange_stop_order_id"] = None
+
+    restarted = PaperDirectionalOrchestrator(
+        PaperDirectionalRuntime(str(tmp_path / "emergency-exit-restart.sqlite3")),
+        store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    report = restarted.recover()
+    assert report["ready"] is False
+    assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
+    assert any(
+        "not in a verified protected state" in item["reason"]
+        for item in report["issues"]
+    )
+    assert restarted.runtime.spot_balance("BTC/USDT") == pytest.approx(0.5)
