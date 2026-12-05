@@ -327,10 +327,10 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-003 | Hedge route orderbook freshness | Existing Hedge fast polling and 2.5-second freshness contract are unchanged |
 | SHARED-004 | Additional Directional orderbooks | Same Hedge scanner adapters refresh Hedge-selected assets not already covered by Hedge streams every 10 seconds |
 | SHARED-005 | Redis orderbook publication | Shared books publish every 5 seconds with 15-second TTL and timestamp checks |
-| SHARED-006 | Spot eligibility | A Spot pair is eligible only when active on at least two configured, connected CEXs |
-| SHARED-007 | Futures eligibility | A linear USDT-settled Futures contract is eligible only when active on at least two CEXs; Spot availability cannot satisfy Futures eligibility |
+| SHARED-006 | Spot execution eligibility | Go analysis may screen a Hedge-selected one-venue Spot asset; Python entry requires at least two active connected CEXs |
+| SHARED-007 | Futures execution eligibility | Go analysis may screen a Hedge-selected one-venue linear USDT Futures asset; Python entry requires at least two active CEXs; Spot availability cannot satisfy Futures eligibility |
 | SHARED-008 | Symbol/contract mapping | Raw market ID, canonical symbol, market type, quote/settlement, and contract properties must agree |
-| SHARED-009 | Hedge-selected universe | Only bases in Hedge MatchResult.MatchedBaseAssets are published; Hedge profitability rejection does not remove them; all eligible venues/market types for selected bases are included |
+| SHARED-009 | Hedge-selected universe | Only bases in Hedge MatchResult.MatchedBaseAssets are published; Hedge profitability rejection does not remove them; all active venue/market-type records are included, even if one venue only |
 | SHARED-010 | One venue has stale/missing orderbook or OHLCV | That venue is rejected; fewer than two execution-ready venues means no new entry |
 | SHARED-011 | Different venue signal-candle timestamps | Do not combine venues with mismatched signal candles; no entry |
 | SHARED-012 | Shared Redis schema, malformed JSON, wrong symbol/venue/type | Consumer rejects the snapshot and fails closed |
