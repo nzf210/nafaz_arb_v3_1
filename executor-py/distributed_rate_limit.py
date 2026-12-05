@@ -105,11 +105,13 @@ class SharedRateLimiter:
 
     def acquire(self, scope: str, cost: float = 1.0) -> None:
         rate = _rate(self.exchange, scope)
+        request_cost = max(0.01, float(cost))
+        bucket_capacity = max(rate, request_cost)
         key = _quota_key(self.exchange, scope)
         while True:
             try:
                 wait_ms = int(self.redis.eval(_TOKEN_BUCKET_LUA, 2, key, key + ":cooldown",
-                                              rate, rate, max(0.01, float(cost))))
+                                              rate, bucket_capacity, request_cost))
             except Exception:
                 # Redis outage: CCXT's built-in per-client limiter remains active.
                 logger.warning("Shared API limiter unavailable for %s/%s; using CCXT local limiter",

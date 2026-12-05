@@ -74,6 +74,16 @@ class DistributedRateLimitTests(unittest.TestCase):
         self.assertEqual(sleeps, [0.025])
         self.assertEqual(len(redis.calls), 2)
 
+    def test_large_request_cost_fits_bucket_capacity(self):
+        redis = FakeRedis([0])
+        limiter = SharedRateLimiter(redis, "mexc")
+        limiter.acquire("public", 25)
+
+        _, _, _, rate, burst, cost = redis.calls[0]
+        self.assertEqual(rate, 15.0)
+        self.assertEqual(burst, 25.0)
+        self.assertEqual(cost, 25.0)
+
     def test_ccxt_fetch2_is_wrapped(self):
         redis = FakeRedis([0])
         exchange = FakeExchange()
