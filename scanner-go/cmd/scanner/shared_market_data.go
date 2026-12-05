@@ -240,7 +240,7 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 	}
 	aggregates := make(map[string]aggregate)
 	for _, market := range eligibleSharedMarkets(snapshot) {
-		key := string(market.MarketType) + ":" + market.BaseAsset
+		key := string(market.MarketType) + ":" + market.BaseAsset + ":" + market.QuoteAsset
 		item := aggregates[key]
 		item.marketType = market.MarketType
 		item.baseAsset = market.BaseAsset
@@ -267,11 +267,11 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 			continue
 		}
 		counts[item.marketType]++
-		selectedBases[string(item.marketType)+":"+item.baseAsset] = true
+		selectedBases[string(item.marketType)+":"+item.baseAsset+":"+item.quoteAsset] = true
 	}
 	selected := make(map[string]bool)
 	for _, market := range eligibleSharedMarkets(snapshot) {
-		if selectedBases[string(market.MarketType)+":"+market.BaseAsset] {
+		if selectedBases[string(market.MarketType)+":"+market.BaseAsset+":"+market.QuoteAsset] {
 			selected[market.Exchange+":"+string(market.CanonSymbol)] = true
 		}
 	}
