@@ -377,18 +377,6 @@ def _open_recovery_fixture(tmp_path, position_id="fault-injection-position"):
 
 
 def test_fault_injection_entry_fill_before_position_quantity_persisted_halts_on_restart(tmp_path):
-    runtime, store, risk, redis, first, _ = _open_recovery_fixture(
-        tmp_path, "fault-entry-before-position"
-    )
-    submit_entry = runtime.submit_entry
-
-    def fill_then_crash(*args, **kwargs):
-        submit_entry(*args, **kwargs)
-        raise RuntimeError("simulated process crash after broker fill")
-
-    runtime.submit_entry = fill_then_crash
-    # Re-create the state from before entry submission, since the fixture opens
-    # a protected position; the crash simulation uses a fresh position/store.
     runtime2 = PaperDirectionalRuntime(
         str(tmp_path / "entry-crash.sqlite3"), {"BTC/USDT": 100.0}
     )
