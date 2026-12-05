@@ -236,3 +236,15 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "")
     main.main([])
     assert runtime.stopped is True
+
+
+def test_directional_runtime_auto_futures_requires_two_connected_cexs(monkeypatch):
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
+        "enabled": True,
+        "exchanges": {"spot_long": "okx", "futures_short": "auto"},
+    })
+    monkeypatch.setenv("CEX_SANDBOX", "true")
+    with pytest.raises(RuntimeError, match="automatic Futures selection requires at least two"):
+        main.start_directional_runtime(
+            object(), object(), {"okx": object()}, False
+        )
