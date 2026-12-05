@@ -19,8 +19,6 @@ import (
 )
 
 const (
-	maxPoolPayloadBytes = 8 << 20
-	maxPoolOpportunities = 1000
 	scannerHealthKey = "directional:scanner:health"
 	scannerMetricsKey = "directional:scanner:metrics"
 )
@@ -98,12 +96,12 @@ func scanOnce(ctx context.Context, store sink.KVStore, evaluator directional.Eva
 		if errors.Is(err, sink.ErrKeyNotFound) { return recordScanMetric(ctx, store, "empty_pools", 1) }
 		return err
 	}
-	if len(raw) > maxPoolPayloadBytes { return fmt.Errorf("opportunity pool exceeds %d-byte safety limit", maxPoolPayloadBytes) }
+	if len(raw) > directional.MaxOpportunityPoolBytes { return fmt.Errorf("opportunity pool exceeds %d-byte safety limit", directional.MaxOpportunityPoolBytes) }
 	var opportunities []directional.Opportunity
 	if err := json.Unmarshal([]byte(raw), &opportunities); err != nil { return fmt.Errorf("decode opportunity pool: %w", err) }
 	if opportunities == nil { return errors.New("opportunity pool must be a JSON array, not null") }
-	if len(opportunities) > maxPoolOpportunities {
-		return fmt.Errorf("opportunity pool has %d entries; limit is %d", len(opportunities), maxPoolOpportunities)
+	if len(opportunities) > directional.MaxOpportunityPoolEntries {
+		return fmt.Errorf("opportunity pool has %d entries; limit is %d", len(opportunities), directional.MaxOpportunityPoolEntries)
 	}
 	if err := recordScanMetric(ctx, store, "scan_cycles", 1); err != nil { return err }
 	if err := recordScanMetric(ctx, store, "opportunities_seen", int64(len(opportunities))); err != nil { return err }
