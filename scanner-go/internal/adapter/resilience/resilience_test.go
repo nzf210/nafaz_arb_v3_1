@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
