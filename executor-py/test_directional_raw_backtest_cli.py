@@ -52,6 +52,19 @@ def test_raw_cli_requires_funding_csv_for_perpetual():
     args = [
         "--symbol", "BTC/USDT:USDT", "--market-type", "linear_perpetual",
         "--ohlcv-4h", "4h.csv", "--ohlcv-1h", "1h.csv", "--ohlcv-15m", "15m.csv",
+        "--ema-fast-period", "5", "--ema-slow-period", "10",
+        "--adx-period", "3", "--atr-period", "3", "--slope-lookback", "2",
+        "--volume-lookback", "3", "--minimum-volume-ratio-15m", "1",
+        "--stop-buffer-atr", "0.5", "--cost-per-unit-usdt", "0.1",
+        "--minimum-net-reward-risk", "0.1",
+        "--adx-sideways-max", "10", "--adx-weak-min", "15",
+        "--adx-strong-min", "25", "--atr-pct-extreme-min", "10",
+        "--initial-equity-usdt", "1000", "--risk-pct", "0.01",
+        "--max-trade-risk-usdt", "10", "--max-daily-loss-usdt", "10",
+        "--fee-pct-per-side", "0.1", "--slippage-pct-per-side", "0.05",
+        "--funding-buffer-pct", "0", "--quantity-step", "0.001",
+        "--minimum-quantity", "0.001", "--minimum-notional-usdt", "5",
+        "--trailing-buffer-atr", "0.5",
     ]
     with pytest.raises(ValueError, match="--funding-csv is required"):
         cli.main(args)
