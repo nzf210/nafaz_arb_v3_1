@@ -254,26 +254,30 @@ def build_directional_runtime(
         component["symbol_routes"] = {
             base: route["spot_long"] for base, route in cfg["symbol_routes"].items()
         }
-        if auto_spot:
-            try:
-                if (exchange_name, "spot") not in balance_params:
-                    raise ValueError("explicit risk.balance_params entry is required for this Spot venue")
-                for base_symbol in cfg["symbols"]:
-                    market = routes[(exchange_name, "spot")].market(component["symbol_routes"][base_symbol])
-                    if not market or market.get("spot") is not True or market.get("active") is False:
-                        raise ValueError("spot market unavailable or inactive")
-                    constraints_provider.constraints(
-                        exchange_name, component["symbol_routes"][base_symbol], "spot", 1.0
-                    )
-            except Exception as exc:
-                logger.info("Skipping Spot LONG venue %s: %s", exchange_name, exc)
-                market_data_providers.pop((exchange_name, "spot"), None)
-                protection_adapters.pop((exchange_name, "spot"), None)
-                continue
+        try:
+            if (exchange_name, "spot") not in balance_params:
+                raise ValueError("explicit risk.balance_params entry is required for this Spot venue")
+            for base_symbol in cfg["symbols"]:
+                spot_symbol = component["symbol_routes"][base_symbol]
+                market = routes[(exchange_name, "spot")].market(spot_symbol)
+                if (
+                    not market or market.get("spot") is not True
+                    or market.get("active") is not True
+                    or str(market.get("quote") or "").upper() != "USDT"
+                ):
+                    raise ValueError("active USDT cash Spot market unavailable")
+                constraints_provider.constraints(
+                    exchange_name, spot_symbol, "spot", 1.0
+                )
+        except Exception as exc:
+            logger.info("Skipping Spot LONG venue %s: %s", exchange_name, exc)
+            market_data_providers.pop((exchange_name, "spot"), None)
+            protection_adapters.pop((exchange_name, "spot"), None)
+            continue
         spot_candidates.append(component)
 
-    if not spot_candidates:
-        raise RuntimeError("Spot LONG selection found no connected CEX with the configured active spot markets")
+    if len(spot_candidates) < 2:
+        raise RuntimeError("Spot LONG requires at least two connected CEXs with active USDT Spot markets and explicit balance parameters")
     runner_components[DirectionalAction.SPOT_LONG] = spot_candidates[0]
 
     futures_candidates = []
@@ -285,36 +289,33 @@ def build_directional_runtime(
             component["symbol_routes"] = {
                 base: route["futures_short"] for base, route in cfg["symbol_routes"].items()
             }
-            if auto_futures:
-                if (exchange_name, "linear_perpetual") not in balance_params:
-                    raise ValueError("explicit risk.balance_params entry is required for this Futures venue")
-                client = routes[(exchange_name, "linear_perpetual")]
-                for base_symbol in cfg["symbols"]:
-                    futures_symbol = component["symbol_routes"][base_symbol]
-                    market = client.market(futures_symbol)
-                    if (
-                        not market or market.get("swap") is not True
-                        or market.get("linear") is not True
-                        or market.get("active") is False
-                        or str(market.get("quote") or "").upper() != "USDT"
-                        or str(market.get("settle") or "").upper() != "USDT"
-                    ):
-                        raise ValueError(
-                            f"linear USDT-settled Futures contract unavailable: {futures_symbol}"
-                        )
-                    constraints_provider.constraints(
-                        exchange_name, futures_symbol, "linear_perpetual", 1.0
+            if (exchange_name, "linear_perpetual") not in balance_params:
+                raise ValueError("explicit risk.balance_params entry is required for this Futures venue")
+            client = routes[(exchange_name, "linear_perpetual")]
+            for base_symbol in cfg["symbols"]:
+                futures_symbol = component["symbol_routes"][base_symbol]
+                market = client.market(futures_symbol)
+                if (
+                    not market or market.get("swap") is not True
+                    or market.get("linear") is not True
+                    or market.get("active") is not True
+                    or str(market.get("quote") or "").upper() != "USDT"
+                    or str(market.get("settle") or "").upper() != "USDT"
+                ):
+                    raise ValueError(
+                        f"active linear USDT-settled Futures contract unavailable: {futures_symbol}"
                     )
+                constraints_provider.constraints(
+                    exchange_name, futures_symbol, "linear_perpetual", 1.0
+                )
             futures_candidates.append(component)
         except Exception as exc:
             logger.info("Skipping Futures SHORT venue %s: %s", exchange_name, exc)
             market_data_providers.pop((exchange_name, "linear_perpetual"), None)
             protection_adapters.pop((exchange_name, "linear_perpetual"), None)
 
-    if not futures_candidates:
-        raise RuntimeError("Futures SHORT selection found no connected CEX with the configured active linear USDT contracts")
-    if auto_futures and len(futures_candidates) < 2:
-        raise RuntimeError("automatic Futures SHORT selection requires at least two active linear USDT CEX contracts")
+    if len(futures_candidates) < 2:
+        raise RuntimeError("Futures SHORT requires at least two connected CEXs with active linear USDT contracts and explicit balance parameters")
     runner_components[DirectionalAction.FUTURES_SHORT] = futures_candidates[0]
 
     for base_symbol in cfg["symbols"]:
