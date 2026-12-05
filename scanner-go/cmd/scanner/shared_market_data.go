@@ -124,12 +124,6 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 		nowMs-r.lastSharedRegistryPublishMs >= directionalRegistryRefreshInterval.Milliseconds()
 	publishBooks := r.lastSharedBookPublishMs == 0 ||
 		nowMs-r.lastSharedBookPublishMs >= directionalBookPublishInterval.Milliseconds()
-	if publishRegistry {
-		r.lastSharedRegistryPublishMs = nowMs
-	}
-	if publishBooks {
-		r.lastSharedBookPublishMs = nowMs
-	}
 	r.poolMu.Unlock()
 	if !publishRegistry && !publishBooks {
 		return
@@ -143,6 +137,9 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 		} else if err := r.OpportunityStore.SetTTL(ctx, directionalMarketRegistryKey, string(raw), directionalRegistryTTL); err != nil {
 			logJSON("error", "publish shared market registry failed", map[string]any{"error": err.Error()})
 		} else {
+			r.poolMu.Lock()
+			r.lastSharedRegistryPublishMs = nowMs
+			r.poolMu.Unlock()
 			logJSON("info", "shared market registry refreshed", map[string]any{"markets": len(snapshot.Markets)})
 		}
 	}
@@ -206,6 +203,9 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 		_ = r.OpportunityStore.SetTTL(ctx, priceKey, string(pricePayload), directionalBookTTL)
 		published++
 	}
+	r.poolMu.Lock()
+	r.lastSharedBookPublishMs = nowMs
+	r.poolMu.Unlock()
 	if published > 0 {
 		logJSON("debug", "shared market orderbooks refreshed", map[string]any{"published": published})
 	}
