@@ -216,6 +216,7 @@ def test_paper_directional_runner_reuses_production_sizing_but_replaces_live_exe
         }},
         spot_candidates=(spot_base, spot_other),
         futures_candidates=(futures_base, futures_other),
+        universe_mode="configured",
     )
 
     results = runner.scan_once()
