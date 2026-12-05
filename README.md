@@ -398,9 +398,12 @@ rate limit.
 ## Directional Trading v1 — shared market-data source
 
 Directional consumes **market-data snapshots produced by the existing Hedge Go
-scanner**. This is data-source reuse only: Directional does not consume Hedge
-arbitrage signals, route decisions, or strategy-specific rejection outcomes,
-and it does not add arbitrage behavior to the Directional runtime.
+scanner** and uses the Hedge route matcher's `MatchedBaseAssets` as its only
+default asset universe. This is structural asset selection from active markets,
+healthy exchanges, and enabled route policies—not a profitable-arbitrage
+signal. A selected asset remains available to Directional even if Hedge does
+not publish a profitable arbitrage signal. Directional does not consume Hedge
+arbitrage signals or funding/basis profitability rejection outcomes.
 
 The default Compose stack starts:
 
@@ -433,11 +436,12 @@ no separate Directional market-data collector.
 
 Spot and linear USDT Futures eligibility are evaluated independently. A
 market must be active on at least two connected CEXs of the same market type.
-The producer selects a bounded common universe and publishes every eligible
-venue for each selected asset. Directional ranks venues using these shared
-orderbooks and 5M candles, then refreshes live data from the selected CEX as a
-final pre-order check. If fewer than two venues have fresh, valid data, the
-entry is rejected.
+The producer publishes Directional snapshots only for base assets in Hedge's
+current `MatchedBaseAssets` set and includes every eligible venue for each
+selected asset. It does not independently add top-volume assets. Directional
+ranks venues using shared orderbooks and 5M candles, then refreshes live data
+from the selected CEX as a final pre-order check. If fewer than two venues have
+fresh, valid data, the entry is rejected.
 
 `universe_mode: hedge_shared` is the configuration-template default and the
 fallback for older enabled configs. It lets Python derive symbols and
