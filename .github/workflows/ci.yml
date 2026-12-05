@@ -18,15 +18,33 @@ jobs:
   go-tests:
     name: Go scanner tests
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TEST_REDIS_ADDR: 127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
           cache-dependency-path: scanner-go/go.sum
-      - name: Run Go tests with coverage
+      - name: Verify Go formatting
         working-directory: scanner-go
-        run: go test ./... -coverprofile=coverage.out
+        run: test -z "$(gofmt -l $(find . -name '*.go'))"
+      - name: Run Go static analysis
+        working-directory: scanner-go
+        run: go vet ./...
+      - name: Run Go tests with race detection and coverage
+        working-directory: scanner-go
+        run: go test -race ./... -coverprofile=coverage.out
       - name: Upload Go coverage report
         if: always()
         uses: actions/upload-artifact@v4
