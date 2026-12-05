@@ -113,8 +113,10 @@ Directional. It takes the base assets selected by Hedge's route matcher and
 includes all Directional-eligible venue/market records for those bases. This
 prevents Directional from scanning assets that Hedge did not select while
 preserving assets whose Hedge funding/basis result is not profitable. The pool
-remains bounded by Hedge's matched route universe and the existing venue and
-market-type eligibility checks.
+is not silently truncated: it must fit the Directional consumer safety limits
+of 1,000 records and 8 MiB. If either limit is exceeded, the active pool is
+cleared and Directional fails closed; deployment requires confirming the live
+Hedge-selected universe fits these limits.
 
 The producer uses bounded concurrency and the exchange adapters' configured
 rate limits. If data is missing, stale, future-dated, crossed, or malformed,
