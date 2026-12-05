@@ -71,11 +71,12 @@ A shared market-registry record includes the eligible venue count and sorted
 eligible exchange names. The OHLCV pool includes every active venue/market
 record for Hedge-selected assets, including a one-venue record, so the Go
 Directional scanner can still screen and predict direction for that asset.
-The venue count is carried as metadata. The Python execution path fails closed
-unless at least two venues for the same market type pass active-contract,
-explicit balance-parameter, fresh-orderbook, execution-cost, and
-same-signal-candle checks before one venue can be selected. A registry count
-alone is not enough.
+Venue eligibility is decided by Hedge and is not recounted or revalidated
+by Directional or Python Executor. Directional's separate strategy
+confirmation requires valid synchronized signals from its candidate venues
+for the same signal candle; this is a strategy-correctness check, not a second
+Hedge venue-eligibility gate. Data freshness, account-route, balance, risk,
+execution-cost, and live order preflight checks remain in force.
 
 ## Redis contract
 
