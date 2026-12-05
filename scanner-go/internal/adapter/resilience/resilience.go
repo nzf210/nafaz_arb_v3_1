@@ -32,7 +32,7 @@ const (
 )
 
 // RateLimiter implements a simple token-bucket rate limiter using stdlib only.
-// ponytail: single-process in-memory token bucket; upgrade to distributed/sliding window if multi-instance scanner shares IP quota.
+// Local token bucket remains the fallback when the shared Redis coordinator is unavailable.
 type RateLimiter struct {
 	mu         sync.Mutex
 	rps        float64
@@ -336,7 +336,7 @@ func (c *Client) GetJSON(ctx context.Context, url string) ([]byte, int, error) {
 func (c *Client) sharedKey() string {
 	name := c.exchange
 	if name == "" { name = "unknown" }
-	return "nafaz:rl:v1:" + name + ":public"
+	return "nafaz:rl:v1:" + name + ":public:ip"
 }
 
 // waitSharedRateLimit coordinates public market-data requests across Go and Python processes.
