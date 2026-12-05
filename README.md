@@ -355,6 +355,46 @@ podman compose up --build -d
 podman compose exec executor python main.py --preflight
 ```
 
+## Exchange API rate-limit protection
+
+Go Hedge Scanner and Python CCXT executor now coordinate request budgets through
+Redis, while retaining their existing local limiters (including CCXT
+`enableRateLimit`) as a fallback safety layer.
+
+- Public market-data requests share the same per-CEX/IP token bucket across Go
+  and Python. The Go bucket uses each exchange's `rate_limit_rps` setting
+  (currently 15 RPS in `configs/exchanges.yaml`); Python defaults to 15 RPS.
+- Python private-account and order requests use separate account-scoped buckets.
+  Configure a stable, non-secret `RATE_LIMIT_ACCOUNT_ID` identically on every
+  executor process that uses the same CEX account.
+- Override Python budgets with `RATE_LIMIT_OKX_PUBLIC_RPS`,
+  `RATE_LIMIT_OKX_PRIVATE_RPS`, `RATE_LIMIT_OKX_ORDER_RPS` (and corresponding
+  BYBIT/MEXC variables). Generic defaults are
+  `CEX_RATE_LIMIT_RPS=15`, `CEX_PRIVATE_RATE_LIMIT_RPS=5`, and
+  `CEX_ORDER_RATE_LIMIT_RPS=2`. Exchange-specific documented limits should
+  be configured conservatively; endpoint weights are taken from CCXT request
+  cost metadata when available.
+- HTTP 429 responses honor numeric or HTTP-date `Retry-After` values and
+  publish a shared cooldown. When the header is absent, Go broadcasts an
+  exponential fallback cooldown; Python records a cooldown when CCXT exposes
+  the response header.
+- Redis counters are stored under
+  `nafaz:rl:metrics:v1:<exchange>:<scope>` with `requests`,
+  `throttled`, and `rate_limited` fields.
+
+The Go process reads `REDIS_ADDR` (or `RATE_LIMIT_REDIS_ADDR`) and optional
+`REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS`, and
+`REDIS_TLS_SERVER_NAME`. Python uses its configured `REDIS_URL`. Both must
+point to the same Redis deployment for cross-process coordination.
+
+If Redis is unavailable, Go falls back to its local token bucket and Python
+falls back to CCXT's per-client limiter; this preserves scanner availability
+but does **not** provide a shared cross-process quota during the outage. Treat
+Redis health as part of exchange API protection readiness. Exchange limits vary
+by endpoint, account, and IP; these configurable budgets are conservative
+application controls, not a claim that every CEX endpoint has one universal
+rate limit.
+
 ## Directional Trading v1 — shared market-data source
 
 Directional consumes **market-data snapshots produced by the existing Hedge Go
