@@ -14,7 +14,9 @@ The component supports:
 - deterministic market fills, optional fill-fraction injection, and limit
   orders that remain open until canceled when they are not marketable;
 - protective stop placement, verification-compatible normalized orders,
-  cancellation, and OHLC-bar stop triggering;
+  cancellation, and OHLC-bar stop triggering with a durable simulated fill order;
+- partial position reduction, full/partial close, open-entry cancellation, and
+  mark-price updates through persisted runtime operations;
 - client-order-ID idempotency for entry submission.
 
 ## Current boundary
@@ -27,11 +29,13 @@ receive production exchange clients. Its own SQLite ledger persists broker
 snapshots and runtime events and can recover state after process restart.
 `reconcile()` checks persisted orders and aggregate open-stop coverage against
 simulated exposure. This is paper-state reconciliation only; it does not
-validate real venue balances or exchange-side orders. The runtime does not yet
-integrate the production signal runner, position monitor, or exit manager, and
-does not model venue-specific fees, funding settlement schedules, queue
-priority, latency, market impact, exchange precision, liquidation, or every
-partial-fill/cancel race.
+validate real venue balances or exchange-side orders. The runtime does not yet integrate the production signal runner, position
+monitor, or exit manager, nor does it maintain the production PostgreSQL
+position/risk records. Its partial-exit and close methods are broker-level
+simulation primitives, not a complete strategy lifecycle. It does not model
+venue-specific fees, funding settlement schedules, queue priority, latency,
+market impact, exchange precision, liquidation, or every partial-fill/cancel
+race.
 
 The existing directional exit manager deliberately marks PnL incomplete when
 fee/funding provenance is missing. Do not interpret in-memory broker fills as
