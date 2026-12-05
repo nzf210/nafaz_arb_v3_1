@@ -331,4 +331,4 @@ def test_recovery_fails_closed_when_protective_stop_is_missing(tmp_path):
     assert report["ready"] is False
     assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
     assert any(item["type"] == "POSITION_RECOVERY_MISMATCH" for item in report["issues"])
-    assert redis.get("directional_kill_switch") is not None
+    assert redis.get("core:kill_switch") is not None
