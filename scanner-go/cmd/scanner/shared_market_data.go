@@ -259,8 +259,8 @@ func (r *Runner) shouldPollDirectionalBook(key string, nowMs int64) bool {
 func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engine.MatchResult) {
 	nowMs := time.Now().UnixMilli()
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
-	hegeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
-	hegeSelected := make(map[string]map[domain.CanonSymbol]bool)
+	hedgeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
+	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
 	for exchange, markets := range matchRes.PollingTargets {
 		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
 		for _, market := range markets {
