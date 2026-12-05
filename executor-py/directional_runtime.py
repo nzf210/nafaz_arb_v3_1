@@ -256,6 +256,8 @@ def build_directional_runtime(
         }
         if auto_spot:
             try:
+                if (exchange_name, "spot") not in balance_params:
+                    raise ValueError("explicit risk.balance_params entry is required for this Spot venue")
                 for base_symbol in cfg["symbols"]:
                     market = routes[(exchange_name, "spot")].market(component["symbol_routes"][base_symbol])
                     if not market or market.get("spot") is not True or market.get("active") is False:
@@ -284,6 +286,8 @@ def build_directional_runtime(
                 base: route["futures_short"] for base, route in cfg["symbol_routes"].items()
             }
             if auto_futures:
+                if (exchange_name, "linear_perpetual") not in balance_params:
+                    raise ValueError("explicit risk.balance_params entry is required for this Futures venue")
                 client = routes[(exchange_name, "linear_perpetual")]
                 for base_symbol in cfg["symbols"]:
                     futures_symbol = component["symbol_routes"][base_symbol]
