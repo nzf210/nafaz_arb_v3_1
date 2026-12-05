@@ -298,8 +298,16 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 	}
 	for _, market := range eligibleSharedMarkets(registrySnapshot) {
 		key := market.Exchange + ":" + string(market.CanonSymbol)
-		if !selected[key] || hedgeSelected[market.Exchange][market.CanonSymbol] {
+		if !selected[key] {
 			continue
+		}
+		if hedgeSelected[market.Exchange][market.CanonSymbol] {
+			if book, ok := r.Store.GetOrderBook(market.Exchange, market.CanonSymbol); ok && book != nil {
+				ageMs := nowMs - book.TimestampMs
+				if ageMs >= 0 && ageMs <= directionalBookMaxAge.Milliseconds() {
+					continue
+				}
+			}
 		}
 		ad := r.Adapters[market.Exchange]
 		if ad == nil || !r.shouldPollDirectionalBook(key, nowMs) {
