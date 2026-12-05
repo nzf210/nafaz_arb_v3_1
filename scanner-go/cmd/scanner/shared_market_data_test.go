@@ -54,6 +54,25 @@ func sharedTestRegistry() (*engine.MarketRegistry, []engine.ExchangeMeta) {
 	}
 }
 
+func TestDirectionalUniverseContainsOnlyHedgeSelectedAssets(t *testing.T) {
+	registry, exchanges := sharedTestRegistry()
+	snapshot := buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli())
+
+	// BTC is selected by Hedge's route matcher; ETH is present in the exchange
+	// registry but is not in the Hedge-selected base-asset list.
+	selected := hedgeSelectedSharedMarkets(snapshot, engine.MatchResult{
+		MatchedBaseAssets: []string{"BTC"},
+	})
+	if len(selected) != 4 {
+		t.Fatalf("expected all four eligible BTC venue/market records, got %d", len(selected))
+	}
+	for _, market := range selected {
+		if market.BaseAsset != "BTC" {
+			t.Fatalf("Directional received non-Hedge-selected asset: %+v", market)
+		}
+	}
+}
+ 
 func TestSharedMarketEligibilityIsIndependentForSpotAndFutures(t *testing.T) {
 	registry, exchanges := sharedTestRegistry()
 	snapshot := buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli())
