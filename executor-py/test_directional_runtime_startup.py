@@ -266,12 +266,17 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(
         def stop(self):
             self.stopped = True
 
+    telegram_bots = []
+
     class FakeTelegram:
         def __init__(self, **kwargs):
             self.send = lambda message: None
+            self.started = False
+            self.directional_runtime = None
+            telegram_bots.append(self)
 
         def start(self):
-            return None
+            self.started = True
 
     class FakeExecutor:
         def __init__(self, **kwargs):
@@ -308,7 +313,7 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(
     def forbidden_arbitrage_constructor(**kwargs):
         pytest.fail("Directional-only mode must not construct Arbitrage components")
 
-    monkeypatch.setattr(main, "TelegramBot", forbidden_arbitrage_constructor)
+    monkeypatch.setattr(main, "TelegramBot", FakeTelegram)
     monkeypatch.setattr(main, "DeltaNeutralExecutor", forbidden_arbitrage_constructor)
     monkeypatch.setattr(main, "SignalConsumer", forbidden_arbitrage_constructor)
     monkeypatch.setattr(main, "RiskWatchdog", forbidden_arbitrage_constructor)
@@ -316,6 +321,9 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(
     monkeypatch.setenv("DATABASE_URL", "")
     main.main([])
     assert runtime.stopped is True
+    assert len(telegram_bots) == 1
+    assert telegram_bots[0].started is True
+    assert telegram_bots[0].directional_runtime is runtime
 
 
 def test_directional_runtime_auto_futures_requires_two_connected_cexs(monkeypatch):
