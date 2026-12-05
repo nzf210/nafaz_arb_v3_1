@@ -11,9 +11,10 @@ checks reject it or publish no arbitrage signal. Directional does not consume
 Hedge arbitrage signals or Hedge profitability/rejection outcomes.
 
 The Hedge scanner's existing fast orderbook polling is preserved for Hedge's
-2.5-second freshness contract. Additional common-market books required by
-Directional are refreshed by the same scanner process, adapters, and StateStore;
-there is no second standalone market-data collector.
+2.5-second freshness contract. Additional books for Hedge-selected assets that
+are not already streamed/polled by Hedge are refreshed by the same scanner
+process, adapters, and StateStore; there is no second standalone market-data
+collector.
 
 ## End-to-end flow
 
@@ -102,7 +103,7 @@ controlled campaigns.
 | Market discovery / registry | 15 minutes |
 | OHLCV snapshot pool | 60 seconds |
 | Hedge route orderbooks | Existing fast polling; do not weaken Hedge freshness |
-| Additional Directional common-market orderbooks | 10 seconds |
+| Additional orderbooks for Hedge-selected Directional assets | 10 seconds |
 | Shared Redis orderbook publication | 5 seconds; 15-second TTL |
 | Go Directional candidate scan | 2 seconds by default |
 | Python Directional evaluation loop | 60 seconds configured; candidate polling may be sooner |
