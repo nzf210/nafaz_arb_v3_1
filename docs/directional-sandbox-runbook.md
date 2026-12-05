@@ -16,7 +16,7 @@ this runbook.
    placement, position queries, and conditional stop-market orders through the
    installed CCXT version. Unsupported protection fails closed; do not bypass it.
 3. Keep `universe_mode: hedge_shared` (the default, including for older enabled
-   configs) to follow the bounded common market pool published by Hedge. Use
+   configs) to follow the Hedge route-matched asset pool published by Hedge. Use
    `universe_mode: configured` only when symbols and both canonical market
    routes are intentionally pinned. Configure equity routes, per-venue balance
    parameters, risk percentage, per-trade
@@ -117,12 +117,13 @@ Start the stack with:
 | Redis shared orderbook publication | Every 5 seconds; 15-second TTL and timestamp freshness validation |
 | Directional Python scan loop | 60 seconds configured; candidate polling can run sooner |
 
-The shared universe is built from active market descriptors across configured,
-connected CEXs. Spot and linear USDT Futures are evaluated independently.
-An asset is published as Directional-eligible only when the same market type
-is active on at least two CEXs. The publisher selects a bounded top-20 common
-asset universe per market type by aggregated reported 24-hour volume, then
-publishes the records for every eligible venue for each selected asset.
+The shared universe is restricted to base assets in Hedge's current
+`MatchResult.MatchedBaseAssets` route-matcher result. This selection depends on
+active market availability, healthy configured CEXs, and enabled Hedge route
+policies, not on funding/basis profitability. For each selected base, Spot and
+linear USDT Futures eligibility are evaluated independently and records are
+published for every eligible venue. Directional must not add an independent
+top-volume asset universe.
 At runtime, at least two venues must also have explicit per-venue
 `risk.balance_params`, fresh shared books, valid market constraints, and the
 same signal-candle timestamp. The template uses `spot_long: auto` and
@@ -130,10 +131,12 @@ same signal-candle timestamp. The template uses `spot_long: auto` and
 multi-venue execution requirement.
 
 With `universe_mode: hedge_shared`, Python derives base assets and canonical
-Spot/Futures symbols from the current active opportunity pool on each scan.
-The bounded pool is refreshed by Hedge, so symbols do not need to be copied
-into the Directional configuration. Venue eligibility and execution checks
-still apply independently for each candidate.
+Spot/Futures symbols only from the current active pool published for Hedge
+route-matched base assets. This is Hedge's structural route selection, not its
+profitable-arbitrage output: a selected asset remains in the pool even when no
+profitable Hedge signal is emitted. Symbols do not need to be copied into the
+Directional configuration. Venue eligibility and execution checks still apply
+independently for each candidate.
 
 The Hedge scanner's existing fast orderbook polling is not slowed down. For
 additional Directional-eligible markets outside the Hedge route matrix, the
