@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,12 +98,10 @@ func scanOnce(ctx context.Context, store sink.KVStore, evaluator directional.Eva
 		return err
 	}
 	if len(raw) > directional.MaxOpportunityPoolBytes { return fmt.Errorf("opportunity pool exceeds %d-byte safety limit", directional.MaxOpportunityPoolBytes) }
-	var opportunities []directional.Opportunity
-	if err := json.Unmarshal([]byte(raw), &opportunities); err != nil { return fmt.Errorf("decode opportunity pool: %w", err) }
-	if opportunities == nil { return errors.New("opportunity pool must be a JSON array, not null") }
-	if len(opportunities) > directional.MaxOpportunityPoolEntries {
-		return fmt.Errorf("opportunity pool has %d entries; limit is %d", len(opportunities), directional.MaxOpportunityPoolEntries)
-	}
+	var snapshot directional.UniverseSnapshot
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil { return fmt.Errorf("decode Hedge universe snapshot: %w", err) }
+	opportunities, err := flattenUniverseSnapshot(snapshot, now, evaluator.Config.MaxSnapshotStaleness)
+	if err != nil { return err }
 	if err := recordScanMetric(ctx, store, "scan_cycles", 1); err != nil { return err }
 	if err := recordScanMetric(ctx, store, "opportunities_seen", int64(len(opportunities))); err != nil { return err }
 
@@ -140,6 +139,56 @@ func scanOnce(ctx context.Context, store sink.KVStore, evaluator directional.Eva
 		_ = recordScanMetric(ctx, store, "candidates_written", 1)
 	}
 	return nil
+}
+
+func flattenUniverseSnapshot(snapshot directional.UniverseSnapshot, now time.Time, maxAge time.Duration) ([]directional.Opportunity, error) {
+	if snapshot.SchemaVersion != directional.UniverseSchemaVersion {
+		return nil, fmt.Errorf("unsupported Hedge universe schema %q", snapshot.SchemaVersion)
+	}
+	if snapshot.Status != "ready" || snapshot.Version <= 0 || snapshot.GeneratedAtMs <= 0 {
+		return nil, errors.New("Hedge universe snapshot is not ready or has invalid version metadata")
+	}
+	generatedAt := time.UnixMilli(snapshot.GeneratedAtMs)
+	if generatedAt.After(now.Add(5 * time.Second)) {
+		return nil, errors.New("Hedge universe snapshot is future-dated")
+	}
+	if maxAge > 0 && now.Sub(generatedAt) > maxAge {
+		return nil, fmt.Errorf("Hedge universe snapshot is stale: age=%s limit=%s", now.Sub(generatedAt), maxAge)
+	}
+	if snapshot.Assets == nil {
+		return nil, errors.New("Hedge universe snapshot assets must be an object")
+	}
+	if snapshot.MarketCount < 0 || snapshot.MarketCount > directional.MaxOpportunityPoolEntries {
+		return nil, fmt.Errorf("Hedge universe market count %d exceeds safety limit", snapshot.MarketCount)
+	}
+	opportunities := make([]directional.Opportunity, 0, snapshot.MarketCount)
+	for base, markets := range snapshot.Assets {
+		if strings.TrimSpace(base) == "" || markets == nil {
+			return nil, errors.New("Hedge universe contains an empty asset or null market list")
+		}
+		for _, market := range markets {
+			if market.SchemaVersion != directional.SchemaVersion {
+				return nil, fmt.Errorf("asset %s contains unsupported market schema %q", base, market.SchemaVersion)
+			}
+			symbolBase := strings.SplitN(market.Symbol, "/", 2)[0]
+			if !strings.EqualFold(symbolBase, base) {
+				return nil, fmt.Errorf("market %s is stored under mismatched asset %s", market.Symbol, base)
+			}
+			opportunities = append(opportunities, market)
+		}
+	}
+	if len(opportunities) != snapshot.MarketCount {
+		return nil, fmt.Errorf("Hedge universe market count mismatch: metadata=%d actual=%d", snapshot.MarketCount, len(opportunities))
+	}
+	if len(opportunities) > directional.MaxOpportunityPoolEntries {
+		return nil, fmt.Errorf("Hedge universe has %d markets; limit is %d", len(opportunities), directional.MaxOpportunityPoolEntries)
+	}
+	sort.Slice(opportunities, func(i, j int) bool {
+		if opportunities[i].Exchange != opportunities[j].Exchange { return opportunities[i].Exchange < opportunities[j].Exchange }
+		if opportunities[i].Symbol != opportunities[j].Symbol { return opportunities[i].Symbol < opportunities[j].Symbol }
+		return opportunities[i].MarketType < opportunities[j].MarketType
+	})
+	return opportunities, nil
 }
 
 func recordScanMetric(ctx context.Context, store sink.KVStore, field string, delta int64) error {
