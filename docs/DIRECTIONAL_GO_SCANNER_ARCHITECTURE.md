@@ -43,3 +43,16 @@ The Hedge Go scanner now has an initial OHLCV publisher path that reads all disc
 5. Complete load, soak, chaos, and sandbox campaigns. CI unit tests alone do not constitute enterprise production approval.
 
 No live orders, production credentials, deployment, or merge are authorized by this change. The Go Directional scanner defaults to dry-run and refuses non-dry-run operation. Candidate records have a 20-minute TTL, while Python polls for candidates at up to 30-second intervals (or a shorter configured interval). Python entry OHLCV is Redis-backed; live CCXT market data remains in use for open-position monitoring and execution optimization. The shared market scanner's Hedge signal dry-run setting does not disable the Redis Opportunity Pool publisher when a Redis address is configured.
+
+## Enterprise operational controls added
+
+- Opportunity Pool records are schema-versioned as `directional.v1`; Go rejects unknown schema versions and Python verifies snapshot/candidate schema, stage, identity, market type, timestamps, expiry, and screening EMA configuration.
+- Go emits a screening-stage candidate only. The candidate carries `requires_python_validation=true`; the Python consumer rejects legacy candidates, config mismatches, expired/future candidates, and snapshot/candidate provenance mismatches.
+- EMA uses the same SMA initialization and recursive update as the Python indicator implementation.
+- Closed candle validation rejects malformed OHLC, negative/non-finite volume, duplicate or unordered timestamps, excessive candle gaps, stale/future candles, and insufficient history. Zero volume is retained as valid raw data; Python's volume-ratio strategy rule decides whether it is tradable.
+- Redis candidate deduplication uses atomic `SET NX PX`. The latest-candidate key is authoritative for Python polling; Pub/Sub is best effort and does not erase the durable candidate on notification failure.
+- The worker enforces payload/count limits, scan deadlines, exponential backoff, health TTL and counters. The Opportunity Pool producer retries a failed refresh instead of holding the 60-second success cooldown after a failed attempt.
+- Go Redis transport supports optional ACL username/password and TLS (TLS 1.2 minimum). Configure `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS=true`, and optionally `REDIS_TLS_SERVER_NAME` consistently for both Go processes and the Python Redis client. Secrets must be supplied through the deployment secret manager, never committed to config or logs.
+- CI now includes Redis-backed atomic claim integration coverage, Go race detection, and `go vet`, in addition to the existing Python and PostgreSQL tests.
+
+These controls improve production readiness but do not by themselves certify an enterprise release. TLS certificate rotation, Redis HA/failover, real exchange OHLCV conformance, load/soak/chaos campaigns, and sandbox execution evidence remain separate acceptance gates.
