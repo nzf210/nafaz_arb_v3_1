@@ -239,3 +239,81 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
     assert len(market_data_configs) == 2
     assert all(cfg.max_candle_staleness_intervals == 2 for cfg in market_data_configs)
     assert all(cfg.max_ticker_staleness_ms == 30000 for cfg in market_data_configs)
+
+
+def test_build_directional_runtime_auto_futures_uses_two_linear_contract_venues(monkeypatch):
+    class FakeConstraints:
+        def __init__(self, *args):
+            pass
+
+        def constraints(self, exchange, symbol, market_type, price):
+            return SimpleNamespace(
+                cost_per_unit_usdt=0.1, contract_multiplier=1.0,
+                quantity_step=0.001, minimum_quantity=0.001,
+                minimum_notional_usdt=5.0, base_quantity_step=0.001,
+                base_minimum_quantity=0.001, price_tick_size=0.01,
+            )
+
+        def cost_per_base_unit(self, exchange, symbol, market_type, price):
+            return 0.1
+
+    class FakeClient:
+        def market(self, symbol):
+            return {
+                "symbol": symbol, "swap": True, "linear": True, "active": True,
+                "quote": "USDT", "settle": "USDT",
+            }
+
+    class FakeAdapter:
+        def __init__(self, client, market_type):
+            self.market_type = market_type
+
+    class FakeMarketData:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class FakeOptimizer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class FakeMonitor:
+        def __init__(self, *args, **kwargs):
+            self.interval_seconds = kwargs.get("interval_seconds", 1)
+
+    class FakeRunner:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    class FakeNoop:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(runtime_module, "CCXTDirectionalAccountProvider", FakeNoop)
+    monkeypatch.setattr(runtime_module, "CCXTMarketConstraintsProvider", FakeConstraints)
+    monkeypatch.setattr(runtime_module, "DirectionalRiskSnapshotProvider", FakeNoop)
+    monkeypatch.setattr(runtime_module, "DirectionalRiskManager", FakeNoop)
+    monkeypatch.setattr(runtime_module, "DirectionalPositionManager", FakeNoop)
+    monkeypatch.setattr(runtime_module, "RedisDirectionalMarketDataProvider", FakeMarketData)
+    monkeypatch.setattr(runtime_module, "CCXTDirectionalOrderAdapter", FakeAdapter)
+    monkeypatch.setattr(runtime_module, "CCXTTriggerProtectionAdapter", FakeAdapter)
+    monkeypatch.setattr(runtime_module, "CCXTExecutionOptimizer", FakeOptimizer)
+    monkeypatch.setattr(runtime_module, "DirectionalExitManager", FakeNoop)
+    monkeypatch.setattr(runtime_module, "DirectionalRunner", FakeRunner)
+    monkeypatch.setattr(runtime_module, "DirectionalPositionMonitor", FakeMonitor)
+    monkeypatch.setattr(runtime_module, "CCXTDirectionalExchangeStateProvider", FakeNoop)
+    monkeypatch.setattr(runtime_module, "DirectionalReconciler", FakeNoop)
+    monkeypatch.setattr(runtime_module, "DirectionalRecovery", FakeNoop)
+
+    class FakeDB:
+        def validate_directional_allocation_cap(self, expected):
+            return expected == 50
+
+    config = _runtime_config()
+    config["exchanges"]["futures_short"] = "auto"
+    runtime = build_directional_runtime(
+        config, FakeDB(), object(),
+        {"okx": FakeClient(), "mexc": FakeClient()},
+    )
+    futures = runtime.runner.kwargs["futures_candidates"]
+    assert {item["exchange_name"] for item in futures} == {"okx", "mexc"}
+    assert all(item["market_type"] == "linear_perpetual" for item in futures)
