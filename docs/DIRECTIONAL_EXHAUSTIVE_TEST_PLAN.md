@@ -41,7 +41,7 @@ A test is not PASS because code exists, CI is green, a fake adapter returned a v
 | CFG-007 | `spot_long: auto` with multiple eligible accounts | Candidate set contains configured supported Spot venues |
 | CFG-008 | Invalid risk, allocation, fee, buffer, precision, or symbol values | Reject invalid configuration |
 | CFG-009 | Missing PostgreSQL, Redis, or required schema | Startup fails closed |
-| CFG-010 | Directional-only startup | Arbitrage, hedge, legacy consumers and watchdogs are not instantiated |
+| CFG-010 | Directional Python runtime startup | No Hedge/arbitrage strategy consumer is instantiated; the separate Hedge Go scanner may run only as the shared market-data producer |
 | CFG-011 | SIGINT, SIGTERM, worker exception | Workers stop cleanly; open positions remain protected/reconcilable |
 | CFG-012 | Secret absent, malformed, or partial | No credential leakage; affected venue unavailable |
 
