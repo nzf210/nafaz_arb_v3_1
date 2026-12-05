@@ -522,6 +522,13 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	})
 	// The Hedge matcher chooses the assets; once selected, retain every
 	// eligible venue/market type for those assets for Directional comparison.
+	if len(targets) > directional.MaxOpportunityPoolEntries {
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"Directional Hedge-selected target set exceeds consumer entry limit; cleared before OHLCV fetch",
+			map[string]any{"target_markets": len(targets), "limit": directional.MaxOpportunityPoolEntries,
+				"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
+		return
+	}
 	type result struct {
 		opportunity directional.Opportunity
 		exchange    string
