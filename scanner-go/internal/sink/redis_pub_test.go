@@ -1,12 +1,17 @@
 package sink
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
-	"os"
 	"fmt"
-	"testing"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"nafaz_arb/internal/domain"
@@ -215,4 +220,59 @@ func TestRESPClientSetNXTTLIntegration(t *testing.T) {
 	if wins != 1 { t.Fatalf("Redis atomic claim expected one winner, got %d", wins) }
 	value, err := client.Get(ctx, key)
 	if err != nil || value != "claimed" { t.Fatalf("Redis candidate key mismatch value=%q err=%v", value, err) }
+}
+
+func readTestRESPCommand(reader *bufio.Reader) ([]string, error) {
+	line, err := reader.ReadString('\\n')
+	if err != nil { return nil, err }
+	line = strings.TrimSpace(line)
+	if len(line) < 2 || line[0] != '*' { return nil, fmt.Errorf("invalid RESP array header: %q", line) }
+	count, err := strconv.Atoi(line[1:])
+	if err != nil { return nil, err }
+	args := make([]string, count)
+	for i := range args {
+		header, err := reader.ReadString('\\n')
+		if err != nil { return nil, err }
+		header = strings.TrimSpace(header)
+		if len(header) < 2 || header[0] != '$' { return nil, fmt.Errorf("invalid RESP bulk header: %q", header) }
+		size, err := strconv.Atoi(header[1:])
+		if err != nil { return nil, err }
+		buf := make([]byte, size+2)
+		if _, err := io.ReadFull(reader, buf); err != nil { return nil, err }
+		args[i] = string(buf[:size])
+	}
+	return args, nil
+}
+
+func TestRESPClientAuthenticatesBeforeCommand(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil { t.Fatal(err) }
+	defer listener.Close()
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil { serverErr <- err; return }
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		auth, err := readTestRESPCommand(reader)
+		if err != nil { serverErr <- err; return }
+		if strings.Join(auth, "|") != "AUTH|scanner-user|scanner-secret" {
+			serverErr <- fmt.Errorf("unexpected AUTH command: %#v", auth); return
+		}
+		if _, err := io.WriteString(conn, "+OK\\r\\n"); err != nil { serverErr <- err; return }
+		command, err := readTestRESPCommand(reader)
+		if err != nil { serverErr <- err; return }
+		if strings.Join(command, "|") != "GET|health" {
+			serverErr <- fmt.Errorf("unexpected Redis command: %#v", command); return
+		}
+		_, err = io.WriteString(conn, "$5\\r\\nready\\r\\n")
+		serverErr <- err
+	}()
+	client := NewRESPClientWithOptions(RESPClientOptions{
+		Addr: listener.Addr().String(), Timeout: time.Second,
+		Username: "scanner-user", Password: "scanner-secret",
+	})
+	value, err := client.Get(context.Background(), "health")
+	if err != nil || value != "ready" { t.Fatalf("authenticated GET value=%q err=%v", value, err) }
+	if err := <-serverErr; err != nil { t.Fatal(err) }
 }
