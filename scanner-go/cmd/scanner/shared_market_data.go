@@ -222,9 +222,9 @@ func eligibleSharedMarkets(snapshot sharedMarketRegistrySnapshot) []sharedMarket
 }
 
 // hedgeSelectedSharedMarkets restricts Directional to base assets selected by
- // Hedge's route matcher, while retaining every eligible venue/market type for
- // those assets. Hedge selection is structural and does not depend on whether
- // the funding/basis evaluator ultimately publishes a profitable arb signal.
+// Hedge's route matcher, while retaining every eligible venue/market type for
+// those assets. Hedge selection is structural and does not depend on whether
+// the funding/basis evaluator ultimately publishes a profitable arb signal.
 func hedgeSelectedSharedMarkets(snapshot sharedMarketRegistrySnapshot, match engine.MatchResult) []sharedMarketDescriptor {
 	selectedBases := make(map[string]struct{}, len(match.MatchedBaseAssets))
 	for _, base := range match.MatchedBaseAssets {
