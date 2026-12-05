@@ -168,8 +168,7 @@ class PaperDirectionalOrderAdapter:
         if self.market_type != "spot":
             raise ValueError("Spot balance is only available for cash Spot")
         balance = self.broker.spot_balance(symbol)
-        self.broker._spot_baselines.setdefault(symbol, balance)
-        return balance
+        return self.broker._spot_baselines.setdefault(symbol, balance)
 
     def place_entry(self, symbol, side, quantity, plan, client_order_id):
         if not plan.accepted or plan.side != side.upper():
