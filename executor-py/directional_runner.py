@@ -335,6 +335,10 @@ class DirectionalRunner:
             if len(eligible) >= 2:
                 newest_timestamp = max(int(item["signal"].signal_timestamp_ms) for item in eligible)
                 eligible = [item for item in eligible if int(item["signal"].signal_timestamp_ms) == newest_timestamp]
+                if len(eligible) < 2:
+                    if spot_signal_seen:
+                        continue
+                    continue
                 execution_prices = [
                     float(getattr(item["execution"], "estimated_execution_price", 0.0) or item["signal"].entry_price)
                     for item in eligible
@@ -388,6 +392,8 @@ class DirectionalRunner:
                 item for item in futures_eligible
                 if int(item["signal"].signal_timestamp_ms) == newest_timestamp
             ]
+            if len(futures_eligible) < 2:
+                continue
             selected = min(futures_eligible, key=lambda item: item["score"])
             execution_result = self._execute_futures_candidate(selected)
             if execution_result is not None:
