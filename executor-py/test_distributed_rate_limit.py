@@ -1,4 +1,6 @@
 import unittest
+from datetime import datetime, timedelta, timezone
+import email.utils
 
 from distributed_rate_limit import (
     SharedRateLimiter,
@@ -49,7 +51,9 @@ class DistributedRateLimitTests(unittest.TestCase):
 
     def test_retry_after_seconds_and_http_date(self):
         self.assertEqual(_retry_after_seconds("2"), 2.0)
-        self.assertGreater(_retry_after_seconds("Sat, 05 Dec 2026 00:00:10 GMT"), 0.0)
+        now = datetime.now(timezone.utc)
+        future = email.utils.format_datetime(now + timedelta(seconds=10))
+        self.assertGreater(_retry_after_seconds(future, now), 0.0)
 
     def test_acquire_waits_for_shared_bucket(self):
         redis = FakeRedis([25, 0])
