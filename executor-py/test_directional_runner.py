@@ -99,6 +99,7 @@ def _runner(signal, halted=False, accepted=True):
             DirectionalAction.SPOT_LONG: "BTC/USDT",
             DirectionalAction.FUTURES_SHORT: "BTC/USDT:USDT",
         }},
+        universe_mode="configured",
     )
     runner.spot_candidates = (
         components[DirectionalAction.SPOT_LONG],
@@ -174,6 +175,7 @@ def test_runner_requires_both_directional_routes():
             ["BTC/USDT"], DirectionalRunnerConfig(0.02, 2),
             {DirectionalAction.SPOT_LONG: {}},
             FakeRiskProvider(), FakeConstraintsProvider(), FakeRedis(),
+            universe_mode="configured",
         )
 
 
