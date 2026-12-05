@@ -606,20 +606,29 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	}
 	if len(pool) == 0 {
 		// Remove the previous active universe immediately when Hedge has no
-		// selected assets; do not let Directional reuse an obsolete pool until TTL.
-		if err := r.OpportunityStore.Del(ctx, directional.OpportunityPoolKey); err != nil {
-			logJSON("error", "clear empty directional opportunity pool failed", map[string]any{"error": err.Error()})
-			return
-		}
-		r.poolMu.Lock()
-		r.lastPoolPublishMs = nowMs
-		r.poolMu.Unlock()
-		logJSON("info", "directional opportunity pool cleared; hedge selected no eligible assets", map[string]any{"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
+		// selected eligible assets; do not reuse an obsolete pool until TTL.
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"directional opportunity pool cleared; Hedge selected no eligible assets",
+			map[string]any{"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
+		return
+	}
+	if len(pool) > directional.MaxOpportunityPoolEntries {
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"directional opportunity pool exceeds consumer entry limit; cleared",
+			map[string]any{"opportunities": len(pool), "limit": directional.MaxOpportunityPoolEntries,
+				"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
 		return
 	}
 	raw, err := json.Marshal(pool)
 	if err != nil {
 		logJSON("error", "encode directional pool failed", map[string]any{"error": err.Error()})
+		return
+	}
+	if len(raw) > directional.MaxOpportunityPoolBytes {
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"directional opportunity pool exceeds consumer payload limit; cleared",
+			map[string]any{"payload_bytes": len(raw), "limit_bytes": directional.MaxOpportunityPoolBytes,
+				"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
 		return
 	}
 	for _, opportunity := range pool {
@@ -643,6 +652,18 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	logJSON("info", "directional opportunity pool refreshed", map[string]any{
 		"opportunities": len(pool), "hedge_selected_base_assets": len(matchRes.MatchedBaseAssets),
 	})
+}
+
+func (r *Runner) clearDirectionalOpportunityPool(ctx context.Context, nowMs int64, message string, fields map[string]any) bool {
+	if err := r.OpportunityStore.Del(ctx, directional.OpportunityPoolKey); err != nil {
+		logJSON("error", "clear directional opportunity pool failed", map[string]any{"reason": message, "error": err.Error()})
+		return false
+	}
+	r.poolMu.Lock()
+	r.lastPoolPublishMs = nowMs
+	r.poolMu.Unlock()
+	logJSON("warn", message, fields)
+	return true
 }
 
 func (r *Runner) minProfileVolume() float64 {
