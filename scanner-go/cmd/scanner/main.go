@@ -459,7 +459,7 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	}
 	r.scheduleDirectionalBookPoll(ctx, matchRes)
 	wg.Wait()
-	r.publishSharedMarketData(ctx)
+	r.publishSharedMarketData(ctx, matchRes)
 	poolCtx, poolCancel := context.WithTimeout(ctx, 20*time.Second)
 	r.publishDirectionalOpportunityPool(poolCtx)
 	poolCancel()
