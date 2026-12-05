@@ -9,6 +9,7 @@ import (
 	"strings"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -39,6 +40,22 @@ func logJSON(level, msg string, fields map[string]any) {
 	}
 	b, _ := json.Marshal(entry)
 	fmt.Println(string(b))
+}
+
+func newRedisClientFromEnv(addr string, timeout time.Duration) (*sink.RESPClient, error) {
+	username := strings.TrimSpace(os.Getenv("REDIS_USERNAME"))
+	password := os.Getenv("REDIS_PASSWORD")
+	if username != "" && password == "" { return nil, fmt.Errorf("REDIS_USERNAME requires REDIS_PASSWORD") }
+	tlsEnabled := false
+	if raw := strings.TrimSpace(os.Getenv("REDIS_TLS")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil { return nil, fmt.Errorf("invalid REDIS_TLS: %w", err) }
+		tlsEnabled = parsed
+	}
+	return sink.NewRESPClientWithOptions(sink.RESPClientOptions{
+		Addr: addr, Timeout: timeout, Username: username, Password: password,
+		TLSEnabled: tlsEnabled, ServerName: strings.TrimSpace(os.Getenv("REDIS_TLS_SERVER_NAME")),
+	}), nil
 }
 
 func BuildDefaultRegistry() *adapter.Registry {
@@ -94,19 +111,22 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 		})
 	}
 
+	var redisStore *sink.RESPClient
+	if strings.TrimSpace(scannerCfg.Engine.RedisAddr) != "" {
+		var redisErr error
+		redisStore, redisErr = newRedisClientFromEnv(scannerCfg.Engine.RedisAddr, 2*time.Second)
+		if redisErr != nil { return nil, fmt.Errorf("initialize Redis transport: %w", redisErr) }
+	}
 	opportunityStore := kv
 	if opportunityStore == nil {
-		if strings.TrimSpace(scannerCfg.Engine.RedisAddr) != "" {
-			opportunityStore = sink.NewRESPClient(scannerCfg.Engine.RedisAddr, 2*time.Second)
-		} else {
-			opportunityStore = sink.NewMemoryKVStore()
-		}
+		if redisStore != nil { opportunityStore = redisStore } else { opportunityStore = sink.NewMemoryKVStore() }
 	}
 	if kv == nil {
 		if scannerCfg.Engine.DryRun {
 			kv = sink.NewMemoryKVStore()
 		} else {
-			kv = sink.NewRESPClient(scannerCfg.Engine.RedisAddr, 2*time.Second)
+			if redisStore == nil { return nil, fmt.Errorf("Redis address is required outside dry-run mode") }
+			kv = redisStore
 		}
 	}
 
