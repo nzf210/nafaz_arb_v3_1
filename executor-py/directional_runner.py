@@ -109,7 +109,11 @@ class DirectionalRunner:
             return []
         if isinstance(raw, bytes):
             raw_bytes = raw
-            raw = raw.decode("utf-8")
+            try:
+                raw = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                logger.warning("Directional Hedge-shared universe snapshot is not UTF-8: %s", exc)
+                return []
         elif isinstance(raw, str):
             raw_bytes = raw.encode("utf-8")
         else:
