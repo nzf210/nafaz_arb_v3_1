@@ -250,7 +250,7 @@ def test_redis_directional_execution_market_data_reads_fresh_shared_scanner_book
     assert book["asks"] == [[100.2, 3.0]]
 
 
-def test_redis_directional_execution_market_data_fails_closed_on_stale_or_single_venue_book():
+def test_redis_directional_execution_market_data_accepts_hedge_selected_single_venue_book():
     import json
 
     payload = {
@@ -269,11 +269,9 @@ def test_redis_directional_execution_market_data_fails_closed_on_stale_or_single
     adapter = RedisDirectionalExecutionMarketData(
         object(), FakeRedis(), "okx", "spot", clock_ms=lambda: 100_001,
     )
-    with pytest.raises(ValueError, match="cross-venue eligible"):
-        adapter.fetch_order_book("BTC/USDT")
-
-    payload["eligible_venue_count"] = 2
-    payload["eligible_exchanges"] = ["okx", "mexc"]
+    book = adapter.fetch_order_book("BTC/USDT")
+    assert book["timestamp"] == 100_000
+    assert book["bids"] == [[100.0, 2.0]]
     stale_adapter = RedisDirectionalExecutionMarketData(
         object(), FakeRedis(), "okx", "spot", clock_ms=lambda: 120_001,
     )
@@ -281,7 +279,7 @@ def test_redis_directional_execution_market_data_fails_closed_on_stale_or_single
         stale_adapter.fetch_order_book("BTC/USDT")
 
 
-def test_redis_directional_provider_rejects_market_without_two_venues():
+def test_redis_directional_provider_does_not_recheck_hedge_venue_selection():
     import json
 
     now_ms = 1_000_000
@@ -325,4 +323,4 @@ def test_redis_directional_provider_rejects_market_without_two_venues():
     )
     result = provider.evaluate("BTC/USDT")
     assert result.signal is None
-    assert result.reason == "directional_market_not_available_on_two_eligible_cexs"
+    assert result.reason == "go_directional_candidate_snapshot_missing_15m"
