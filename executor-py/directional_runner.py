@@ -332,7 +332,7 @@ class DirectionalRunner:
                     break
             if self._entries_halted():
                 break
-            if eligible:
+            if len(eligible) >= 2:
                 newest_timestamp = max(int(item["signal"].signal_timestamp_ms) for item in eligible)
                 eligible = [item for item in eligible if int(item["signal"].signal_timestamp_ms) == newest_timestamp]
                 execution_prices = [
@@ -379,7 +379,7 @@ class DirectionalRunner:
                     break
             if self._entries_halted():
                 break
-            if not futures_eligible:
+            if len(futures_eligible) < 2:
                 continue
             newest_timestamp = max(
                 int(item["signal"].signal_timestamp_ms) for item in futures_eligible
