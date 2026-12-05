@@ -6,11 +6,9 @@ from directional_config import load_directional_config, validate_directional_con
 def _valid_config():
     return {
         "enabled": True,
-        "universe_mode": "configured",
-        "symbols": ["BTC/USDT"],
-        "symbol_routes": {"BTC/USDT": {
-            "spot_long": "BTC/USDT", "futures_short": "BTC/USDT:USDT"
-        }},
+        "universe_mode": "hedge_shared",
+        "symbols": [],
+        "symbol_routes": {},
         "timeframes": {"regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"},
         "exchanges": {"spot_long": "okx", "futures_short": "mexc"},
         "regime": {
@@ -70,8 +68,27 @@ def test_disabled_config_does_not_enable_or_require_calibrated_thresholds():
 
 
 def test_enabled_config_requires_all_explicit_parameters():
-    with pytest.raises(ValueError, match="symbols"):
+    with pytest.raises(ValueError, match="timeframes"):
         validate_directional_config({"enabled": True})
+
+
+def test_enabled_config_rejects_static_symbol_universe_and_routes():
+    config = _valid_config()
+    config["universe_mode"] = "configured"
+    with pytest.raises(ValueError, match="hedge_shared"):
+        validate_directional_config(config)
+
+    config = _valid_config()
+    config["symbols"] = ["BTC/USDT"]
+    with pytest.raises(ValueError, match="sourced only from Hedge"):
+        validate_directional_config(config)
+
+    config = _valid_config()
+    config["symbol_routes"] = {"BTC/USDT": {
+        "spot_long": "BTC/USDT", "futures_short": "BTC/USDT:USDT"
+    }}
+    with pytest.raises(ValueError, match="derived from Hedge snapshots"):
+        validate_directional_config(config)
 
 
 def test_valid_enabled_config_is_accepted_and_fixed_allocation_enforced():
