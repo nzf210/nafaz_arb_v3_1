@@ -192,3 +192,109 @@ def test_paper_runtime_cancel_open_limit_entry_is_durable(tmp_path):
 
     restarted = PaperDirectionalRuntime(database)
     assert restarted.fetch_order(order.order_id, "BTC/USDT").status == "canceled"
+
+
+def test_production_exit_manager_runs_tp1_against_isolated_paper_adapters(tmp_path):
+    from directional_exit_manager import DirectionalExitManager
+    from directional_lifecycle import PositionState
+    from directional_position_manager import DirectionalPositionManager
+    from directional_regime import MarketRegime
+
+    class Store:
+        def __init__(self, position):
+            self.position = dict(position)
+            self.events = []
+            self.orders = []
+            self.pnl_events = []
+
+        def load_open_directional_positions(self):
+            if self.position["status"] in ("CLOSED", "CANCELLED"):
+                return []
+            return [self.position]
+
+        def update_directional_position(self, position_id, updates):
+            self.position.update(updates)
+            return True
+
+        def record_directional_event(self, position_id, event_type, payload):
+            self.events.append((event_type, payload))
+            return True
+
+        def upsert_directional_order(self, order):
+            self.orders.append(order)
+            return True
+
+        def update_directional_order_status(self, order_id, status):
+            return True
+
+        def record_directional_pnl_event(self, **event):
+            self.pnl_events.append(event)
+            return True
+
+    class Risk:
+        def release_position(self, position_id):
+            return True
+
+    class Redis:
+        def __init__(self):
+            self.values = {}
+
+        def get(self, key):
+            return self.values.get(key)
+
+        def set(self, key, value):
+            self.values[key] = value
+
+    database = str(tmp_path / "paper-exit-manager.sqlite3")
+    runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100})
+    runtime.capture_spot_baseline("BTC/USDT")
+    runtime.submit_entry(
+        "spot", "BTC/USDT", "buy", 1.0, _plan(), "exit-manager-entry"
+    )
+    initial_stop = runtime.place_protective_stop(
+        "spot", "BTC/USDT", "sell", 1.0, 90, "exit-manager-stop-1"
+    )
+    store = Store({
+        "position_id": "paper-position-1", "risk_group_id": "paper-position-1",
+        "strategy_type": "SPOT_LONG", "exchange": "paper",
+        "market_type": "spot", "symbol": "BTC/USDT", "side": "LONG",
+        "status": PositionState.PROTECTED.value, "quantity": 1.0,
+        "risk_budget_usdt": 2.0, "entry_price": 100.0,
+        "pre_entry_base_balance": 0.0, "current_sl": 90.0,
+        "tp1_price": 108.0, "tp2_price": 115.0,
+        "tp1_hit": False, "trailing_active": False,
+        "exchange_stop_order_id": initial_stop.order_id,
+        "protection_status": "VERIFIED", "realized_pnl_usdt": 0.0,
+        "exit_fee_usdt": 0.0,
+    })
+    redis = Redis()
+    position_manager = DirectionalPositionManager(store)
+    manager = DirectionalExitManager(
+        store, position_manager, Risk(),
+        runtime.order_adapter("spot"), runtime.protection_adapter("spot"),
+        redis, stop_buffer_atr=0.5, quantity_step=0.01,
+        minimum_quantity=0.01, tp1_fraction=0.5,
+        clock_ms=lambda: 1234567890000,
+    )
+
+    runtime.update_mark_price("BTC/USDT", 109.0)
+    result = manager.process_update(
+        "paper-position-1", 109.0, MarketRegime.BULLISH_STRONG,
+        2.0, 100.0, 110.0,
+    )
+
+    assert result.status == PositionState.PARTIAL_EXIT.value
+    assert result.quantity == pytest.approx(0.5)
+    assert store.position["quantity"] == pytest.approx(0.5)
+    assert store.position["tp1_hit"] is True
+    assert store.position["trailing_active"] is True
+    assert store.position["exchange_stop_order_id"] != initial_stop.order_id
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.5)
+    assert runtime.fetch_stop(initial_stop.order_id, "BTC/USDT").status == "canceled"
+    replacement = runtime.fetch_stop(
+        store.position["exchange_stop_order_id"], "BTC/USDT"
+    )
+    assert replacement.status == "open"
+    assert replacement.quantity == pytest.approx(0.5)
+    assert len(store.pnl_events) == 1
+    assert store.position["pnl_status"] == "INCOMPLETE"
