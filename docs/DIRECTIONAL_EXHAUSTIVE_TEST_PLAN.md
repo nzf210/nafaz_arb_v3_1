@@ -44,6 +44,7 @@ A test is not PASS because code exists, CI is green, a fake adapter returned a v
 | CFG-010 | Directional Python runtime startup | No Hedge/arbitrage strategy consumer is instantiated; the separate Hedge Go scanner may run only as the shared market-data producer |
 | CFG-011 | SIGINT, SIGTERM, worker exception | Workers stop cleanly; open positions remain protected/reconcilable |
 | CFG-012 | Secret absent, malformed, or partial | No credential leakage; affected venue unavailable |
+| CFG-013 | Static symbols, per-symbol routes, or `universe_mode: configured` supplied | Enabled config is rejected; Hedge-shared universe is mandatory |
 
 ### B. Market data, candle integrity, indicators, and regime
 
