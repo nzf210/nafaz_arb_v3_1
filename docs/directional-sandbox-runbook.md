@@ -117,7 +117,7 @@ Start the stack with:
 | Market discovery and registry | 15 minutes |
 | Closed OHLCV snapshots (4H/1H/15M/5M) | 60 seconds |
 | Hedge route orderbooks | Existing Hedge polling cadence; preserve its 2.5-second freshness requirement |
-| Additional common-market orderbooks for Directional | Poll every 10 seconds |
+| Additional orderbooks for Hedge-selected Directional assets | Poll every 10 seconds |
 | Redis shared orderbook publication | Every 5 seconds; 15-second TTL and timestamp freshness validation |
 | Directional Python scan loop | 60 seconds configured; candidate polling can run sooner |
 
