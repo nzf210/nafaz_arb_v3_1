@@ -371,14 +371,15 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		if targets[i].desc.Exchange != targets[j].desc.Exchange { return targets[i].desc.Exchange < targets[j].desc.Exchange }
 		return targets[i].desc.CanonSymbol < targets[j].desc.CanonSymbol
 	})
-	// Bound OHLCV request volume while keeping venue and market-type coverage balanced.
-	selected := make([]target, 0, 120)
-	selectedByRoute := make(map[string]int)
+	// Select a bounded common universe per market type, then include every
+	// eligible venue for each selected asset so venue comparisons are complete.
+	selectedKeys := selectedSharedMarketKeys(registrySnapshot)
+	selected := make([]target, 0, len(targets))
 	for _, candidate := range targets {
-		routeKey := candidate.desc.Exchange + ":" + string(candidate.desc.MarketType)
-		if selectedByRoute[routeKey] >= 20 { continue }
-		selected = append(selected, candidate)
-		selectedByRoute[routeKey]++
+		key := candidate.desc.Exchange + ":" + string(candidate.desc.CanonSymbol)
+		if selectedKeys[key] {
+			selected = append(selected, candidate)
+		}
 	}
 	targets = selected
 	type result struct { opportunity directional.Opportunity }
