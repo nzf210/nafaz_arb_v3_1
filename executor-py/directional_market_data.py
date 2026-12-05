@@ -328,6 +328,15 @@ class RedisDirectionalMarketDataProvider:
             snapshot = self.entry_provider.exchange._snapshot(symbol)
             if snapshot.get("market_type") != self.market_type:
                 return SignalEvaluation(None, "go_directional_snapshot_market_type_mismatch")
+            eligible_exchanges = snapshot.get("eligible_exchanges")
+            eligible_count = snapshot.get("eligible_venue_count")
+            if (
+                not isinstance(eligible_count, int) or isinstance(eligible_count, bool)
+                or eligible_count < 2 or not isinstance(eligible_exchanges, list)
+                or self.exchange_name not in eligible_exchanges
+                or len(set(str(name) for name in eligible_exchanges)) < 2
+            ):
+                return SignalEvaluation(None, "directional_market_not_available_on_two_eligible_cexs")
             if snapshot.get("opportunity_id") != candidate.get("opportunity_id"):
                 return SignalEvaluation(None, "go_directional_snapshot_opportunity_mismatch")
             candles_15m = snapshot.get("market_data", {}).get("candles", {}).get("15m", [])
@@ -355,3 +364,88 @@ class RedisDirectionalMarketDataProvider:
 
     def monitor(self, symbol: str) -> DirectionalPositionMarketSnapshot:
         return self.monitor_provider.monitor(symbol)
+
+
+class RedisDirectionalExecutionMarketData:
+    """Read execution-comparison candles and books published by the Hedge scanner."""
+
+    def __init__(
+        self, exchange: Any, redis_client: Any, exchange_name: str,
+        market_type: str, max_orderbook_age_ms: int = 15_000, clock_ms=None,
+    ):
+        if max_orderbook_age_ms <= 0:
+            raise ValueError("max_orderbook_age_ms must be > 0")
+        self.exchange = exchange
+        self.redis = redis_client
+        self.exchange_name = str(exchange_name)
+        self.market_type = (
+            "linear_perp" if str(market_type) == "linear_perpetual" else str(market_type)
+        )
+        self.max_orderbook_age_ms = int(max_orderbook_age_ms)
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self.snapshot_exchange = _RedisSnapshotExchange(
+            exchange, redis_client, self.exchange_name
+        )
+
+    def fetch_ohlcv(self, symbol: str, timeframe: str = "5m", limit: int = 30):
+        return self.snapshot_exchange.fetch_ohlcv(symbol, timeframe, limit)
+
+    def fetch_order_book(self, symbol: str, limit: int = 20):
+        import json
+
+        key = f"directional:market:book:{self.exchange_name}:{symbol}"
+        raw = self.redis.get(key)
+        if raw is None:
+            raise ValueError(f"shared scanner orderbook missing: {key}")
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        payload = json.loads(raw)
+        if payload.get("schema_version") != "directional.market_book.v1":
+            raise ValueError("shared scanner orderbook schema is unsupported")
+        if payload.get("exchange") != self.exchange_name or payload.get("symbol") != symbol:
+            raise ValueError("shared scanner orderbook identity mismatch")
+        market_type = str(payload.get("market_type", ""))
+        if market_type == "linear_perpetual":
+            market_type = "linear_perp"
+        if market_type != self.market_type:
+            raise ValueError("shared scanner orderbook market type mismatch")
+        timestamp_ms = int(payload.get("timestamp_ms", 0))
+        age_ms = int(self.clock_ms()) - timestamp_ms
+        if timestamp_ms <= 0 or age_ms < 0 or age_ms > self.max_orderbook_age_ms:
+            raise ValueError("shared scanner orderbook is stale or from the future")
+        eligible = payload.get("eligible_exchanges")
+        count = payload.get("eligible_venue_count")
+        if (
+            not isinstance(count, int) or isinstance(count, bool) or count < 2
+            or not isinstance(eligible, list) or self.exchange_name not in eligible
+            or len(set(str(name) for name in eligible)) < 2
+        ):
+            raise ValueError("shared scanner orderbook is not cross-venue eligible")
+
+        def levels(name):
+            rows = payload.get(name)
+            if not isinstance(rows, list) or not rows:
+                raise ValueError(f"shared scanner orderbook has no {name}")
+            result = []
+            for row in rows[:int(limit)]:
+                if not isinstance(row, dict):
+                    raise ValueError("shared scanner orderbook level is malformed")
+                price = float(row.get("price", 0))
+                quantity = float(row.get("quantity", 0))
+                if not math.isfinite(price) or not math.isfinite(quantity) or price <= 0 or quantity <= 0:
+                    raise ValueError("shared scanner orderbook level is invalid")
+                result.append([price, quantity])
+            return result
+
+        bids = levels("bids")
+        asks = levels("asks")
+        if bids[0][0] <= 0 or asks[0][0] < bids[0][0]:
+            raise ValueError("shared scanner orderbook is crossed or invalid")
+        return {
+            "symbol": symbol,
+            "timestamp": timestamp_ms,
+            "datetime": None,
+            "nonce": None,
+            "bids": bids,
+            "asks": asks,
+        }
