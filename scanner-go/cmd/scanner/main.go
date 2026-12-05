@@ -310,7 +310,9 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	var wg sync.WaitGroup
 	for name, ad := range r.Adapters {
 		fullTargets := matchRes.PollingTargets[name]
-		r.Store.RetainExchangeMarkets(name, fullTargets)
+		// Retain every discovered market so shared Directional orderbooks survive
+		// between the Hedge route-matrix polling cycles.
+		r.Store.RetainExchangeMarkets(name, r.MarketRegistry.ExchangeMarkets(name))
 		r.scheduleExchangePoll(pollCtx, &wg, name, ad, batchTargets[name], len(fullTargets))
 	}
 	r.scheduleDirectionalBookPoll(ctx, matchRes)
@@ -419,7 +421,12 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	close(results)
 	pool := make([]directional.Opportunity,0,len(targets))
 	for item := range results { pool = append(pool,item.opportunity) }
-	if len(pool)==0 { return }
+	if len(pool)==0 {
+		r.poolMu.Lock()
+		r.lastPoolPublishMs = nowMs
+		r.poolMu.Unlock()
+		return
+	}
 	raw,err := json.Marshal(pool)
 	if err != nil { logJSON("error","encode directional pool failed",map[string]any{"error":err.Error()}); return }
 	for _, opportunity := range pool {
