@@ -45,6 +45,14 @@ class DirectionalRunnerConfig:
             raise ValueError("futures_margin_buffer_pct must be finite and in (0, 100]")
 
 
+def _directional_signal_id(action: DirectionalAction, symbol: str, timestamp_ms: int) -> str:
+    """Return one strategy signal identity shared by every candidate venue."""
+    base_asset = str(symbol).split("/", 1)[0].split(":", 1)[0].strip().upper()
+    if not base_asset:
+        raise ValueError("directional signal identity requires a base asset")
+    return f"directional_v1:{action.value.lower()}:{base_asset}:{int(timestamp_ms)}"
+
+
 class DirectionalRunner:
     """Runs one scan pass. Exchange-specific dependencies are injected and testable."""
 
@@ -182,8 +190,7 @@ class DirectionalRunner:
         exchange_name = candidate["exchange"]
         route_symbol = candidate["symbol"]
         timestamp = int(signal.signal_timestamp_ms)
-        base_symbol = route_symbol.split("/")[0]
-        signal_id = f"directional_v1:spot_long:{base_symbol}:{timestamp}"
+        signal_id = _directional_signal_id(signal.action, route_symbol, timestamp)
         execution_plan = candidate["execution"].plan
         preflight_optimizer = candidate["component"].get("execution_preflight_optimizer")
         if preflight_optimizer is not None:
@@ -294,10 +301,7 @@ class DirectionalRunner:
                 return None
             execution_plan = preflight.plan
         timestamp = int(signal.signal_timestamp_ms)
-        signal_id = (
-            f"directional_v1:{exchange_name}:{market_type}:{route_symbol}:"
-            f"{signal.action.value}:{timestamp}"
-        )
+        signal_id = _directional_signal_id(signal.action, route_symbol, timestamp)
         return component["order_executor"].execute(
             signal=signal, exchange=exchange_name, symbol=route_symbol,
             quantity=candidate["size"].quantity * candidate["constraints"].contract_multiplier,
