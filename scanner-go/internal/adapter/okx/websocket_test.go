@@ -109,3 +109,67 @@ func TestStreamOrderBooksSubscribesAndPublishesSnapshots(t *testing.T) {
 		t.Fatal("timed out waiting for streamed orderbook snapshot")
 	}
 }
+
+func TestStreamOrderBooksResetsReconnectBackoffAfterReceivingSnapshot(t *testing.T) {
+	attempts := 0
+	fourthConnection := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		attempt := attempts
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "test complete")
+
+		if attempt == 4 {
+			fourthConnection <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		if attempt < 3 {
+			return
+		}
+
+		_, _, err = conn.Read(r.Context())
+		if err != nil {
+			return
+		}
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"event":"subscribe","arg":{"channel":"books5","instId":"BTC-USDT"}}`))
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"arg":{"channel":"books5","instId":"BTC-USDT"},"data":[{"asks":[["101","2","2","1"]],"bids":[["100","3","3","1"]],"ts":"1700000000000"}]}`))
+	}))
+	defer server.Close()
+
+	created, err := NewAdapter(domain.ExchangeConfig{BaseURL: "https://www.okx.com", WSURL: "ws" + strings.TrimPrefix(server.URL, "http")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamer := created.(adapter.OrderBookStreamer)
+	market := domain.MarketDescriptor{Exchange: "okx", RawSymbol: "BTC-USDT", CanonSymbol: "BTC/USDT", BaseAsset: "BTC", QuoteAsset: "USDT", MarketType: domain.MarketTypeSpot, Active: true, Volume24hUSDT: 1_000_000}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := streamer.StreamOrderBooks(ctx, []domain.MarketDescriptor{market})
+
+	deadline := time.After(8 * time.Second)
+	snapshotSeen := false
+	for !snapshotSeen {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				t.Fatal("stream closed before a snapshot was received")
+			}
+			if event.Err != nil {
+				continue
+			}
+			snapshotSeen = event.Snapshot != nil
+		case <-deadline:
+			t.Fatal("timed out waiting for the post-failure snapshot")
+		}
+	}
+
+	select {
+	case <-fourthConnection:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reconnect backoff was not reset after the stream delivered a snapshot")
+	}
+}

@@ -93,9 +93,13 @@ func (a *Adapter) StreamOrderBooks(ctx context.Context, markets []domain.MarketD
 		}
 		backoff := time.Second
 		for ctx.Err() == nil {
-			err := a.streamBooks5Connection(ctx, subscribed, out)
+			snapshotReceived := false
+			err := a.streamBooks5Connection(ctx, subscribed, out, &snapshotReceived)
 			if ctx.Err() != nil {
 				return
+			}
+			if snapshotReceived {
+				backoff = time.Second
 			}
 			if err != nil {
 				select {
@@ -126,7 +130,7 @@ func (a *Adapter) StreamOrderBooks(ctx context.Context, markets []domain.MarketD
 	return out
 }
 
-func (a *Adapter) streamBooks5Connection(ctx context.Context, subscribed map[string]domain.MarketDescriptor, out chan<- adapter.OrderBookStreamEvent) error {
+func (a *Adapter) streamBooks5Connection(ctx context.Context, subscribed map[string]domain.MarketDescriptor, out chan<- adapter.OrderBookStreamEvent, snapshotReceived *bool) error {
 	endpoint := strings.TrimSpace(a.cfg.WSURL)
 	if endpoint == "" {
 		return errors.New("okx websocket url is required for orderbook streaming")
@@ -224,6 +228,7 @@ func (a *Adapter) streamBooks5Connection(ctx context.Context, subscribed map[str
 		if !ok {
 			continue
 		}
+		*snapshotReceived = true
 		select {
 		case out <- adapter.OrderBookStreamEvent{Snapshot: &book}:
 		case <-ctx.Done():
