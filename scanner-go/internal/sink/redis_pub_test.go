@@ -3,7 +3,8 @@ package sink
 import (
 	"context"
 	"encoding/json"
-	"testing"\n\t"sync"
+	"testing"
+	"sync"
 	"time"
 
 	"nafaz_arb/internal/domain"
