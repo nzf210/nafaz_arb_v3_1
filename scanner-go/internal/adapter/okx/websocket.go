@@ -30,6 +30,104 @@ type books5Frame struct {
 	} `json:"data"`
 }
 
+const (
+	okxHeartbeatIdleTimeout = 20 * time.Second
+	okxHeartbeatPongTimeout = 5 * time.Second
+)
+
+type okxTextHeartbeat struct {
+	activity chan struct{}
+	pongs    chan struct{}
+	failure  chan error
+	cancel   context.CancelFunc
+}
+
+type okxWebsocketMessage struct {
+	raw []byte
+	err error
+}
+
+func newOKXTextHeartbeat(ctx context.Context, conn *websocket.Conn, idleTimeout, pongTimeout time.Duration) *okxTextHeartbeat {
+	heartbeatCtx, cancel := context.WithCancel(ctx)
+	heartbeat := &okxTextHeartbeat{
+		activity: make(chan struct{}, 1),
+		pongs:    make(chan struct{}, 1),
+		failure:  make(chan error, 1),
+		cancel:   cancel,
+	}
+	go heartbeat.run(heartbeatCtx, conn, idleTimeout, pongTimeout)
+	return heartbeat
+}
+
+func (h *okxTextHeartbeat) run(ctx context.Context, conn *websocket.Conn, idleTimeout, pongTimeout time.Duration) {
+	for {
+		idleTimer := time.NewTimer(idleTimeout)
+		select {
+		case <-ctx.Done():
+			idleTimer.Stop()
+			return
+		case <-h.activity:
+			idleTimer.Stop()
+			continue
+		case <-idleTimer.C:
+		}
+
+		select {
+		case <-h.pongs:
+		default:
+		}
+		pingCtx, cancelPing := context.WithTimeout(ctx, pongTimeout)
+		writeErr := conn.Write(pingCtx, websocket.MessageText, []byte("ping"))
+		cancelPing()
+		if writeErr != nil {
+			h.fail(fmt.Errorf("send OKX text ping: %w", writeErr))
+			return
+		}
+
+		pongTimer := time.NewTimer(pongTimeout)
+		pongReceived := false
+		for !pongReceived {
+			select {
+			case <-ctx.Done():
+				pongTimer.Stop()
+				return
+			case <-h.pongs:
+				pongReceived = true
+			case <-h.activity:
+				// Market data may arrive while the heartbeat response is pending.
+			case <-pongTimer.C:
+				h.fail(fmt.Errorf("OKX text ping did not receive pong within %s", pongTimeout))
+				return
+			}
+		}
+		pongTimer.Stop()
+	}
+}
+
+func (h *okxTextHeartbeat) messageReceived(isPong bool) {
+	select {
+	case h.activity <- struct{}{}:
+	default:
+	}
+	if isPong {
+		select {
+		case h.pongs <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (h *okxTextHeartbeat) fail(err error) {
+	select {
+	case h.failure <- err:
+	default:
+	}
+}
+
+func (h *okxTextHeartbeat) stop() {
+	h.cancel()
+}
+
 func parseBooks5Snapshot(raw []byte, subscribed map[string]domain.MarketDescriptor, receivedAt time.Time) (domain.OrderBookSnapshot, bool, error) {
 	var frame books5Frame
 	if err := json.Unmarshal(raw, &frame); err != nil {
@@ -175,64 +273,72 @@ func (a *Adapter) streamBooks5Connection(ctx context.Context, subscribed map[str
 		}
 	}
 
-	heartbeatCtx, stopHeartbeat := context.WithCancel(ctx)
-	heartbeatErr := make(chan error, 1)
+	heartbeat := newOKXTextHeartbeat(ctx, conn, okxHeartbeatIdleTimeout, okxHeartbeatPongTimeout)
+	defer heartbeat.stop()
+	readCtx, cancelRead := context.WithCancel(ctx)
+	defer cancelRead()
+	messages := make(chan okxWebsocketMessage, 1)
 	go func() {
-		ticker := time.NewTicker(20 * time.Second)
-		defer ticker.Stop()
+		defer close(messages)
 		for {
+			_, raw, readErr := conn.Read(readCtx)
 			select {
-			case <-heartbeatCtx.Done():
+			case <-readCtx.Done():
 				return
-			case <-ticker.C:
-				pingCtx, cancel := context.WithTimeout(heartbeatCtx, 5*time.Second)
-				err := conn.Write(pingCtx, websocket.MessageText, []byte("ping"))
-				cancel()
-				if err != nil {
-					select {
-					case heartbeatErr <- err:
-					default:
-					}
-					return
-				}
+			case messages <- okxWebsocketMessage{raw: raw, err: readErr}:
+			}
+			if readErr != nil {
+				return
 			}
 		}
 	}()
-	defer stopHeartbeat()
 
 	for {
-		readCtx, cancelRead := context.WithTimeout(ctx, 45*time.Second)
-		_, raw, readErr := conn.Read(readCtx)
-		cancelRead()
-		if readErr != nil {
-			select {
-			case err := <-heartbeatErr:
-				return fmt.Errorf("OKX websocket heartbeat failed: %w", err)
-			default:
-			}
-			return fmt.Errorf("read OKX books5: %w", readErr)
-		}
-		if string(raw) == "ping" {
-			pongCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			writeErr := conn.Write(pongCtx, websocket.MessageText, []byte("pong"))
-			cancel()
-			if writeErr != nil {
-				return fmt.Errorf("reply OKX websocket ping: %w", writeErr)
-			}
-			continue
-		}
-		book, ok, parseErr := parseBooks5Snapshot(raw, subscribed, time.Now())
-		if parseErr != nil {
-			return parseErr
-		}
-		if !ok {
-			continue
-		}
-		*snapshotReceived = true
 		select {
-		case out <- adapter.OrderBookStreamEvent{Snapshot: &book}:
 		case <-ctx.Done():
 			return ctx.Err()
+		case heartbeatErr := <-heartbeat.failure:
+			return fmt.Errorf("OKX websocket heartbeat failed: %w", heartbeatErr)
+		case message, ok := <-messages:
+			if !ok {
+				return errors.New("OKX websocket message reader stopped")
+			}
+			if message.err != nil {
+				select {
+				case heartbeatErr := <-heartbeat.failure:
+					return fmt.Errorf("OKX websocket heartbeat failed: %w", heartbeatErr)
+				default:
+				}
+				return fmt.Errorf("read OKX books5: %w", message.err)
+			}
+			raw := message.raw
+			isPong := string(raw) == "pong"
+			heartbeat.messageReceived(isPong)
+			if isPong {
+				continue
+			}
+			if string(raw) == "ping" {
+				pongCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				writeErr := conn.Write(pongCtx, websocket.MessageText, []byte("pong"))
+				cancel()
+				if writeErr != nil {
+					return fmt.Errorf("reply OKX websocket ping: %w", writeErr)
+				}
+				continue
+			}
+			book, ok, parseErr := parseBooks5Snapshot(raw, subscribed, time.Now())
+			if parseErr != nil {
+				return parseErr
+			}
+			if !ok {
+				continue
+			}
+			*snapshotReceived = true
+			select {
+			case out <- adapter.OrderBookStreamEvent{Snapshot: &book}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 }

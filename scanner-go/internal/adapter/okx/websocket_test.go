@@ -173,3 +173,127 @@ func TestStreamOrderBooksResetsReconnectBackoffAfterReceivingSnapshot(t *testing
 		t.Fatal("reconnect backoff was not reset after the stream delivered a snapshot")
 	}
 }
+
+func TestOKXTextHeartbeatWaitsForIdleAndAcceptsPong(t *testing.T) {
+	pingSeen := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "test complete")
+		for {
+			_, raw, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if string(raw) != "ping" {
+				continue
+			}
+			select {
+			case pingSeen <- struct{}{}:
+			default:
+			}
+			if err := conn.Write(r.Context(), websocket.MessageText, []byte("pong")); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = client.Close(websocket.StatusNormalClosure, "test complete")
+	}()
+	heartbeat := newOKXTextHeartbeat(ctx, client, 120*time.Millisecond, 100*time.Millisecond)
+	defer heartbeat.stop()
+
+	pongReceived := make(chan struct{}, 1)
+	go func() {
+		for {
+			_, raw, err := client.Read(ctx)
+			if err != nil {
+				return
+			}
+			isPong := string(raw) == "pong"
+			heartbeat.messageReceived(isPong)
+			if isPong {
+				select {
+				case pongReceived <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+	heartbeat.messageReceived(false)
+	select {
+	case <-pingSeen:
+		t.Fatal("heartbeat pinged before the idle interval elapsed")
+	case <-time.After(70 * time.Millisecond):
+	}
+	select {
+	case <-pingSeen:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("heartbeat did not send ping after the idle interval")
+	}
+	select {
+	case <-pongReceived:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("heartbeat did not receive the server pong")
+	}
+	select {
+	case err := <-heartbeat.failure:
+		t.Fatalf("heartbeat failed despite receiving pong: %v", err)
+	default:
+	}
+}
+
+func TestOKXTextHeartbeatReconnectsWhenPongIsMissing(t *testing.T) {
+	pingSeen := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "test complete")
+		_, _, _ = conn.Read(r.Context())
+		pingSeen <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = client.Close(websocket.StatusNormalClosure, "test complete")
+	}()
+	heartbeat := newOKXTextHeartbeat(ctx, client, 20*time.Millisecond, 30*time.Millisecond)
+	defer heartbeat.stop()
+
+	select {
+	case <-pingSeen:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("heartbeat did not send ping")
+	}
+	select {
+	case err := <-heartbeat.failure:
+		if err == nil || !strings.Contains(err.Error(), "pong") {
+			t.Fatalf("heartbeat error = %v, want missing-pong error", err)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("heartbeat did not time out when pong was missing")
+	}
+}
