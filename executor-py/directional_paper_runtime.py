@@ -9,6 +9,7 @@ import json
 import math
 import sqlite3
 import threading
+from contextlib import contextmanager
 from typing import Dict, Optional
 
 from directional_paper_broker import (
@@ -24,7 +25,7 @@ class SQLitePaperLedger:
             raise ValueError("paper ledger database path is required")
         self.database_path = database_path
         self._lock = threading.RLock()
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS paper_state (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -46,8 +47,17 @@ class SQLitePaperLedger:
         db.row_factory = sqlite3.Row
         return db
 
+    @contextmanager
+    def _connection(self):
+        db = self._connect()
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
     def load_snapshot(self):
-        with self._lock, self._connect() as db:
+        with self._lock, self._connection() as db:
             row = db.execute(
                 "SELECT snapshot_json FROM paper_state WHERE singleton = 1"
             ).fetchone()
@@ -56,7 +66,7 @@ class SQLitePaperLedger:
     def save(self, snapshot: dict, event_type: str, payload: dict):
         encoded_snapshot = json.dumps(snapshot, sort_keys=True, allow_nan=False)
         encoded_payload = json.dumps(payload, sort_keys=True, allow_nan=False)
-        with self._lock, self._connect() as db:
+        with self._lock, self._connection() as db:
             db.execute("""
                 INSERT INTO paper_state(singleton, snapshot_json, updated_at)
                 VALUES(1, ?, CURRENT_TIMESTAMP)
