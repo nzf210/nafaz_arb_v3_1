@@ -221,7 +221,7 @@ func eligibleSharedMarkets(snapshot sharedMarketRegistrySnapshot) []sharedMarket
 	return out
 }
 
- // hedgeSelectedSharedMarkets restricts Directional to base assets selected by
+// hedgeSelectedSharedMarkets restricts Directional to base assets selected by
  // Hedge's route matcher, while retaining every eligible venue/market type for
  // those assets. Hedge selection is structural and does not depend on whether
  // the funding/basis evaluator ultimately publishes a profitable arb signal.
@@ -304,8 +304,9 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 }
 
 // scheduleDirectionalBookPoll reuses the Hedge scanner adapters and StateStore.
-// Streamed symbols are never overwritten with REST snapshots; only other common
-// Directional markets are refreshed here, at a bounded 10-second cadence.
+// Streamed Hedge-selected symbols are never overwritten with REST snapshots;
+// only other Hedge-selected Directional markets are refreshed at a bounded
+// 10-second cadence.
 func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engine.MatchResult) {
 	nowMs := time.Now().UnixMilli()
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
