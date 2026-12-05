@@ -149,7 +149,7 @@ func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 	})
 	kv := sink.NewMemoryKVStore()
 	runner := &Runner{Store: store, MarketRegistry: registry, OpportunityStore: kv}
-	runner.publishSharedMarketData(context.Background())
+	runner.publishSharedMarketData(context.Background(), engine.MatchResult{MatchedBaseAssets: []string{"BTC", "ETH"}})
 
 	raw, err := kv.Get(context.Background(), directionalMarketRegistryKey)
 	if err != nil {
