@@ -184,3 +184,53 @@ def test_orchestrator_cancels_unrecorded_stop_and_emergency_closes_filled_entry(
     assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.0)
     assert runtime.reconcile()["ready"] is True
     assert risk.released == ["paper-stop-persist-failure"]
+
+
+def test_orchestrator_reconciles_ohlc_stop_fill_to_closed_position(tmp_path):
+    runtime = PaperDirectionalRuntime(str(tmp_path / "ohlc-stop.sqlite3"), {"BTC/USDT": 100.0})
+    store, risk, redis = Store(), Risk(), Redis()
+    orchestrator = PaperDirectionalOrchestrator(
+        runtime, store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        clock_ms=lambda: 1234567890000,
+    )
+    result = orchestrator.open_from_signal(
+        {
+            "position_id": "paper-ohlc-stop",
+            "risk_group_id": "paper-ohlc-stop",
+            "strategy_type": "SPOT_LONG",
+            "market_type": "spot",
+            "symbol": "BTC/USDT",
+            "side": "LONG",
+            "risk_budget_usdt": 2.0,
+            "entry_price": 100.0,
+            "current_sl": 90.0,
+            "tp1_price": 108.0,
+            "tp2_price": 115.0,
+            "tp1_hit": False,
+            "trailing_active": False,
+            "realized_pnl_usdt": 0.0,
+            "exit_fee_usdt": 0.0,
+        },
+        quantity=0.5,
+        execution_plan=ExecutionPlan(True, "MARKET", "BUY", 0.5, None, "paper"),
+        group_budget_usdt=2.0,
+        risk_amount_usdt=2.0,
+        notional_usdt=50.0,
+        client_order_id="paper-ohlc-stop-entry",
+    )
+    assert result["status"] == PositionState.PROTECTED.value
+    stop_id = store.position["exchange_stop_order_id"]
+
+    exits = orchestrator.process_bar("BTC/USDT", 100.0, 101.0, 89.0, 92.0)
+
+    assert len(exits) == 1
+    assert exits[0]["status"] == PositionState.CLOSED.value
+    assert exits[0]["reason"] == "paper_protective_stop_filled"
+    assert store.position["status"] == PositionState.CLOSED.value
+    assert store.position["exchange_stop_order_id"] is None
+    assert store.position["pnl_status"] == "INCOMPLETE"
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.0)
+    assert runtime.fetch_stop(stop_id, "BTC/USDT").status == "closed"
+    assert runtime.reconcile()["ready"] is True
+    assert risk.released == ["paper-ohlc-stop"]
