@@ -506,22 +506,43 @@ def test_hedge_shared_universe_trusts_hedge_venue_selection():
     class PoolRedis(FakeRedis):
         def get(self, key):
             if key == "directional:opportunities:active":
-                return json.dumps([
-                    {
-                        "schema_version": "directional.v1",
-                        "symbol": "SOL/USDT",
-                        "market_type": "spot",
-                        "eligible_venue_count": 1,
-                        "eligible_exchanges": ["okx"],
+                return json.dumps({
+                    "schema_version": "directional.universe.v1",
+                    "version": 12345,
+                    "generated_at_ms": 12345,
+                    "status": "ready",
+                    "market_count": 4,
+                    "assets": {
+                        "SOL": [
+                            {
+                                "schema_version": "directional.v1",
+                                "exchange": "okx",
+                                "symbol": "SOL/USDT",
+                                "market_type": "spot",
+                            },
+                            {
+                                "schema_version": "directional.v1",
+                                "exchange": "mexc",
+                                "symbol": "SOL/USDT",
+                                "market_type": "spot",
+                            },
+                        ],
+                        "XRP": [
+                            {
+                                "schema_version": "directional.v1",
+                                "exchange": "mexc",
+                                "symbol": "XRP/USDT:USDT",
+                                "market_type": "linear_perp",
+                            },
+                            {
+                                "schema_version": "directional.v1",
+                                "exchange": "okx",
+                                "symbol": "XRP/USDT:USDT",
+                                "market_type": "linear_perp",
+                            },
+                        ],
                     },
-                    {
-                        "schema_version": "directional.v1",
-                        "symbol": "XRP/USDT:USDT",
-                        "market_type": "linear_perp",
-                        "eligible_venue_count": 1,
-                        "eligible_exchanges": ["mexc"],
-                    },
-                ])
+                })
             return super().get(key)
 
     runner, *_ = _runner(_signal())
