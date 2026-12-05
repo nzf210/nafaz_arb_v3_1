@@ -102,12 +102,33 @@ class DirectionalRunner:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         try:
-            opportunities = json.loads(raw)
+            snapshot = json.loads(raw)
         except (TypeError, ValueError, UnicodeDecodeError) as exc:
-            logger.warning("Directional Hedge-shared opportunity pool is invalid: %s", exc)
+            logger.warning("Directional Hedge-shared universe snapshot is invalid: %s", exc)
             return []
-        if not isinstance(opportunities, list):
-            logger.warning("Directional Hedge-shared opportunity pool is not a list")
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("schema_version") != "directional.universe.v1"
+            or snapshot.get("status") != "ready"
+            or not isinstance(snapshot.get("assets"), dict)
+            or not isinstance(snapshot.get("generated_at_ms"), int)
+            or snapshot.get("generated_at_ms", 0) <= 0
+            or not isinstance(snapshot.get("market_count"), int)
+        ):
+            logger.warning("Directional Hedge-shared universe snapshot has an unsupported or incomplete envelope")
+            return []
+
+        opportunities = []
+        for asset, markets in snapshot["assets"].items():
+            if not isinstance(asset, str) or not asset or not isinstance(markets, list):
+                logger.warning("Directional Hedge-shared universe contains an invalid asset group")
+                return []
+            opportunities.extend(markets)
+        if len(opportunities) != snapshot["market_count"]:
+            logger.warning(
+                "Directional Hedge-shared universe market count mismatch: metadata=%s actual=%s",
+                snapshot["market_count"], len(opportunities),
+            )
             return []
 
         routes_by_base = {}
