@@ -468,3 +468,30 @@ def test_runner_requires_two_futures_venues_on_the_same_signal_candle():
         **{**vars(_signal(DirectionalAction.FUTURES_SHORT)), "signal_timestamp_ms": 123456790}
     )
     assert runner.scan_once() == []
+
+
+
+def test_futures_short_signal_identity_is_shared_across_venues():
+    runner, *_ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
+    candidates = []
+
+    for component in runner.futures_candidates:
+        route_symbol = component["symbol_routes"]["BTC/USDT"]
+        signal = component["market_data_provider"].evaluate(route_symbol).signal
+        candidate = runner._futures_candidate(
+            "BTC/USDT", "BTC/USDT:USDT", component, signal
+        )
+        assert candidate is not None
+        candidates.append(candidate)
+
+    for candidate in candidates:
+        runner._execute_futures_candidate(candidate)
+
+    signal_ids = [
+        component["order_executor"].calls[0]["signal_id"]
+        for component in runner.futures_candidates
+    ]
+    assert signal_ids == [
+        "directional_v1:futures_short:BTC:123456789",
+        "directional_v1:futures_short:BTC:123456789",
+    ]
