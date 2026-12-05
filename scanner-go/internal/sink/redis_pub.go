@@ -72,6 +72,20 @@ func (m *MemoryKVStore) Get(_ context.Context, key string) (string, error) {
 	return entry.value, nil
 }
 
+// SetNXTTL stores value only when key does not exist. The check and write are atomic.
+func (m *MemoryKVStore) SetNXTTL(_ context.Context, key, value string, ttl time.Duration) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.nowFunc()
+	if entry, ok := m.kv[key]; ok && (entry.expiresAt.IsZero() || now.Before(entry.expiresAt)) {
+		return false, nil
+	}
+	var exp time.Time
+	if ttl > 0 { exp = now.Add(ttl) }
+	m.kv[key] = memEntry{value: value, expiresAt: exp}
+	return true, nil
+}
+
 func (m *MemoryKVStore) SetTTL(_ context.Context, key, value string, ttl time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -227,6 +241,15 @@ func (c *RESPClient) Get(ctx context.Context, key string) (string, error) {
 		return "", ErrKeyNotFound
 	}
 	return str, nil
+}
+
+// SetNXTTL uses Redis SET NX PX so concurrent scanner replicas cannot publish the same candidate twice.
+func (c *RESPClient) SetNXTTL(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	ms := ttl.Milliseconds()
+	if ms <= 0 { return false, errors.New("SET NX requires a positive TTL") }
+	_, _, isNil, err := c.execCommand(ctx, "SET", key, value, "NX", "PX", strconv.FormatInt(ms, 10))
+	if err != nil { return false, err }
+	return !isNil, nil
 }
 
 func (c *RESPClient) SetTTL(ctx context.Context, key, value string, ttl time.Duration) error {
