@@ -40,7 +40,6 @@ type Config struct {
 	EMASlowPeriod          int
 	StructureLookback      int
 	VolumeLookback         int
-	MinimumVolumeRatio     float64
 	MaxCandleStaleness     time.Duration
 	MaxSnapshotStaleness   time.Duration
 	CandidateTTL           time.Duration
@@ -51,7 +50,6 @@ func DefaultConfig() Config {
 	return Config{
 		EMAFastPeriod: 20, EMASlowPeriod: 50,
 		StructureLookback: 20, VolumeLookback: 20,
-		MinimumVolumeRatio: 1.2,
 		MaxCandleStaleness: 0,
 		MaxSnapshotStaleness: 90 * time.Second,
 		CandidateTTL: 20 * time.Minute,
