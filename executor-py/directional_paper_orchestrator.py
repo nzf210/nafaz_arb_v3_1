@@ -272,6 +272,91 @@ class PaperDirectionalOrchestrator:
             "emergency_exit": emergency,
         }
 
+    def recover(self) -> Dict[str, Any]:
+        """Restore the paper broker and fail closed on DB/broker lifecycle drift.
+
+        The broker ledger and directional position store are separate durable
+        domains. Recovery therefore validates their agreement; it never guesses
+        missing fills, recreates orders, or silently repairs exposure.
+        """
+        runtime_report = self.runtime.recover()
+        issues = list(runtime_report.get("issues", []))
+        if not runtime_report.get("ready", False):
+            self.exit_manager._halt("paper_runtime_recovery_failed")
+
+        open_positions = [
+            item for item in self.db_store.load_open_directional_positions()
+            if item.get("market_type") == self.market_type
+            and item.get("exchange") == "paper"
+        ]
+        seen_exposures = {}
+        for position in open_positions:
+            position_id = str(position.get("position_id"))
+            symbol = str(position.get("symbol") or "")
+            side = str(position.get("side") or "").upper()
+            status = str(position.get("status") or "")
+            quantity = float(position.get("quantity") or 0.0)
+            baseline = position.get("pre_entry_base_balance")
+            try:
+                if self.market_type == "spot" and side == "LONG":
+                    if baseline is None:
+                        raise ValueError("Spot position has no persisted pre-entry baseline")
+                    exposure = max(0.0, self.runtime.spot_balance(symbol) - float(baseline))
+                    stop_side = "sell"
+                elif self.market_type == "linear_perpetual" and side == "SHORT":
+                    exposure = self.runtime.short_quantity(symbol)
+                    stop_side = "buy"
+                else:
+                    raise ValueError("position side is incompatible with paper market")
+                seen_exposures[(symbol, side)] = seen_exposures.get((symbol, side), 0.0) + quantity
+                if status in (PositionState.CLOSED.value, PositionState.CANCELLED.value):
+                    continue
+                if not math.isfinite(quantity) or quantity <= 0:
+                    raise ValueError("persisted open position quantity is invalid")
+                if abs(exposure - quantity) > 1e-8:
+                    raise ValueError(
+                        f"broker exposure {exposure} does not match DB quantity {quantity}"
+                    )
+                stop_id = position.get("exchange_stop_order_id")
+                if status == PositionState.PROTECTED.value:
+                    if not stop_id:
+                        raise ValueError("PROTECTED position has no persisted stop id")
+                    stop = self.runtime.fetch_stop(str(stop_id), symbol)
+                    if stop.status.lower() != "open" or stop.side.lower() != stop_side:
+                        raise ValueError("persisted protective stop is not active or has wrong side")
+                    if abs(float(stop.quantity) - quantity) > 1e-8:
+                        raise ValueError("protective stop quantity does not match DB position")
+                elif status not in (
+                    PositionState.ENTRY_PENDING.value,
+                    PositionState.POSITION_OPEN.value,
+                    PositionState.PROTECTION_PENDING.value,
+                    PositionState.EXIT_PENDING.value,
+                    PositionState.EMERGENCY_EXIT.value,
+                ):
+                    raise ValueError(f"unexpected recoverable lifecycle state: {status}")
+                if status != PositionState.PROTECTED.value and status not in (
+                    PositionState.EXIT_PENDING.value,
+                    PositionState.EMERGENCY_EXIT.value,
+                ):
+                    raise ValueError("open exposure is not in a protected state")
+            except Exception as exc:
+                issues.append({
+                    "type": "POSITION_RECOVERY_MISMATCH",
+                    "position_id": position_id,
+                    "symbol": symbol,
+                    "reason": str(exc),
+                })
+
+        if issues:
+            self.exit_manager._halt("paper_position_recovery_mismatch")
+        return {
+            "ready": not issues,
+            "runtime": runtime_report,
+            "open_positions_checked": len(open_positions),
+            "issues": issues,
+            "action": "RESUME" if not issues else "HALT_FOR_MANUAL_RECONCILIATION",
+        }
+
     def process_bar(
         self,
         symbol: str,
