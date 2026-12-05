@@ -110,7 +110,7 @@ def test_paper_protection_rejects_exposure_overrun_and_non_reduce_only():
 
     with pytest.raises(ValueError, match="reduce-only"):
         protection.place_stop_market("BTC/USDT", "sell", 0.1, 90, False, "stop-3")
-    with pytest.raises(ValueError, match="exceeds simulated exposure"):
+    with pytest.raises(ValueError, match="exceed remaining simulated exposure"):
         protection.place_stop_market("BTC/USDT", "sell", 0.2, 90, True, "stop-4")
 
 
