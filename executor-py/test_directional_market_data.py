@@ -134,8 +134,11 @@ def test_redis_snapshot_exchange_reads_only_closed_sorted_candles():
         def get(self, key):
             assert key == "directional:opportunity:okx:BTC/USDT"
             return json.dumps({
+                "schema_version": "directional.v1",
                 "exchange": "okx",
                 "symbol": "BTC/USDT",
+                "market_type": "spot",
+                "opportunity_id": "fixture-opportunity",
                 "market_data": {"candles": {"4h": [
                     {"timestamp_ms": 2000, "open": 2, "high": 3, "low": 1, "close": 2.5, "volume": 10, "closed": True},
                     {"timestamp_ms": 1000, "open": 1, "high": 2, "low": 0.5, "close": 1.5, "volume": 8, "closed": True},
