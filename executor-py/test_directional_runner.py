@@ -452,3 +452,19 @@ def test_futures_live_preflight_rejection_does_not_fail_over():
     assert runner.scan_once() == []
     assert not selected_executor.calls
     assert not other_executor.calls
+
+
+def test_runner_requires_two_spot_venues_on_the_same_signal_candle():
+    runner, *_ = _runner(_signal())
+    runner.spot_candidates[1]["market_data_provider"].signal = SimpleNamespace(
+        **{**vars(_signal()), "signal_timestamp_ms": 123456790}
+    )
+    assert runner.scan_once() == []
+
+
+def test_runner_requires_two_futures_venues_on_the_same_signal_candle():
+    runner, *_ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
+    runner.futures_candidates[1]["market_data_provider"].signal = SimpleNamespace(
+        **{**vars(_signal(DirectionalAction.FUTURES_SHORT)), "signal_timestamp_ms": 123456790}
+    )
+    assert runner.scan_once() == []
