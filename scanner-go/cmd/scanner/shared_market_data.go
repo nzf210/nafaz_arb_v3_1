@@ -117,7 +117,7 @@ func buildSharedMarketRegistry(
 	}
 }
 
-func (r *Runner) publishSharedMarketData(ctx context.Context) {
+func (r *Runner) publishSharedMarketData(ctx context.Context, matchRes engine.MatchResult) {
 	nowMs := time.Now().UnixMilli()
 	r.poolMu.Lock()
 	publishRegistry := r.lastSharedRegistryPublishMs == 0 ||
@@ -147,7 +147,10 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 		return
 	}
 	published := 0
-	for _, market := range snapshot.Markets {
+	// Publish execution books only for Hedge-selected bases, while retaining
+	// every market record for each selected base regardless of venue count.
+	selectedMarkets := hedgeSelectedSharedMarkets(snapshot, matchRes)
+	for _, market := range selectedMarkets {
 		book, ok := r.Store.GetOrderBook(market.Exchange, market.CanonSymbol)
 		if !ok || book == nil || book.TimestampMs <= 0 {
 			continue
