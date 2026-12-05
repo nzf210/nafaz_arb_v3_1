@@ -252,57 +252,6 @@ func (r *Runner) shouldPollDirectionalBook(key string, nowMs int64) bool {
 	return false
 }
 
-func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]bool {
-	type aggregate struct {
-		marketType domain.MarketType
-		baseAsset  string
-		quoteAsset string
-		volume     float64
-	}
-	aggregates := make(map[string]aggregate)
-	for _, market := range eligibleSharedMarkets(snapshot) {
-		key := string(market.MarketType) + ":" + market.BaseAsset + ":" + market.QuoteAsset
-		item := aggregates[key]
-		item.marketType = market.MarketType
-		item.baseAsset = market.BaseAsset
-		item.quoteAsset = market.QuoteAsset
-		item.volume += market.Volume24hUSDT
-		aggregates[key] = item
-	}
-	ranked := make([]aggregate, 0, len(aggregates))
-	for _, item := range aggregates {
-		ranked = append(ranked, item)
-	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].marketType != ranked[j].marketType {
-			return ranked[i].marketType < ranked[j].marketType
-		}
-		if ranked[i].volume != ranked[j].volume {
-			return ranked[i].volume > ranked[j].volume
-		}
-		if ranked[i].baseAsset != ranked[j].baseAsset {
-			return ranked[i].baseAsset < ranked[j].baseAsset
-		}
-		return ranked[i].quoteAsset < ranked[j].quoteAsset
-	})
-	selectedBases := make(map[string]bool)
-	counts := make(map[domain.MarketType]int)
-	for _, item := range ranked {
-		if counts[item.marketType] >= 20 {
-			continue
-		}
-		counts[item.marketType]++
-		selectedBases[string(item.marketType)+":"+item.baseAsset+":"+item.quoteAsset] = true
-	}
-	selected := make(map[string]bool)
-	for _, market := range eligibleSharedMarkets(snapshot) {
-		if selectedBases[string(market.MarketType)+":"+market.BaseAsset+":"+market.QuoteAsset] {
-			selected[market.Exchange+":"+string(market.CanonSymbol)] = true
-		}
-	}
-	return selected
-}
-
 // scheduleDirectionalBookPoll reuses the Hedge scanner adapters and StateStore.
 // Streamed Hedge-selected symbols are never overwritten with REST snapshots;
 // only other Hedge-selected Directional markets are refreshed at a bounded
