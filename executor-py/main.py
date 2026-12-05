@@ -75,9 +75,12 @@ def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) ->
         params = {k: v for k, v in cfg.items() if v}
         params["enableRateLimit"] = True
         # Per-exchange egress proxy, e.g. MEXC_HTTP_PROXY, to bypass venue-side
-        # IP blocks (e.g. MEXC 403 from Akamai/EdgeSuite).
+        # IP blocks (e.g. MEXC 403 from Akamai/EdgeSuite). socks5:// is mapped
+        # to socks5h so DNS also resolves through the proxy.
         proxy_url = os.getenv(f"{name.upper()}_HTTP_PROXY", "")
         if proxy_url:
+            if proxy_url.startswith("socks5://"):
+                proxy_url = proxy_url.replace("socks5://", "socks5h://", 1)
             params["proxies"] = {"http": proxy_url, "https": proxy_url}
             logger.info("Using egress proxy for %s", name)
         client = cls(params)
