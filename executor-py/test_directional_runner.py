@@ -497,3 +497,37 @@ def test_futures_short_signal_identity_is_shared_across_venues():
         "directional_v1:futures_short:BTC:123456789",
         "directional_v1:futures_short:BTC:123456789",
     ]
+
+
+
+def test_hedge_shared_universe_trusts_hedge_venue_selection():
+    import json
+
+    class PoolRedis(FakeRedis):
+        def get(self, key):
+            if key == "directional:opportunities:active":
+                return json.dumps([
+                    {
+                        "schema_version": "directional.v1",
+                        "symbol": "SOL/USDT",
+                        "market_type": "spot",
+                        "eligible_venue_count": 1,
+                        "eligible_exchanges": ["okx"],
+                    },
+                    {
+                        "schema_version": "directional.v1",
+                        "symbol": "XRP/USDT:USDT",
+                        "market_type": "linear_perp",
+                        "eligible_venue_count": 1,
+                        "eligible_exchanges": ["mexc"],
+                    },
+                ])
+            return super().get(key)
+
+    runner, *_ = _runner(_signal())
+    runner.universe_mode = "hedge_shared"
+    runner.redis = PoolRedis()
+    assert runner._active_universe() == [
+        ("SOL/USDT", {DirectionalAction.SPOT_LONG: "SOL/USDT"}),
+        ("XRP/USDT", {DirectionalAction.FUTURES_SHORT: "XRP/USDT:USDT"}),
+    ]
