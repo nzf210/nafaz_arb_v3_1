@@ -160,12 +160,15 @@ def main(argv: Sequence[str] = None) -> int:
         max_holding_bars=args.max_holding_bars,
     )
 
+    candles_4h = _read_ohlcv_csv(args.ohlcv_4h)
+    candles_1h = _read_ohlcv_csv(args.ohlcv_1h)
+    candles_15m = _read_ohlcv_csv(args.ohlcv_15m)
     signals, bars = build_raw_candle_replay(
         symbol=args.symbol,
         market_type=args.market_type,
-        candles_4h=_read_ohlcv_csv(args.ohlcv_4h),
-        candles_1h=_read_ohlcv_csv(args.ohlcv_1h),
-        candles_15m=_read_ohlcv_csv(args.ohlcv_15m),
+        candles_4h=candles_4h,
+        candles_1h=candles_1h,
+        candles_15m=candles_15m,
         market_config=market_config,
         regime_thresholds=thresholds,
         contract_multiplier=args.contract_multiplier,
@@ -179,9 +182,9 @@ def main(argv: Sequence[str] = None) -> int:
         "symbol": args.symbol,
         "market_type": args.market_type,
         "input_bar_counts": {
-            "4h": len(_read_ohlcv_csv(args.ohlcv_4h)),
-            "1h": len(_read_ohlcv_csv(args.ohlcv_1h)),
-            "15m": len(_read_ohlcv_csv(args.ohlcv_15m)),
+            "4h": len(candles_4h),
+            "1h": len(candles_1h),
+            "15m": len(candles_15m),
         },
         "generated_signal_count": len(signals),
         "replay_bar_count": len(bars),
