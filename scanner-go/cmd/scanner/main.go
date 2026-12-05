@@ -666,7 +666,13 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	for _, opportunity := range pool {
 		snapshot, marshalErr := json.Marshal(opportunity)
 		if marshalErr != nil {
-			continue
+			logJSON("error", "encode directional market snapshot failed", map[string]any{
+				"exchange": opportunity.Exchange, "symbol": opportunity.Symbol, "error": marshalErr.Error(),
+			})
+			r.clearDirectionalOpportunityPool(ctx, nowMs,
+				"Directional universe cleared after per-market snapshot encoding failure",
+				map[string]any{"exchange": opportunity.Exchange, "symbol": opportunity.Symbol})
+			return
 		}
 		key := "directional:opportunity:" + opportunity.Exchange + ":" + opportunity.Symbol
 		if err := r.OpportunityStore.SetTTL(ctx, key, string(snapshot), 2*time.Minute); err != nil {
