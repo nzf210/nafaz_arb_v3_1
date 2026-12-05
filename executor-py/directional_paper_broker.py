@@ -318,8 +318,14 @@ class PaperDirectionalProtectionAdapter:
             )
             if self.market_type == "spot" else self.broker.short_quantity(symbol)
         )
-        if quantity > exposure + 1e-9:
-            raise ValueError("paper protective stop exceeds simulated exposure")
+        close_side = expected_side
+        already_protected = sum(
+            item.quantity for item in self.broker._stops.values()
+            if item.symbol == symbol and item.side.lower() == close_side
+            and item.status.lower() == "open"
+        )
+        if already_protected + quantity > exposure + 1e-9:
+            raise ValueError("paper protective stops exceed remaining simulated exposure")
         order_id = self.broker._new_id("paper-stop")
         order = NormalizedProtectiveOrder(
             order_id, symbol, "stop_market", side.lower(), quantity,
