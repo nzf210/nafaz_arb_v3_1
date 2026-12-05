@@ -108,13 +108,16 @@ class SharedRateLimiter:
             try:
                 wait_ms = int(self.redis.eval(_TOKEN_BUCKET_LUA, 2, key, key + ":cooldown",
                                               rate, rate, max(0.01, float(cost))))
-                self.redis.hincrby(f"nafaz:rl:metrics:v1:{self.exchange}:{scope}", "requests", 1)
             except Exception:
                 # Redis outage: CCXT's built-in per-client limiter remains active.
                 logger.warning("Shared API limiter unavailable for %s/%s; using CCXT local limiter",
                                self.exchange, scope)
                 return
             if wait_ms <= 0:
+                try:
+                    self.redis.hincrby(f"nafaz:rl:metrics:v1:{self.exchange}:{scope}", "requests", 1)
+                except Exception:
+                    pass
                 return
             try:
                 self.redis.hincrby(f"nafaz:rl:metrics:v1:{self.exchange}:{scope}", "throttled", 1)
