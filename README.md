@@ -444,10 +444,10 @@ using shared orderbooks and 5M candles, and requires at least two execution-read
 venues of the same market type before an entry. It then refreshes live data
 from the selected CEX as a final pre-order check.
 
-`universe_mode: hedge_shared` is the configuration-template default and the
-fallback for older enabled configs. It lets Python derive symbols and
-Spot/Futures routes from the active Hedge opportunity pool on each scan. Use
-`universe_mode: configured` only when a fixed symbol list is intended.
+`universe_mode: hedge_shared` is mandatory for enabled Directional Trading.
+Python derives symbols and Spot/Futures routes only from the active Hedge
+opportunity pool on each scan. Static symbol lists and manual per-symbol route
+overrides are rejected.
 
 Directional remains independent at the strategy and execution layers. It
 does not read or execute Hedge arbitrage signals. Keep Directional disabled
