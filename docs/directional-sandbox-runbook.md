@@ -114,12 +114,17 @@ Start the stack with:
 | Redis shared orderbook publication | Every 5 seconds; 15-second TTL and timestamp freshness validation |
 | Directional Python scan loop | 60 seconds configured; candidate polling can run sooner |
 
-The shared universe is built from active market descriptors across healthy,
+The shared universe is built from active market descriptors across configured,
 connected CEXs. Spot and linear USDT Futures are evaluated independently.
 An asset is published as Directional-eligible only when the same market type
 is active on at least two CEXs. The publisher selects a bounded top-20 common
 asset universe per market type by aggregated reported 24-hour volume, then
 publishes the records for every eligible venue for each selected asset.
+At runtime, at least two venues must also have explicit per-venue
+`risk.balance_params`, fresh shared books, valid market constraints, and the
+same signal-candle timestamp. The template uses `spot_long: auto` and
+`futures_short: auto`; fixed single-venue routes do not satisfy the
+multi-venue execution requirement.
 
 The Hedge scanner's existing fast orderbook polling is not slowed down. For
 additional Directional-eligible markets outside the Hedge route matrix, the
