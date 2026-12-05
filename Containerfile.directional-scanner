@@ -1,0 +1,13 @@
+# Build stage
+FROM docker.io/library/golang:1.23-alpine AS builder
+WORKDIR /src/scanner-go
+COPY scanner-go/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -mod=vendor -o /out/directional-scanner ./cmd/directional
+
+# Runtime stage
+FROM docker.io/library/alpine:3.20
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+WORKDIR /app
+COPY --from=builder /out/directional-scanner /app/directional-scanner
+ENV REDIS_ADDR=127.0.0.1:6379
+ENTRYPOINT ["/app/directional-scanner"]
