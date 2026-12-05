@@ -217,12 +217,19 @@ class CCXTDirectionalMarketDataProvider:
 
 
 class _RedisSnapshotExchange:
-    """CCXT-shaped OHLCV reader backed by the Go Market Scanner's Redis snapshots."""
+    """CCXT-shaped OHLCV reader backed by fresh Go Market Scanner snapshots."""
 
-    def __init__(self, exchange: Any, redis_client: Any, exchange_name: str):
+    def __init__(
+        self, exchange: Any, redis_client: Any, exchange_name: str,
+        clock_ms=None, max_snapshot_age_ms: int = 90_000,
+    ):
+        if max_snapshot_age_ms <= 0:
+            raise ValueError("max_snapshot_age_ms must be > 0")
         self.exchange = exchange
         self.redis = redis_client
         self.exchange_name = str(exchange_name)
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self.max_snapshot_age_ms = int(max_snapshot_age_ms)
 
     def _snapshot(self, symbol: str):
         import json
@@ -237,6 +244,19 @@ class _RedisSnapshotExchange:
             raise ValueError("Directional market snapshot schema version is unsupported")
         if payload.get("exchange") != self.exchange_name or payload.get("symbol") != symbol:
             raise ValueError("Directional market snapshot identity mismatch")
+        market_data = payload.get("market_data")
+        if not isinstance(market_data, dict):
+            raise ValueError("Directional market snapshot market_data is invalid")
+        snapshot_timestamp_ms = market_data.get("snapshot_timestamp_ms")
+        if (
+            not isinstance(snapshot_timestamp_ms, int)
+            or isinstance(snapshot_timestamp_ms, bool)
+            or snapshot_timestamp_ms <= 0
+        ):
+            raise ValueError("Directional market snapshot timestamp is missing or invalid")
+        age_ms = int(self.clock_ms()) - snapshot_timestamp_ms
+        if age_ms < -1000 or age_ms > self.max_snapshot_age_ms:
+            raise ValueError("Directional market snapshot is stale or from the future")
         return payload
 
     def fetch_ohlcv(self, symbol: str, timeframe: str = "1h", limit: int = 100):
@@ -281,7 +301,7 @@ class RedisDirectionalMarketDataProvider:
         raw_market_type = str(market_type)
         self.market_type = "linear_perp" if raw_market_type == "linear_perpetual" else raw_market_type
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
-        snapshot_exchange = _RedisSnapshotExchange(exchange, redis_client, self.exchange_name)
+        snapshot_exchange = _RedisSnapshotExchange(exchange, redis_client, self.exchange_name, self.clock_ms)
         self.entry_provider = CCXTDirectionalMarketDataProvider(
             snapshot_exchange, regime_thresholds, config, cost_per_unit_provider, self.clock_ms
         )
