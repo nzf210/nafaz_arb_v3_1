@@ -94,15 +94,20 @@ def build_directional_runtime(
     exchanges_cfg = cfg["exchanges"]
     spot_exchange_name = str(exchanges_cfg["spot_long"])
     futures_exchange_name = str(exchanges_cfg["futures_short"])
-    if futures_exchange_name not in exchange_clients:
-        raise ValueError(f"configured Futures exchange is not connected: {futures_exchange_name}")
     auto_spot = spot_exchange_name.lower() == "auto"
+    auto_futures = futures_exchange_name.lower() == "auto"
+    if not auto_futures and futures_exchange_name not in exchange_clients:
+        raise ValueError(f"configured Futures exchange is not connected: {futures_exchange_name}")
     spot_exchange_names = sorted(exchange_clients) if auto_spot else [spot_exchange_name]
+    futures_exchange_names = sorted(exchange_clients) if auto_futures else [futures_exchange_name]
     routes = {
         (name, "spot"): exchange_clients[name]
         for name in spot_exchange_names if name in exchange_clients
     }
-    routes[(futures_exchange_name, "linear_perpetual")] = exchange_clients[futures_exchange_name]
+    routes.update({
+        (name, "linear_perpetual"): exchange_clients[name]
+        for name in futures_exchange_names if name in exchange_clients
+    })
     risk_cfg = cfg["risk"]
     cap_validator = getattr(db_store, "validate_directional_allocation_cap", None)
     if not callable(cap_validator) or not cap_validator(float(risk_cfg["total_allocation_usdt"])):
@@ -240,7 +245,10 @@ def build_directional_runtime(
     for exchange_name in spot_exchange_names:
         if (exchange_name, "spot") not in routes:
             continue
-        if exchange_name == futures_exchange_name and not cfg.get("allow_same_exchange", False):
+        if (
+            not auto_futures and exchange_name == futures_exchange_name
+            and not cfg.get("allow_same_exchange", False)
+        ):
             continue
         component = build_route_component(exchange_name, "spot")
         component["symbol_routes"] = {
@@ -265,9 +273,45 @@ def build_directional_runtime(
     if not spot_candidates:
         raise RuntimeError("Spot LONG selection found no connected CEX with the configured active spot markets")
     runner_components[DirectionalAction.SPOT_LONG] = spot_candidates[0]
-    runner_components[DirectionalAction.FUTURES_SHORT] = build_route_component(
-        futures_exchange_name, "linear_perpetual"
-    )
+
+    futures_candidates = []
+    for exchange_name in futures_exchange_names:
+        if (exchange_name, "linear_perpetual") not in routes:
+            continue
+        try:
+            component = build_route_component(exchange_name, "linear_perpetual")
+            component["symbol_routes"] = {
+                base: route["futures_short"] for base, route in cfg["symbol_routes"].items()
+            }
+            if auto_futures:
+                client = routes[(exchange_name, "linear_perpetual")]
+                for base_symbol in cfg["symbols"]:
+                    futures_symbol = component["symbol_routes"][base_symbol]
+                    market = client.market(futures_symbol)
+                    if (
+                        not market or market.get("swap") is not True
+                        or market.get("linear") is not True
+                        or market.get("active") is False
+                        or str(market.get("quote") or "").upper() != "USDT"
+                        or str(market.get("settle") or "").upper() != "USDT"
+                    ):
+                        raise ValueError(
+                            f"linear USDT-settled Futures contract unavailable: {futures_symbol}"
+                        )
+                    constraints_provider.constraints(
+                        exchange_name, futures_symbol, "linear_perpetual", 1.0
+                    )
+            futures_candidates.append(component)
+        except Exception as exc:
+            logger.info("Skipping Futures SHORT venue %s: %s", exchange_name, exc)
+            market_data_providers.pop((exchange_name, "linear_perpetual"), None)
+            protection_adapters.pop((exchange_name, "linear_perpetual"), None)
+
+    if not futures_candidates:
+        raise RuntimeError("Futures SHORT selection found no connected CEX with the configured active linear USDT contracts")
+    if auto_futures and len(futures_candidates) < 2:
+        raise RuntimeError("automatic Futures SHORT selection requires at least two active linear USDT CEX contracts")
+    runner_components[DirectionalAction.FUTURES_SHORT] = futures_candidates[0]
 
     for base_symbol in cfg["symbols"]:
         route_cfg = cfg["symbol_routes"][base_symbol]
@@ -279,7 +323,8 @@ def build_directional_runtime(
         }
         for exchange_name, market_type, symbol in (
             *((item["exchange_name"], "spot", spot_symbol) for item in spot_candidates),
-            (futures_exchange_name, "linear_perpetual", futures_symbol),
+            *((item["exchange_name"], "linear_perpetual", item["symbol_routes"][base_symbol])
+              for item in futures_candidates),
         ):
             market_constraints = constraints_provider.constraints(
                 exchange_name, symbol, market_type, 1.0
@@ -310,6 +355,7 @@ def build_directional_runtime(
         redis_client=redis_client,
         symbol_routes=symbol_routes,
         spot_candidates=spot_candidates,
+        futures_candidates=futures_candidates,
     )
     position_monitor = DirectionalPositionMonitor(
         db_store, market_data_providers, exit_managers, redis_client,
