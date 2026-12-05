@@ -141,6 +141,12 @@ func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 		Bids: []domain.OrderBookLevel{{Price: 99.9, Quantity: 2}},
 		Asks: []domain.OrderBookLevel{{Price: 100.9, Quantity: 3}},
 	})
+	store.UpdateOrderBook(&domain.OrderBookSnapshot{
+		Exchange: "okx", CanonSymbol: "ETH/USDT", RawSymbol: "ETH-USDT",
+		MarketType: domain.MarketTypeSpot, TimestampMs: now,
+		Bids: []domain.OrderBookLevel{{Price: 200, Quantity: 2}},
+		Asks: []domain.OrderBookLevel{{Price: 201, Quantity: 3}},
+	})
 	kv := sink.NewMemoryKVStore()
 	runner := &Runner{Store: store, MarketRegistry: registry, OpportunityStore: kv}
 	runner.publishSharedMarketData(context.Background())
@@ -167,8 +173,16 @@ func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 	if book.EligibleVenueCount != 2 || book.MidPrice != 100.5 || book.TimestampMs != now {
 		t.Fatalf("unexpected shared orderbook payload: %+v", book)
 	}
-	if _, err := kv.Get(context.Background(), directionalMarketBookPrefix+"okx:ETH/USDT"); err == nil {
-		t.Fatal("single-venue ETH market must not be published as Directional-eligible")
+	rawSingleVenueBook, err := kv.Get(context.Background(), directionalMarketBookPrefix+"okx:ETH/USDT")
+	if err != nil {
+		t.Fatalf("Hedge-selected single-venue ETH orderbook must be published: %v", err)
+	}
+	var singleVenueBook sharedMarketBookSnapshot
+	if err := json.Unmarshal([]byte(rawSingleVenueBook), &singleVenueBook); err != nil {
+		t.Fatalf("decode single-venue orderbook: %v", err)
+	}
+	if singleVenueBook.Exchange != "okx" || singleVenueBook.Symbol != "ETH/USDT" {
+		t.Fatalf("unexpected single-venue orderbook payload: %+v", singleVenueBook)
 	}
 }
 
