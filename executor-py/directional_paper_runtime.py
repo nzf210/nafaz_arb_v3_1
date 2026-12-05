@@ -181,6 +181,20 @@ class PaperDirectionalRuntime:
             self._halted = True
             raise
 
+    def order_adapter(self, market_type: str) -> PaperDirectionalOrderAdapter:
+        self._ensure_ready()
+        try:
+            return self._orders[market_type]
+        except KeyError as exc:
+            raise ValueError("unsupported paper market type") from exc
+
+    def protection_adapter(self, market_type: str) -> PaperDirectionalProtectionAdapter:
+        self._ensure_ready()
+        try:
+            return self._protection[market_type]
+        except KeyError as exc:
+            raise ValueError("unsupported paper market type") from exc
+
     def capture_spot_baseline(self, symbol: str) -> float:
         with self._lock:
             self._ensure_ready()
