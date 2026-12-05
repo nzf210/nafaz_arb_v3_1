@@ -21,6 +21,7 @@ def test_paper_runtime_restores_entry_stop_and_spot_inventory_after_restart(tmp_
     stop = runtime.place_protective_stop(
         "spot", "BTC/USDT", "sell", 0.25, 90, "durable-stop-1"
     )
+    assert runtime.capture_spot_baseline("BTC/USDT") == pytest.approx(baseline)
     assert runtime.reconcile()["ready"] is True
 
     restarted = PaperDirectionalRuntime(database)
@@ -89,3 +90,7 @@ def test_paper_runtime_fails_closed_when_persisted_stop_exceeds_exposure(tmp_pat
     report = runtime.recover()
     assert report["ready"] is False
     assert report["issues"][0]["type"] == "STOP_EXCEEDS_EXPOSURE"
+    with pytest.raises(RuntimeError, match="halted"):
+        runtime.submit_entry(
+            "spot", "BTC/USDT", "buy", 0.01, _plan(), "must-not-enter"
+        )
