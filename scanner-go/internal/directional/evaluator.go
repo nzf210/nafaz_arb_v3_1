@@ -22,6 +22,7 @@ func (e Evaluator) Evaluate(op Opportunity, now time.Time) (*Candidate, string) 
 		!finitePositive(cfg.MaxCandleGapIntervals) || cfg.MaxCandleGapIntervals < 1 {
 		return nil, "invalid_directional_scanner_config"
 	}
+	if op.SchemaVersion != SchemaVersion { return nil, "opportunity_schema_version_unsupported" }
 	if now.IsZero() || strings.TrimSpace(op.OpportunityID) == "" ||
 		strings.TrimSpace(op.Exchange) == "" || strings.TrimSpace(op.Symbol) == "" {
 		return nil, "invalid_opportunity_identity_or_clock"
