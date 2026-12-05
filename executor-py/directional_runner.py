@@ -111,7 +111,6 @@ class DirectionalRunner:
             return []
 
         routes_by_base = {}
-        venues_by_base = {}
         for opportunity in opportunities:
             if not isinstance(opportunity, dict) or opportunity.get("schema_version") != "directional.v1":
                 continue
@@ -136,12 +135,10 @@ class DirectionalRunner:
                 routes.pop(action, None)
                 continue
             routes[action] = route_symbol
-            venues_by_base.setdefault(base_symbol, set()).update(str(name) for name in eligible)
 
         return [
             (symbol, routes_by_base[symbol])
             for symbol in sorted(routes_by_base)
-            if len(venues_by_base.get(symbol, ())) >= 2
         ]
 
     def _halt(self, reason: str) -> None:
