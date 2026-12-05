@@ -40,6 +40,9 @@ func sharedTestRegistry() (*engine.MarketRegistry, []engine.ExchangeMeta) {
 		sharedTestDescriptor("okx", "BTC", domain.MarketTypeSpot),
 		sharedTestDescriptor("okx", "BTC", domain.MarketTypeLinearPerp),
 		sharedTestDescriptor("okx", "ETH", domain.MarketTypeSpot),
+		sharedTestDescriptor("okx", "ETH", domain.MarketTypeLinearPerp),
+		sharedTestDescriptor("okx", "SOL", domain.MarketTypeSpot),
+		sharedTestDescriptor("okx", "SOL", domain.MarketTypeLinearPerp),
 	}, now)
 	registry.UpdateExchangeMarkets("bybit", cfg, []domain.MarketDescriptor{
 		sharedTestDescriptor("bybit", "BTC", domain.MarketTypeSpot),
@@ -51,6 +54,36 @@ func sharedTestRegistry() (*engine.MarketRegistry, []engine.ExchangeMeta) {
 		{Name: "okx", Healthy: true},
 		{Name: "bybit", Healthy: true},
 		{Name: "mexc", Healthy: true},
+	}
+}
+
+func TestDirectionalUniverseContainsOnlyHedgeSelectedAssets(t *testing.T) {
+	registry, exchanges := sharedTestRegistry()
+	snapshot := buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli())
+
+	// BTC and ETH are selected by Hedge; SOL exists in the market registry but
+	// is not selected. ETH has only one eligible venue, so it remains available
+	// for direction analysis while the Python execution path still blocks entry.
+	selected := hedgeSelectedSharedMarkets(snapshot, engine.MatchResult{
+		MatchedBaseAssets: []string{"BTC", "ETH"},
+	})
+	if len(selected) != 6 {
+		t.Fatalf("expected four BTC and two single-venue ETH records, got %d", len(selected))
+	}
+	seenETH := 0
+	for _, market := range selected {
+		if market.BaseAsset != "BTC" && market.BaseAsset != "ETH" {
+			t.Fatalf("Directional received non-Hedge-selected asset: %+v", market)
+		}
+		if market.BaseAsset == "ETH" {
+			seenETH++
+			if market.EligibleVenueCount != 1 {
+				t.Fatalf("ETH should remain a single-venue analysis asset: %+v", market)
+			}
+		}
+	}
+	if seenETH != 2 {
+		t.Fatalf("expected both ETH market types to remain in the analysis universe, got %d", seenETH)
 	}
 }
 
@@ -80,12 +113,15 @@ func TestSharedMarketEligibilityIsIndependentForSpotAndFutures(t *testing.T) {
 
 func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 	registry, exchanges := sharedTestRegistry()
-	selected := selectedSharedMarketKeys(buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli()))
-	if !selected["okx:BTC/USDT"] || !selected["bybit:BTC/USDT"] {
-		t.Fatal("selected common BTC Spot asset must include every eligible venue")
+	eligible := make(map[string]bool)
+	for _, market := range eligibleSharedMarkets(buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli())) {
+		eligible[market.Exchange+":"+string(market.CanonSymbol)] = true
 	}
-	if selected["okx:ETH/USDT"] {
-		t.Fatal("single-venue ETH must not be selected for Directional")
+	if !eligible["okx:BTC/USDT"] || !eligible["bybit:BTC/USDT"] {
+		t.Fatal("eligible BTC Spot must include every eligible venue")
+	}
+	if eligible["okx:ETH/USDT"] {
+		t.Fatal("single-venue ETH must not be published as Directional-eligible")
 	}
 	store := engine.NewStateStore()
 	store.SetMarketRegistry(registry)
@@ -105,9 +141,15 @@ func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 		Bids: []domain.OrderBookLevel{{Price: 99.9, Quantity: 2}},
 		Asks: []domain.OrderBookLevel{{Price: 100.9, Quantity: 3}},
 	})
+	store.UpdateOrderBook(&domain.OrderBookSnapshot{
+		Exchange: "okx", CanonSymbol: "ETH/USDT", RawSymbol: "ETH-USDT",
+		MarketType: domain.MarketTypeSpot, TimestampMs: now,
+		Bids: []domain.OrderBookLevel{{Price: 200, Quantity: 2}},
+		Asks: []domain.OrderBookLevel{{Price: 201, Quantity: 3}},
+	})
 	kv := sink.NewMemoryKVStore()
 	runner := &Runner{Store: store, MarketRegistry: registry, OpportunityStore: kv}
-	runner.publishSharedMarketData(context.Background())
+	runner.publishSharedMarketData(context.Background(), engine.MatchResult{MatchedBaseAssets: []string{"BTC", "ETH"}})
 
 	raw, err := kv.Get(context.Background(), directionalMarketRegistryKey)
 	if err != nil {
@@ -131,8 +173,16 @@ func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 	if book.EligibleVenueCount != 2 || book.MidPrice != 100.5 || book.TimestampMs != now {
 		t.Fatalf("unexpected shared orderbook payload: %+v", book)
 	}
-	if _, err := kv.Get(context.Background(), directionalMarketBookPrefix+"okx:ETH/USDT"); err == nil {
-		t.Fatal("single-venue ETH market must not be published as Directional-eligible")
+	rawSingleVenueBook, err := kv.Get(context.Background(), directionalMarketBookPrefix+"okx:ETH/USDT")
+	if err != nil {
+		t.Fatalf("Hedge-selected single-venue ETH orderbook must be published: %v", err)
+	}
+	var singleVenueBook sharedMarketBookSnapshot
+	if err := json.Unmarshal([]byte(rawSingleVenueBook), &singleVenueBook); err != nil {
+		t.Fatalf("decode single-venue orderbook: %v", err)
+	}
+	if singleVenueBook.Exchange != "okx" || singleVenueBook.Symbol != "ETH/USDT" {
+		t.Fatalf("unexpected single-venue orderbook payload: %+v", singleVenueBook)
 	}
 }
 

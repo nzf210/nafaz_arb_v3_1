@@ -4,9 +4,12 @@ import "time"
 
 const (
 	OpportunityPoolKey = "directional:opportunities:active"
+	UniverseSchemaVersion = "directional.universe.v1"
 	CandidateChannel   = "directional:candidates"
 	CandidateKeyPrefix = "directional:candidate:"
 	SchemaVersion      = "directional.v1"
+	MaxOpportunityPoolBytes = 8 << 20
+	MaxOpportunityPoolEntries = 1000
 )
 
 type Candle struct {
@@ -22,6 +25,15 @@ type Candle struct {
 type MarketData struct {
 	SnapshotTimestampMs int64              `json:"snapshot_timestamp_ms"`
 	Candles             map[string][]Candle `json:"candles"`
+}
+
+type UniverseSnapshot struct {
+	SchemaVersion string                    `json:"schema_version"`
+	Version       int64                     `json:"version"`
+	GeneratedAtMs int64                     `json:"generated_at_ms"`
+	Status        string                    `json:"status"`
+	MarketCount   int                       `json:"market_count"`
+	Assets        map[string][]Opportunity `json:"assets"`
 }
 
 type Opportunity struct {

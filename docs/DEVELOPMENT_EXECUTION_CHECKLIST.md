@@ -125,8 +125,9 @@ not consume Hedge arbitrage signals or strategy decisions.
 - [x] Refresh the market registry every 15 minutes and OHLCV opportunity
   snapshots every 60 seconds.
 - [x] Publish shared orderbooks every 5 seconds with a 15-second TTL.
-- [x] Rank a common top-20 universe per market type and include every eligible
-  venue for each selected asset.
+- [x] Derive Directional's base-asset universe only from Hedge
+  `MatchedBaseAssets`; include every Directional-eligible venue/market type
+  for each selected asset, regardless of Hedge profitability outcome.
 - [x] Make Directional compare Spot and Futures venues independently and
   require at least two execution-ready venues with matching signal-candle
   timestamps.

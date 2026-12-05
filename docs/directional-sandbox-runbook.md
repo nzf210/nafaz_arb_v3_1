@@ -15,12 +15,12 @@ this runbook.
 2. Confirm the selected exchange and product actually support sandbox order
    placement, position queries, and conditional stop-market orders through the
    installed CCXT version. Unsupported protection fails closed; do not bypass it.
-3. Keep `universe_mode: hedge_shared` (the default, including for older enabled
-   configs) to follow the bounded common market pool published by Hedge. Use
-   `universe_mode: configured` only when symbols and both canonical market
-   routes are intentionally pinned. Configure equity routes, per-venue balance
-   parameters, risk percentage, per-trade
-   risk cap, daily/portfolio risk caps, stop buffer, TP reward/risk, and execution
+3. Keep `universe_mode: hedge_shared`; it is mandatory for enabled
+   Directional Trading. Static symbol lists and manual per-symbol routes are
+   rejected so the Hedge route-matched asset pool remains the only asset source.
+   Configure equity routes, per-venue balance parameters, risk percentage,
+   per-trade risk cap, daily/portfolio risk caps, stop buffer, TP reward/risk,
+   and execution
    limits. Keep total allocation at USD 50 combined across the configured venues.
 4. Keep `enabled: false` until the values above are reviewed and sandbox
    credentials have been verified independently.
@@ -89,9 +89,13 @@ sandbox acceptance, fault testing, and an owner-reviewed rollback plan.
 
 ## Shared scanner and Directional data flow
 
-The Hedge Go scanner is the single shared market-data producer for Hedge and
-Directional. Directional consumes its Redis market snapshots; it does not
-consume Hedge arbitrage signals, route decisions, or rejection outcomes.
+The Hedge Go scanner is the single shared market-data producer and
+Directional asset-universe authority. Directional consumes OHLCV snapshots only
+for base assets in Hedge's route-matcher `MatchedBaseAssets` set. This is
+structural route selection, not profitability selection: a selected asset
+remains available even when Hedge emits no profitable arbitrage signal.
+Directional does not consume Hedge arbitrage signals or funding/basis
+profitability rejection outcomes.
 
 The default Compose stack starts both Go processes:
 
@@ -113,27 +117,35 @@ Start the stack with:
 | Market discovery and registry | 15 minutes |
 | Closed OHLCV snapshots (4H/1H/15M/5M) | 60 seconds |
 | Hedge route orderbooks | Existing Hedge polling cadence; preserve its 2.5-second freshness requirement |
-| Additional common-market orderbooks for Directional | Poll every 10 seconds |
+| Additional orderbooks for Hedge-selected Directional assets | Poll every 10 seconds |
 | Redis shared orderbook publication | Every 5 seconds; 15-second TTL and timestamp freshness validation |
 | Directional Python scan loop | 60 seconds configured; candidate polling can run sooner |
 
-The shared universe is built from active market descriptors across configured,
-connected CEXs. Spot and linear USDT Futures are evaluated independently.
-An asset is published as Directional-eligible only when the same market type
-is active on at least two CEXs. The publisher selects a bounded top-20 common
-asset universe per market type by aggregated reported 24-hour volume, then
-publishes the records for every eligible venue for each selected asset.
-At runtime, at least two venues must also have explicit per-venue
-`risk.balance_params`, fresh shared books, valid market constraints, and the
-same signal-candle timestamp. The template uses `spot_long: auto` and
-`futures_short: auto`; fixed single-venue routes do not satisfy the
-multi-venue execution requirement.
+The shared universe is restricted to base assets in Hedge's current
+`MatchResult.MatchedBaseAssets` route-matcher result. This selection depends on
+active market availability, healthy configured CEXs, and enabled Hedge route
+policies, not on funding/basis profitability. For each selected base, the
+producer publishes active Spot and linear USDT Futures records for every
+available venue, including a single-venue record for analysis. Directional must
+not add an independent top-volume asset universe or repeat Hedge's venue-count
+eligibility check. The current entry strategy separately requires at least two
+independently configured venue candidates of the same market type to produce
+the same directional signal on the same candle before selecting one route for
+execution. Each candidate must also have explicit per-venue
+`risk.balance_params`, a fresh shared orderbook, and valid market constraints.
+This synchronized-signal requirement is a strategy-correctness and execution
+safety check, not a second Hedge eligibility decision. A single-venue market
+can be analyzed but cannot independently satisfy the current multi-venue
+entry confirmation. The template uses `spot_long: auto` and
+`futures_short: auto`.
 
 With `universe_mode: hedge_shared`, Python derives base assets and canonical
-Spot/Futures symbols from the current active opportunity pool on each scan.
-The bounded pool is refreshed by Hedge, so symbols do not need to be copied
-into the Directional configuration. Venue eligibility and execution checks
-still apply independently for each candidate.
+Spot/Futures symbols only from the current active pool published for Hedge
+route-matched base assets. This is Hedge's structural route selection, not its
+profitable-arbitrage output: a selected asset remains in the pool even when no
+profitable Hedge signal is emitted. Symbols do not need to be copied into the
+Directional configuration. Venue eligibility and execution checks still apply
+independently for each candidate.
 
 The Hedge scanner's existing fast orderbook polling is not slowed down. For
 additional Directional-eligible markets outside the Hedge route matrix, the

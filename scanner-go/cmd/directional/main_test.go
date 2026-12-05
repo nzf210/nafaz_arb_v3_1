@@ -46,7 +46,13 @@ func TestScanOncePersistsCandidateAndIsIdempotent(t *testing.T) {
 	store := sink.NewMemoryKVStore()
 	now := time.UnixMilli(1_800_000_000_000)
 	op := poolFixture(now)
-	payload, err := json.Marshal([]directional.Opportunity{op})
+	snapshot := directional.UniverseSnapshot{
+		SchemaVersion: directional.UniverseSchemaVersion,
+		Version: now.UnixMilli(), GeneratedAtMs: now.UnixMilli(),
+		Status: "ready", MarketCount: 1,
+		Assets: map[string][]directional.Opportunity{"BTC": {op}},
+	}
+	payload, err := json.Marshal(snapshot)
 	if err != nil { t.Fatal(err) }
 	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, string(payload), time.Minute); err != nil { t.Fatal(err) }
 	evaluator := directional.Evaluator{Config: directional.DefaultConfig()}
@@ -75,6 +81,20 @@ func TestScanOncePersistsCandidateAndIsIdempotent(t *testing.T) {
 	if metrics["candidate_duplicates"] != "1" { t.Fatalf("duplicate metric missing: %v", metrics) }
 }
 
+func TestFlattenUniverseSnapshotRejectsMismatchedAssetGrouping(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	op := poolFixture(now)
+	snapshot := directional.UniverseSnapshot{
+		SchemaVersion: directional.UniverseSchemaVersion,
+		Version: now.UnixMilli(), GeneratedAtMs: now.UnixMilli(),
+		Status: "ready", MarketCount: 1,
+		Assets: map[string][]directional.Opportunity{"ETH": {op}},
+	}
+	if _, err := flattenUniverseSnapshot(snapshot, now, time.Minute); err == nil || !strings.Contains(err.Error(), "mismatched asset") {
+		t.Fatalf("expected mismatched asset group to fail closed, got %v", err)
+	}
+}
+
 func TestScanOnceRejectsMalformedAndOversizedPool(t *testing.T) {
 	ctx := context.Background()
 	store := sink.NewMemoryKVStore()
@@ -82,10 +102,10 @@ func TestScanOnceRejectsMalformedAndOversizedPool(t *testing.T) {
 	evaluator := directional.Evaluator{Config: directional.DefaultConfig()}
 
 	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, "{bad-json", time.Minute); err != nil { t.Fatal(err) }
-	if err := scanOnce(ctx, store, evaluator, now); err == nil || !strings.Contains(err.Error(), "decode opportunity pool") {
+	if err := scanOnce(ctx, store, evaluator, now); err == nil || !strings.Contains(err.Error(), "decode Hedge universe snapshot") {
 		t.Fatalf("expected malformed payload rejection, got %v", err)
 	}
-	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, strings.Repeat("x", maxPoolPayloadBytes+1), time.Minute); err != nil { t.Fatal(err) }
+	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, strings.Repeat("x", directional.MaxOpportunityPoolBytes+1), time.Minute); err != nil { t.Fatal(err) }
 	if err := scanOnce(ctx, store, evaluator, now); err == nil || !strings.Contains(err.Error(), "safety limit") {
 		t.Fatalf("expected oversized payload rejection, got %v", err)
 	}

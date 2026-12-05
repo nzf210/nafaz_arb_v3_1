@@ -117,7 +117,7 @@ func buildSharedMarketRegistry(
 	}
 }
 
-func (r *Runner) publishSharedMarketData(ctx context.Context) {
+func (r *Runner) publishSharedMarketData(ctx context.Context, matchRes engine.MatchResult) {
 	nowMs := time.Now().UnixMilli()
 	r.poolMu.Lock()
 	publishRegistry := r.lastSharedRegistryPublishMs == 0 ||
@@ -147,10 +147,10 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 		return
 	}
 	published := 0
-	for _, market := range snapshot.Markets {
-		if market.EligibleVenueCount < directionalMinimumVenues {
-			continue
-		}
+	// Publish execution books only for Hedge-selected bases, while retaining
+	// every market record for each selected base regardless of venue count.
+	selectedMarkets := hedgeSelectedSharedMarkets(snapshot, matchRes)
+	for _, market := range selectedMarkets {
 		book, ok := r.Store.GetOrderBook(market.Exchange, market.CanonSymbol)
 		if !ok || book == nil || book.TimestampMs <= 0 {
 			continue
@@ -221,6 +221,26 @@ func eligibleSharedMarkets(snapshot sharedMarketRegistrySnapshot) []sharedMarket
 	return out
 }
 
+// hedgeSelectedSharedMarkets restricts Directional to base assets selected by
+// Hedge's route matcher, while retaining every eligible venue/market type for
+// those assets. Hedge selection is structural and does not depend on whether
+// the funding/basis evaluator ultimately publishes a profitable arb signal.
+func hedgeSelectedSharedMarkets(snapshot sharedMarketRegistrySnapshot, match engine.MatchResult) []sharedMarketDescriptor {
+	selectedBases := make(map[string]struct{}, len(match.MatchedBaseAssets))
+	for _, base := range match.MatchedBaseAssets {
+		if base != "" {
+			selectedBases[base] = struct{}{}
+		}
+	}
+	out := make([]sharedMarketDescriptor, 0)
+	for _, market := range snapshot.Markets {
+		if _, ok := selectedBases[market.BaseAsset]; ok {
+			out = append(out, market)
+		}
+	}
+	return out
+}
+
 func (r *Runner) shouldPollDirectionalBook(key string, nowMs int64) bool {
 	r.pollMu.Lock()
 	defer r.pollMu.Unlock()
@@ -232,64 +252,14 @@ func (r *Runner) shouldPollDirectionalBook(key string, nowMs int64) bool {
 	return false
 }
 
-func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]bool {
-	type aggregate struct {
-		marketType domain.MarketType
-		baseAsset  string
-		quoteAsset string
-		volume     float64
-	}
-	aggregates := make(map[string]aggregate)
-	for _, market := range eligibleSharedMarkets(snapshot) {
-		key := string(market.MarketType) + ":" + market.BaseAsset + ":" + market.QuoteAsset
-		item := aggregates[key]
-		item.marketType = market.MarketType
-		item.baseAsset = market.BaseAsset
-		item.quoteAsset = market.QuoteAsset
-		item.volume += market.Volume24hUSDT
-		aggregates[key] = item
-	}
-	ranked := make([]aggregate, 0, len(aggregates))
-	for _, item := range aggregates {
-		ranked = append(ranked, item)
-	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].marketType != ranked[j].marketType {
-			return ranked[i].marketType < ranked[j].marketType
-		}
-		if ranked[i].volume != ranked[j].volume {
-			return ranked[i].volume > ranked[j].volume
-		}
-		if ranked[i].baseAsset != ranked[j].baseAsset {
-			return ranked[i].baseAsset < ranked[j].baseAsset
-		}
-		return ranked[i].quoteAsset < ranked[j].quoteAsset
-	})
-	selectedBases := make(map[string]bool)
-	counts := make(map[domain.MarketType]int)
-	for _, item := range ranked {
-		if counts[item.marketType] >= 20 {
-			continue
-		}
-		counts[item.marketType]++
-		selectedBases[string(item.marketType)+":"+item.baseAsset+":"+item.quoteAsset] = true
-	}
-	selected := make(map[string]bool)
-	for _, market := range eligibleSharedMarkets(snapshot) {
-		if selectedBases[string(market.MarketType)+":"+market.BaseAsset+":"+market.QuoteAsset] {
-			selected[market.Exchange+":"+string(market.CanonSymbol)] = true
-		}
-	}
-	return selected
-}
-
 // scheduleDirectionalBookPoll reuses the Hedge scanner adapters and StateStore.
-// Streamed symbols are never overwritten with REST snapshots; only other common
-// Directional markets are refreshed here, at a bounded 10-second cadence.
+// Streamed Hedge-selected symbols are never overwritten with REST snapshots;
+// only other Hedge-selected Directional markets are refreshed at a bounded
+// 10-second cadence.
 func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engine.MatchResult) {
 	nowMs := time.Now().UnixMilli()
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
-	selected := selectedSharedMarketKeys(registrySnapshot)
+	hedgeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
 	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
 	for exchange, markets := range matchRes.PollingTargets {
 		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
@@ -301,11 +271,10 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 	for exchange := range r.Adapters {
 		sems[exchange] = make(chan struct{}, 4)
 	}
-	for _, market := range eligibleSharedMarkets(registrySnapshot) {
+	for _, market := range hedgeSelectedMarkets {
+		// Hedge already selected the base asset. Do not re-check venue count
+		// when refreshing execution books for its market records.
 		key := market.Exchange + ":" + string(market.CanonSymbol)
-		if !selected[key] {
-			continue
-		}
 		if r.isBookStreamed(market.Exchange, market.CanonSymbol) {
 			continue
 		}

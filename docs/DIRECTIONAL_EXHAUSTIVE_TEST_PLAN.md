@@ -44,6 +44,7 @@ A test is not PASS because code exists, CI is green, a fake adapter returned a v
 | CFG-010 | Directional Python runtime startup | No Hedge/arbitrage strategy consumer is instantiated; the separate Hedge Go scanner may run only as the shared market-data producer |
 | CFG-011 | SIGINT, SIGTERM, worker exception | Workers stop cleanly; open positions remain protected/reconcilable |
 | CFG-012 | Secret absent, malformed, or partial | No credential leakage; affected venue unavailable |
+| CFG-013 | Static symbols, per-symbol routes, or `universe_mode: configured` supplied | Enabled config is rejected; Hedge-shared universe is mandatory |
 
 ### B. Market data, candle integrity, indicators, and regime
 
@@ -325,12 +326,12 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-001 | Market discovery refresh cadence | Registry refreshes every 15 minutes; active/delisted markets are reflected |
 | SHARED-002 | OHLCV producer cadence | 4H/1H/15M/5M snapshots refresh every 60 seconds |
 | SHARED-003 | Hedge route orderbook freshness | Existing Hedge fast polling and 2.5-second freshness contract are unchanged |
-| SHARED-004 | Additional Directional common-market orderbooks | Same Hedge scanner adapters refresh non-Hedge common markets every 10 seconds |
+| SHARED-004 | Additional Directional orderbooks | Same Hedge scanner adapters refresh Hedge-selected assets not already covered by Hedge streams every 10 seconds |
 | SHARED-005 | Redis orderbook publication | Shared books publish every 5 seconds with 15-second TTL and timestamp checks |
-| SHARED-006 | Spot eligibility | A Spot pair is eligible only when active on at least two configured, connected CEXs |
-| SHARED-007 | Futures eligibility | A linear USDT-settled Futures contract is eligible only when active on at least two CEXs; Spot availability cannot satisfy Futures eligibility |
+| SHARED-006 | Spot execution eligibility | Go analysis may screen a Hedge-selected one-venue Spot asset; Python entry requires at least two active connected CEXs |
+| SHARED-007 | Futures execution eligibility | Go analysis may screen a Hedge-selected one-venue linear USDT Futures asset; Python entry requires at least two active CEXs; Spot availability cannot satisfy Futures eligibility |
 | SHARED-008 | Symbol/contract mapping | Raw market ID, canonical symbol, market type, quote/settlement, and contract properties must agree |
-| SHARED-009 | Common-universe selection | Top 20 common assets per market type are ranked by aggregated venue volume, and every eligible venue for each selected asset is published |
+| SHARED-009 | Hedge-selected universe | Only bases in Hedge MatchResult.MatchedBaseAssets are published; Hedge profitability rejection does not remove them; all active venue/market-type records are included, even if one venue only |
 | SHARED-010 | One venue has stale/missing orderbook or OHLCV | That venue is rejected; fewer than two execution-ready venues means no new entry |
 | SHARED-011 | Different venue signal-candle timestamps | Do not combine venues with mismatched signal candles; no entry |
 | SHARED-012 | Shared Redis schema, malformed JSON, wrong symbol/venue/type | Consumer rejects the snapshot and fails closed |
@@ -340,9 +341,12 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-016 | Automatic Futures routing | At least two active linear USDT Futures venues, explicit per-venue balance params, and same signal-candle timestamp are required |
 | SHARED-017 | Redis outage or expired TTL | Missing shared data blocks new entries; no direct market-data collector fallback is started |
 | SHARED-018 | Container startup | Default Compose starts the shared Hedge scanner and analysis-only Directional scanner; Directional order entry remains disabled by default |
+| SHARED-019 | Hedge selection becomes empty | Active Directional OHLCV pool is deleted immediately; stale selected assets are not reused until TTL |
 
-The shared market-data source is the Hedge scanner only. Directional consumes
-its Redis snapshots but does not consume Hedge arbitrage signals, route
-decisions, or strategy-specific rejection outcomes. Live CCXT access remains
+The shared market-data source and base-asset selection authority is the
+Hedge scanner. Directional consumes Redis snapshots only for bases in Hedge's
+route-matcher MatchedBaseAssets set; this structural selection is independent
+of profitability. Directional does not consume Hedge arbitrage signals or
+strategy-specific profitability rejection outcomes. Live CCXT access remains
 limited to the selected venue's final pre-order validation and account/order/
 position/protection operations that require live exchange state.

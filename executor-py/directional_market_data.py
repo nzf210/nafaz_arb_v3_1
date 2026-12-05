@@ -217,12 +217,19 @@ class CCXTDirectionalMarketDataProvider:
 
 
 class _RedisSnapshotExchange:
-    """CCXT-shaped OHLCV reader backed by the Go Market Scanner's Redis snapshots."""
+    """CCXT-shaped OHLCV reader backed by fresh Go Market Scanner snapshots."""
 
-    def __init__(self, exchange: Any, redis_client: Any, exchange_name: str):
+    def __init__(
+        self, exchange: Any, redis_client: Any, exchange_name: str,
+        clock_ms=None, max_snapshot_age_ms: int = 90_000,
+    ):
+        if max_snapshot_age_ms <= 0:
+            raise ValueError("max_snapshot_age_ms must be > 0")
         self.exchange = exchange
         self.redis = redis_client
         self.exchange_name = str(exchange_name)
+        self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self.max_snapshot_age_ms = int(max_snapshot_age_ms)
 
     def _snapshot(self, symbol: str):
         import json
@@ -237,6 +244,19 @@ class _RedisSnapshotExchange:
             raise ValueError("Directional market snapshot schema version is unsupported")
         if payload.get("exchange") != self.exchange_name or payload.get("symbol") != symbol:
             raise ValueError("Directional market snapshot identity mismatch")
+        market_data = payload.get("market_data")
+        if not isinstance(market_data, dict):
+            raise ValueError("Directional market snapshot market_data is invalid")
+        snapshot_timestamp_ms = market_data.get("snapshot_timestamp_ms")
+        if (
+            not isinstance(snapshot_timestamp_ms, int)
+            or isinstance(snapshot_timestamp_ms, bool)
+            or snapshot_timestamp_ms <= 0
+        ):
+            raise ValueError("Directional market snapshot timestamp is missing or invalid")
+        age_ms = int(self.clock_ms()) - snapshot_timestamp_ms
+        if age_ms < -1000 or age_ms > self.max_snapshot_age_ms:
+            raise ValueError("Directional market snapshot is stale or from the future")
         return payload
 
     def fetch_ohlcv(self, symbol: str, timeframe: str = "1h", limit: int = 100):
@@ -281,7 +301,7 @@ class RedisDirectionalMarketDataProvider:
         raw_market_type = str(market_type)
         self.market_type = "linear_perp" if raw_market_type == "linear_perpetual" else raw_market_type
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
-        snapshot_exchange = _RedisSnapshotExchange(exchange, redis_client, self.exchange_name)
+        snapshot_exchange = _RedisSnapshotExchange(exchange, redis_client, self.exchange_name, self.clock_ms)
         self.entry_provider = CCXTDirectionalMarketDataProvider(
             snapshot_exchange, regime_thresholds, config, cost_per_unit_provider, self.clock_ms
         )
@@ -328,15 +348,6 @@ class RedisDirectionalMarketDataProvider:
             snapshot = self.entry_provider.exchange._snapshot(symbol)
             if snapshot.get("market_type") != self.market_type:
                 return SignalEvaluation(None, "go_directional_snapshot_market_type_mismatch")
-            eligible_exchanges = snapshot.get("eligible_exchanges")
-            eligible_count = snapshot.get("eligible_venue_count")
-            if (
-                not isinstance(eligible_count, int) or isinstance(eligible_count, bool)
-                or eligible_count < 2 or not isinstance(eligible_exchanges, list)
-                or self.exchange_name not in eligible_exchanges
-                or len(set(str(name) for name in eligible_exchanges)) < 2
-            ):
-                return SignalEvaluation(None, "directional_market_not_available_on_two_eligible_cexs")
             if snapshot.get("opportunity_id") != candidate.get("opportunity_id"):
                 return SignalEvaluation(None, "go_directional_snapshot_opportunity_mismatch")
             candles_15m = snapshot.get("market_data", {}).get("candles", {}).get("15m", [])
@@ -413,15 +424,6 @@ class RedisDirectionalExecutionMarketData:
         age_ms = int(self.clock_ms()) - timestamp_ms
         if timestamp_ms <= 0 or age_ms < 0 or age_ms > self.max_orderbook_age_ms:
             raise ValueError("shared scanner orderbook is stale or from the future")
-        eligible = payload.get("eligible_exchanges")
-        count = payload.get("eligible_venue_count")
-        if (
-            not isinstance(count, int) or isinstance(count, bool) or count < 2
-            or not isinstance(eligible, list) or self.exchange_name not in eligible
-            or len(set(str(name) for name in eligible)) < 2
-        ):
-            raise ValueError("shared scanner orderbook is not cross-venue eligible")
-
         def levels(name):
             rows = payload.get(name)
             if not isinstance(rows, list) or not rows:

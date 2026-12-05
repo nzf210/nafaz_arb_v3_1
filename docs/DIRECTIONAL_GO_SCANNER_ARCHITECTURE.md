@@ -2,15 +2,19 @@
 
 ## Decision
 
-The Hedge Go scanner remains the **single shared market-data producer**.
-Directional consumes the normalized market snapshots it publishes to Redis.
-Directional does not consume Hedge arbitrage signals, Hedge route decisions, or
-strategy-specific Hedge rejection outcomes.
+The Hedge Go scanner remains the **single shared market-data producer and
+asset-universe authority**. Directional's allowed base-asset universe is
+exactly the Hedge route matcher's `MatchedBaseAssets` set. This is structural
+market/route selection, not a profitable-arbitrage signal: a selected asset
+remains available to Directional even when Hedge's funding/basis profitability
+checks reject it or publish no arbitrage signal. Directional does not consume
+Hedge arbitrage signals or Hedge profitability/rejection outcomes.
 
 The Hedge scanner's existing fast orderbook polling is preserved for Hedge's
-2.5-second freshness contract. Additional common-market books required by
-Directional are refreshed by the same scanner process, adapters, and StateStore;
-there is no second standalone market-data collector.
+2.5-second freshness contract. Additional books for Hedge-selected assets that
+are not already streamed/polled by Hedge are refreshed by the same scanner
+process, adapters, and StateStore; there is no second standalone market-data
+collector.
 
 ## End-to-end flow
 
@@ -19,10 +23,10 @@ there is no second standalone market-data collector.
      connected CEXs.
    - Maintains the exchange-specific market registry and normalized orderbooks.
    - Preserves Hedge route polling and its existing freshness requirements.
-   - Refreshes non-Hedge common-market orderbooks for Directional at a bounded
-     10-second cadence.
-   - Publishes shared market registry, book, price-reference, and OHLCV
-     snapshots to Redis.
+   - Uses Hedge route-matcher `MatchedBaseAssets` as the only Directional
+     symbol allowlist; selection is independent of funding/basis profitability.
+   - Publishes OHLCV snapshots only for those selected bases, including every
+     independently eligible venue/market type for each selected asset.
 2. **Directional Go scanner**
    - Reads the shared OHLCV opportunity pool.
    - Rejects stale, malformed, incomplete, or unsupported market snapshots.
@@ -32,10 +36,12 @@ there is no second standalone market-data collector.
      exchange orders.
 3. **Python Directional engine**
    - Reads the exact same Redis OHLCV snapshot and verifies Go candidate
-     provenance, schema, timestamps, timeframe configuration, and market
-     eligibility.
-   - In `hedge_shared` universe mode, derives symbols and canonical Spot/Futures
-     routes from the latest active opportunity pool on every scan.
+     provenance, schema, snapshot freshness/identity, and timeframe
+     configuration. Strategy-level synchronized signal-candle confirmation
+     remains separate from Hedge's asset/venue eligibility decision.
+   - In mandatory `hedge_shared` universe mode, derives symbols and canonical
+     Spot/Futures routes only from the latest active Hedge-selected pool on
+     every scan; static symbols and manual per-symbol routes are rejected.
    - Compares execution venues using the shared Redis orderbooks and 5M candles.
    - Runs portfolio/risk sizing and selects one venue.
    - Re-fetches live 5M candles and the orderbook from the selected venue as a
@@ -63,12 +69,15 @@ not sufficient to infer a different market type. Inverse or non-USDT-settled
 contracts are not treated as linear USDT Futures.
 
 A shared market-registry record includes the eligible venue count and sorted
-eligible exchange names. Each published opportunity and orderbook snapshot
-carries the same eligibility metadata. Directional fails closed if its source
-snapshot does not show at least two eligible venues for that market type.
-At runtime, at least two venues must also pass the active-contract, explicit
-balance-parameter, fresh-orderbook, execution-cost, and same-signal-candle
-checks before one venue can be selected. A registry count alone is not enough.
+eligible exchange names. The OHLCV pool includes every active venue/market
+record for Hedge-selected assets, including a one-venue record, so the Go
+Directional scanner can still screen and predict direction for that asset.
+Venue eligibility is decided by Hedge and is not recounted or revalidated
+by Directional or Python Executor. Directional's separate strategy
+confirmation requires valid synchronized signals from its candidate venues
+for the same signal candle; this is a strategy-correctness check, not a second
+Hedge venue-eligibility gate. Data freshness, account-route, balance, risk,
+execution-cost, and live order preflight checks remain in force.
 
 ## Redis contract
 
@@ -78,18 +87,30 @@ checks before one venue can be selected. A registry count alone is not enough.
 | \`directional:market:book:{exchange}:{symbol}\` | Normalized bids/asks, best bid/ask, mid-price, timestamp, eligibility | 15-second TTL; publish every 5 seconds |
 | \`directional:market:price:{exchange}:{symbol}\` | Best-bid/best-ask-derived mid-price reference and timestamp | 15-second TTL |
 | \`directional:opportunity:{exchange}:{symbol}\` | Versioned per-market OHLCV snapshot and eligibility metadata | 2-minute TTL; refresh every 60 seconds |
-| \`directional:opportunities:active\` | Bounded pool of cross-venue-eligible OHLCV snapshots | 2-minute TTL; refresh every 60 seconds |
+| \\`directional:opportunities:active\\` | One versioned `directional.universe.v1` envelope grouped by base asset; each asset retains all exchange/market OHLCV records | 2-minute TTL; refresh every 60 seconds |
 | \`directional:candidates\` | Best-effort candidate notification channel | Pub/Sub |
 | \`directional:candidate:{id}\` | Durable idempotent candidate record | Candidate TTL |
 | \`directional:candidate:latest:{exchange}:{symbol}\` | Authoritative latest candidate for Python polling | Candidate TTL |
 
-The OHLCV opportunity schema remains \`directional.v1\`. It contains closed
-4H/1H/15M/5M candles, source exchange and canonical symbol, snapshot timestamp,
-Hedge route metadata (descriptive only), and eligible venue count/names.
-Strategy-specific Hedge rejection is never a Directional exclusion reason.
-The Python runtime can follow this bounded Hedge-shared universe or use an
-explicitly configured symbol list; `hedge_shared` is the configuration-template
-default and the fallback for older enabled configs that do not declare a mode.
+The active universe key is a single `directional.universe.v1` envelope
+containing `version`, `generated_at_ms`, `status`, `market_count`, and an
+`assets` object keyed by base asset. Each `assets[BASE]` value is a list of
+the existing `directional.v1` market records, preserving each exchange,
+canonical symbol, market type, snapshot timestamp, and closed 4H/1H/15M/5M
+candles. This groups the selected universe without collapsing distinct venue
+or market records. The Go Directional scanner validates the envelope and
+flattens the market records for strategy evaluation; Python derives its asset
+and route list from the same grouped snapshot.
+
+The producer publishes the complete envelope with one Redis SET+TTL operation,
+so consumers never observe a partially assembled universe. Empty or failed
+universe construction clears the active key. Per-market
+`directional:opportunity:{exchange}:{symbol}` keys remain as data lookups for
+Python's venue-specific preflight; they are not a second asset-universe
+authority. Every record in the active envelope must belong to a base asset in
+Hedge's current `MatchedBaseAssets` set. Hedge funding/basis profitability
+rejection is never a Directional exclusion reason. Static `configured`
+universes and per-symbol route overrides are rejected by the enabled runtime.
 
 ## Cadence and bounded load
 
@@ -98,17 +119,20 @@ default and the fallback for older enabled configs that do not declare a mode.
 | Market discovery / registry | 15 minutes |
 | OHLCV snapshot pool | 60 seconds |
 | Hedge route orderbooks | Existing fast polling; do not weaken Hedge freshness |
-| Additional Directional common-market orderbooks | 10 seconds |
+| Additional orderbooks for Hedge-selected Directional assets | 10 seconds |
 | Shared Redis orderbook publication | 5 seconds; 15-second TTL |
 | Go Directional candidate scan | 2 seconds by default |
 | Python Directional evaluation loop | 60 seconds configured; candidate polling may be sooner |
 
-The producer selects the top 20 common assets per market type using aggregated
-reported 24-hour volume across eligible venues. It then includes the market
-records from every eligible CEX for each selected asset. This keeps the pool
-bounded while ensuring venue comparisons are based on the same selected asset
-universe, rather than independently truncating each CEX and accidentally
-omitting a comparison venue.
+The producer does not independently rank or add a top-20 market universe for
+Directional. It takes the base assets selected by Hedge's route matcher and
+includes all Directional-eligible venue/market records for those bases. This
+prevents Directional from scanning assets that Hedge did not select while
+preserving assets whose Hedge funding/basis result is not profitable. The pool
+is not silently truncated: it must fit the Directional consumer safety limits
+of 1,000 records and 8 MiB. If either limit is exceeded, the active pool is
+cleared and Directional fails closed; deployment requires confirming the live
+Hedge-selected universe fits these limits.
 
 The producer uses bounded concurrency and the exchange adapters' configured
 rate limits. If data is missing, stale, future-dated, crossed, or malformed,

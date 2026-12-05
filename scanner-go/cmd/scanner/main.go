@@ -459,7 +459,7 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	}
 	r.scheduleDirectionalBookPoll(ctx, matchRes)
 	wg.Wait()
-	r.publishSharedMarketData(ctx)
+	r.publishSharedMarketData(ctx, matchRes)
 	poolCtx, poolCancel := context.WithTimeout(ctx, 20*time.Second)
 	r.publishDirectionalOpportunityPool(poolCtx)
 	poolCancel()
@@ -485,21 +485,16 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	type target struct {
 		ad                 adapter.ExchangeAdapter
 		desc               domain.MarketDescriptor
-		hedgeEligible      bool
 		eligibleVenueCount int
 		eligibleExchanges  []string
 	}
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
 	matchRes := r.MatchMarkets()
-	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
-	for exchange, markets := range matchRes.PollingTargets {
-		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
-		for _, market := range markets {
-			hedgeSelected[exchange][market.CanonSymbol] = true
-		}
-	}
+	// Directional's asset universe is sourced only from Hedge route matching.
+	// Match selection is independent of profitability/funding rejection.
+	hedgeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
 	var targets []target
-	for _, market := range eligibleSharedMarkets(registrySnapshot) {
+	for _, market := range hedgeSelectedMarkets {
 		ad := r.Adapters[market.Exchange]
 		if ad == nil {
 			continue
@@ -509,31 +504,31 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		}
 		targets = append(targets, target{
 			ad: ad, desc: market.MarketDescriptor,
-			hedgeEligible:      hedgeSelected[market.Exchange][market.CanonSymbol],
 			eligibleVenueCount: market.EligibleVenueCount,
 			eligibleExchanges:  market.EligibleExchanges,
 		})
 	}
 	sort.Slice(targets, func(i, j int) bool {
-		if targets[i].desc.Volume24hUSDT != targets[j].desc.Volume24hUSDT {
-			return targets[i].desc.Volume24hUSDT > targets[j].desc.Volume24hUSDT
+		if targets[i].desc.BaseAsset != targets[j].desc.BaseAsset {
+			return targets[i].desc.BaseAsset < targets[j].desc.BaseAsset
+		}
+		if targets[i].desc.MarketType != targets[j].desc.MarketType {
+			return targets[i].desc.MarketType < targets[j].desc.MarketType
 		}
 		if targets[i].desc.Exchange != targets[j].desc.Exchange {
 			return targets[i].desc.Exchange < targets[j].desc.Exchange
 		}
 		return targets[i].desc.CanonSymbol < targets[j].desc.CanonSymbol
 	})
-	// Select a bounded common universe per market type, then include every
-	// eligible venue for each selected asset so venue comparisons are complete.
-	selectedKeys := selectedSharedMarketKeys(registrySnapshot)
-	selected := make([]target, 0, len(targets))
-	for _, candidate := range targets {
-		key := candidate.desc.Exchange + ":" + string(candidate.desc.CanonSymbol)
-		if selectedKeys[key] {
-			selected = append(selected, candidate)
-		}
+	// The Hedge matcher chooses the assets; once selected, retain every
+	// eligible venue/market type for those assets for Directional comparison.
+	if len(targets) > directional.MaxOpportunityPoolEntries {
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"Directional Hedge-selected target set exceeds consumer entry limit; cleared before OHLCV fetch",
+			map[string]any{"target_markets": len(targets), "limit": directional.MaxOpportunityPoolEntries,
+				"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
+		return
 	}
-	targets = selected
 	type result struct {
 		opportunity directional.Opportunity
 		exchange    string
@@ -578,10 +573,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 					})
 				}
 			}
-			status, reason := "not_selected", "not_selected_by_hedge_route_matrix"
-			if item.hedgeEligible {
-				status, reason = "route_eligible", "selected_by_hedge_route_matrix"
-			}
+			status, reason := "route_eligible", "selected_by_hedge_route_matrix"
 			results <- result{opportunity: directional.Opportunity{
 				SchemaVersion: directional.SchemaVersion,
 				OpportunityID: item.desc.Exchange + ":" + string(item.desc.CanonSymbol),
@@ -623,35 +615,100 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		})
 	}
 	if len(pool) == 0 {
-		r.poolMu.Lock()
-		r.lastPoolPublishMs = nowMs
-		r.poolMu.Unlock()
+		// Remove the previous active universe immediately when Hedge has no
+		// selected eligible assets; do not reuse an obsolete pool until TTL.
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"directional opportunity pool cleared; Hedge selected no eligible assets",
+			map[string]any{"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
 		return
 	}
-	raw, err := json.Marshal(pool)
+	if len(pool) > directional.MaxOpportunityPoolEntries {
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"directional opportunity pool exceeds consumer entry limit; cleared",
+			map[string]any{"opportunities": len(pool), "limit": directional.MaxOpportunityPoolEntries,
+				"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
+		return
+	}
+	sort.Slice(pool, func(i, j int) bool {
+		if pool[i].Exchange != pool[j].Exchange { return pool[i].Exchange < pool[j].Exchange }
+		if pool[i].MarketType != pool[j].MarketType { return pool[i].MarketType < pool[j].MarketType }
+		return pool[i].Symbol < pool[j].Symbol
+	})
+	assets := make(map[string][]directional.Opportunity)
+	for _, opportunity := range pool {
+		base := opportunity.Symbol
+		if separator := strings.IndexByte(base, '/') ; separator >= 0 {
+			base = base[:separator]
+		}
+		if base == "" {
+			logJSON("error", "directional universe contains a market without a base asset", map[string]any{"symbol": opportunity.Symbol})
+			return
+		}
+		assets[base] = append(assets[base], opportunity)
+	}
+	universe := directional.UniverseSnapshot{
+		SchemaVersion: directional.UniverseSchemaVersion,
+		Version: nowMs, GeneratedAtMs: nowMs, Status: "ready",
+		MarketCount: len(pool), Assets: assets,
+	}
+	raw, err := json.Marshal(universe)
 	if err != nil {
-		logJSON("error", "encode directional pool failed", map[string]any{"error": err.Error()})
+		logJSON("error", "encode directional universe snapshot failed", map[string]any{"error": err.Error()})
+		return
+	}
+	if len(raw) > directional.MaxOpportunityPoolBytes {
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"directional opportunity pool exceeds consumer payload limit; cleared",
+			map[string]any{"payload_bytes": len(raw), "limit_bytes": directional.MaxOpportunityPoolBytes,
+				"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
 		return
 	}
 	for _, opportunity := range pool {
 		snapshot, marshalErr := json.Marshal(opportunity)
 		if marshalErr != nil {
-			continue
+			logJSON("error", "encode directional market snapshot failed", map[string]any{
+				"exchange": opportunity.Exchange, "symbol": opportunity.Symbol, "error": marshalErr.Error(),
+			})
+			r.clearDirectionalOpportunityPool(ctx, nowMs,
+				"Directional universe cleared after per-market snapshot encoding failure",
+				map[string]any{"exchange": opportunity.Exchange, "symbol": opportunity.Symbol})
+			return
 		}
 		key := "directional:opportunity:" + opportunity.Exchange + ":" + opportunity.Symbol
 		if err := r.OpportunityStore.SetTTL(ctx, key, string(snapshot), 2*time.Minute); err != nil {
 			logJSON("error", "publish directional opportunity snapshot failed", map[string]any{"key": key, "error": err.Error()})
+			r.clearDirectionalOpportunityPool(ctx, nowMs, "Directional universe cleared after per-market snapshot publication failure", map[string]any{"key": key})
 			return
 		}
 	}
 	if err := r.OpportunityStore.SetTTL(ctx, directional.OpportunityPoolKey, string(raw), 2*time.Minute); err != nil {
 		logJSON("error", "publish directional pool failed", map[string]any{"error": err.Error()})
+		// Best-effort removal prevents consumers from reusing the previous
+		// active universe. Python and Go consumers independently reject
+		// envelopes older than 90 seconds if Redis cannot complete this DEL.
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"Directional universe cleared after atomic snapshot publication failure",
+			map[string]any{"error": err.Error(), "payload_bytes": len(raw)})
 		return
 	}
 	r.poolMu.Lock()
 	r.lastPoolPublishMs = time.Now().UnixMilli()
 	r.poolMu.Unlock()
-	logJSON("info", "directional opportunity pool refreshed", map[string]any{"opportunities": len(pool)})
+	logJSON("info", "directional Hedge universe snapshot refreshed", map[string]any{
+		"markets": len(pool), "assets": len(assets), "version": nowMs, "hedge_selected_base_assets": len(matchRes.MatchedBaseAssets),
+	})
+}
+
+func (r *Runner) clearDirectionalOpportunityPool(ctx context.Context, nowMs int64, message string, fields map[string]any) bool {
+	if err := r.OpportunityStore.Del(ctx, directional.OpportunityPoolKey); err != nil {
+		logJSON("error", "clear directional opportunity pool failed", map[string]any{"reason": message, "error": err.Error()})
+		return false
+	}
+	r.poolMu.Lock()
+	r.lastPoolPublishMs = nowMs
+	r.poolMu.Unlock()
+	logJSON("warn", message, fields)
+	return true
 }
 
 func (r *Runner) minProfileVolume() float64 {

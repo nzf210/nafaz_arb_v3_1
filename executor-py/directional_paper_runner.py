@@ -169,6 +169,7 @@ class PaperDirectionalRunner:
         symbol_routes=None,
         spot_candidates=None,
         futures_candidates=None,
+        universe_mode="hedge_shared",
     ):
         required = {
             DirectionalAction.SPOT_LONG: "spot",
@@ -219,6 +220,7 @@ class PaperDirectionalRunner:
             symbols, config, wrapped_components, risk_snapshot_provider,
             constraints_provider, redis_client, symbol_routes=symbol_routes,
             spot_candidates=wrapped_spot, futures_candidates=wrapped_futures,
+            universe_mode=universe_mode,
         )
 
     def scan_once(self):
