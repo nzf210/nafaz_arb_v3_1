@@ -89,9 +89,13 @@ sandbox acceptance, fault testing, and an owner-reviewed rollback plan.
 
 ## Shared scanner and Directional data flow
 
-The Hedge Go scanner is the single shared market-data producer for Hedge and
-Directional. Directional consumes its Redis market snapshots; it does not
-consume Hedge arbitrage signals, route decisions, or rejection outcomes.
+The Hedge Go scanner is the single shared market-data producer and
+Directional asset-universe authority. Directional consumes OHLCV snapshots only
+for base assets in Hedge's route-matcher `MatchedBaseAssets` set. This is
+structural route selection, not profitability selection: a selected asset
+remains available even when Hedge emits no profitable arbitrage signal.
+Directional does not consume Hedge arbitrage signals or funding/basis
+profitability rejection outcomes.
 
 The default Compose stack starts both Go processes:
 
