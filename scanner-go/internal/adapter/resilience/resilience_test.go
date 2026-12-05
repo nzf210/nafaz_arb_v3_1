@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
@@ -92,6 +93,19 @@ func TestClientRetryOn429(t *testing.T) {
 	}
 	if client.HTTP429Count() != 2 {
 		t.Fatalf("expected 2 HTTP 429 recorded, got %d", client.HTTP429Count())
+	}
+}
+
+func TestRetryAfterDuration(t *testing.T) {
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	if got := retryAfterDuration("2.5", now); got != 2500*time.Millisecond {
+		t.Fatalf("expected 2.5s, got %v", got)
+	}
+	if got := retryAfterDuration(now.Add(3*time.Second).Format(http.TimeFormat), now); got != 3*time.Second {
+		t.Fatalf("expected HTTP-date delta 3s, got %v", got)
+	}
+	if got := retryAfterDuration("invalid", now); got != 0 {
+		t.Fatalf("expected invalid Retry-After to be ignored, got %v", got)
 	}
 }
 
