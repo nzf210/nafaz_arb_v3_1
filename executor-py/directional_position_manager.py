@@ -171,7 +171,18 @@ class DirectionalPositionManager:
                     "verification_reason": result.reason,
                 },
             }):
-                raise RuntimeError("protective order record could not be persisted")
+                canceled = False
+                try:
+                    canceled = bool(adapter.cancel_stop_order(order.order_id, position["symbol"]))
+                except Exception:
+                    canceled = False
+                if not canceled:
+                    raise RuntimeError(
+                        "protective order record persistence failed and stop cancellation is unverified"
+                    )
+                raise RuntimeError(
+                    "protective order record could not be persisted; unrecorded stop was canceled"
+                )
         if result.protected:
             target = PositionState.PROTECTED
             updates = {
