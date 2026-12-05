@@ -233,6 +233,8 @@ class _RedisSnapshotExchange:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         payload = json.loads(raw)
+        if payload.get("schema_version") != "directional.v1":
+            raise ValueError("Directional market snapshot schema version is unsupported")
         if payload.get("exchange") != self.exchange_name or payload.get("symbol") != symbol:
             raise ValueError("Directional market snapshot identity mismatch")
         return payload
