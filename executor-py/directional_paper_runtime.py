@@ -96,6 +96,7 @@ class PaperDirectionalRuntime:
     ):
         self.ledger = SQLitePaperLedger(database_path)
         self._lock = threading.RLock()
+        self._halted = False
         snapshot = self.ledger.load_snapshot()
         if snapshot is None:
             if not initial_prices:
@@ -160,27 +161,61 @@ class PaperDirectionalRuntime:
             raise ValueError("invalid paper order sequence in persisted state")
         return broker
 
+    def _ensure_ready(self):
+        if self._halted:
+            raise RuntimeError("paper runtime is halted after a persistence failure; recover first")
+
     def _persist(self, event_type: str, payload: dict):
-        self.ledger.save(self._snapshot_broker(self.broker), event_type, payload)
-
-    def order_adapter(self, market_type: str) -> PaperDirectionalOrderAdapter:
         try:
-            return self._orders[market_type]
-        except KeyError as exc:
-            raise ValueError("unsupported paper market type") from exc
+            self.ledger.save(self._snapshot_broker(self.broker), event_type, payload)
+        except Exception:
+            self._halted = True
+            raise
 
-    def protection_adapter(self, market_type: str) -> PaperDirectionalProtectionAdapter:
-        try:
-            return self._protection[market_type]
-        except KeyError as exc:
-            raise ValueError("unsupported paper market type") from exc
+    def capture_spot_baseline(self, symbol: str) -> float:
+        with self._lock:
+            self._ensure_ready()
+            balance = self._orders["spot"].fetch_spot_base_balance(symbol)
+            self._persist("SPOT_BASELINE_CAPTURED", {
+                "symbol": symbol, "baseline_balance": balance,
+            })
+            return balance
+
+    def spot_balance(self, symbol: str) -> float:
+        return self.broker.spot_balance(symbol)
+
+    def short_quantity(self, symbol: str) -> float:
+        return self.broker.short_quantity(symbol)
+
+    def fetch_order(self, order_id: str, symbol: str):
+        order = self.broker.get_order(order_id)
+        if order.symbol != symbol:
+            raise ValueError("paper order symbol mismatch")
+        return order
+
+    def fetch_stop(self, order_id: str, symbol: str):
+        stop = self.broker.get_stop(order_id)
+        if stop.symbol != symbol:
+            raise ValueError("paper stop symbol mismatch")
+        return stop
+
+    def cancel_stop(self, market_type: str, order_id: str, symbol: str) -> bool:
+        with self._lock:
+            self._ensure_ready()
+            canceled = self._protection[market_type].cancel_stop_order(order_id, symbol)
+            if canceled:
+                self._persist("PROTECTIVE_STOP_CANCELED", {
+                    "market_type": market_type, "order_id": order_id, "symbol": symbol,
+                })
+            return canceled
 
     def submit_entry(
         self, market_type: str, symbol: str, side: str,
         quantity: float, plan, client_order_id: str,
     ):
         with self._lock:
-            order = self.order_adapter(market_type).place_entry(
+            self._ensure_ready()
+            order = self._orders[market_type].place_entry(
                 symbol, side, quantity, plan, client_order_id
             )
             self._persist("ENTRY_SUBMITTED", {
@@ -195,7 +230,8 @@ class PaperDirectionalRuntime:
         quantity: float, trigger_price: float, client_order_id: str,
     ):
         with self._lock:
-            order = self.protection_adapter(market_type).place_stop_market(
+            self._ensure_ready()
+            order = self._protection[market_type].place_stop_market(
                 symbol, side, quantity, trigger_price, True, client_order_id
             )
             self._persist("PROTECTIVE_STOP_PLACED", {
@@ -207,6 +243,7 @@ class PaperDirectionalRuntime:
 
     def process_bar(self, symbol: str, open_: float, high: float, low: float, close: float):
         with self._lock:
+            self._ensure_ready()
             triggered = self.broker.process_bar(symbol, open_, high, low, close)
             self._persist("BAR_PROCESSED", {
                 "symbol": symbol, "open": open_, "high": high,
@@ -222,6 +259,7 @@ class PaperDirectionalRuntime:
             if snapshot is None:
                 raise RuntimeError("paper runtime has no committed state")
             self.broker = self._restore_broker(snapshot)
+            self._halted = False
             self._orders = {
                 market: PaperDirectionalOrderAdapter(self.broker, market)
                 for market in ("spot", "linear_perpetual")
