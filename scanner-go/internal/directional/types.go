@@ -25,6 +25,7 @@ type MarketData struct {
 }
 
 type Opportunity struct {
+	SchemaVersion string `json:"schema_version"`
 	OpportunityID string     `json:"opportunity_id"`
 	Exchange      string     `json:"exchange"`
 	Symbol        string     `json:"symbol"`
