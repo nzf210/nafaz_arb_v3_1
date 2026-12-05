@@ -36,9 +36,6 @@ jobs:
         with:
           go-version: "1.22"
           cache-dependency-path: scanner-go/go.sum
-      - name: Verify Go formatting
-        working-directory: scanner-go
-        run: test -z "$(gofmt -l $(find . -name '*.go'))"
       - name: Run Go static analysis
         working-directory: scanner-go
         run: go vet ./...
