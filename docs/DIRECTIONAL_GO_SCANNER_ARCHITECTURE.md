@@ -1,58 +1,133 @@
-# Directional Go Scanner — Layered Architecture (v1)
+# Directional Go Scanner — Shared Market Data Architecture (v1)
 
 ## Decision
 
-Directional has its own Go scanner process on `feat/directional-trading-v1`. It reuses the Go toolchain and shared adapter/domain foundations from the Hedge scanner, but it does not consume Hedge arbitrage signals and does not depend on the Hedge process being alive.
+The Hedge Go scanner remains the **single shared market-data producer**.
+Directional consumes the normalized market snapshots it publishes to Redis.
+Directional does not consume Hedge arbitrage signals, Hedge route decisions, or
+strategy-specific Hedge rejection outcomes.
 
-The intended data flow is:
+The Hedge scanner's existing fast orderbook polling is preserved for Hedge's
+2.5-second freshness contract. Additional common-market books required by
+Directional are refreshed by the same scanner process, adapters, and StateStore;
+there is no second standalone market-data collector.
 
-1. **Go Market Scanner (shared market ingestion):** discovers instruments and collects normalized market data.
-2. **Redis Opportunity Pool:** stores a bounded snapshot of eligible market candidates and their source metadata. Hedge rejection is metadata, not an exclusion rule.
-3. **Go Directional Scanner:** consumes the Opportunity Pool, validates data quality/freshness, evaluates 4H regime, 1H structure, 15M confirmation, and records 5M execution reference context. It writes a durable expiring candidate and a latest-candidate key.
-4. **Python Directional Engine:** requires the latest Go candidate, reads the exact same per-market OHLCV snapshot from Redis, revalidates the full Python signal/stop/target logic, then performs portfolio/risk sizing and coordinates the existing execution lifecycle.
-5. **Directional Executor:** remains downstream of all validation and risk controls.
+## End-to-end flow
+
+1. **Hedge Go scanner / shared producer**
+   - Discovers active Spot and linear USDT Futures markets from configured,
+     connected CEXs.
+   - Maintains the exchange-specific market registry and normalized orderbooks.
+   - Preserves Hedge route polling and its existing freshness requirements.
+   - Refreshes non-Hedge common-market orderbooks for Directional at a bounded
+     10-second cadence.
+   - Publishes shared market registry, book, price-reference, and OHLCV
+     snapshots to Redis.
+2. **Directional Go scanner**
+   - Reads the shared OHLCV opportunity pool.
+   - Rejects stale, malformed, incomplete, or unsupported market snapshots.
+   - Evaluates 4H regime, 1H structure, 15M confirmation, and 5M execution
+     reference context.
+   - Writes a durable candidate and latest-candidate key; it cannot submit
+     exchange orders.
+3. **Python Directional engine**
+   - Reads the exact same Redis OHLCV snapshot and verifies Go candidate
+     provenance, schema, timestamps, timeframe configuration, and market
+     eligibility.
+   - Compares execution venues using the shared Redis orderbooks and 5M candles.
+   - Runs portfolio/risk sizing and selects one venue.
+   - Re-fetches live 5M candles and the orderbook from the selected venue as a
+     final pre-order check. A failed preflight rejects the attempt; there is no
+     venue failover for that attempt.
+4. **Directional Executor**
+   - Executes only after all strategy, eligibility, risk, and live preflight
+     checks have passed.
+   - Continues to use live exchange APIs for account balances, orders,
+     protective stops, reconciliation, and open-position monitoring.
+
+## Market eligibility contract
+
+Eligibility is evaluated separately for each market type:
+
+- Spot LONG: the same active base/quote Spot market must be listed on at least
+  two healthy connected CEXs.
+- Futures SHORT: the same active linear USDT-settled perpetual market must be
+  listed on at least two healthy connected CEXs.
+
+The current shared market descriptor carries exchange, raw symbol, canonical
+symbol, base/quote assets, market type, active state, contract multiplier,
+reported volume, and discovery timestamp. A canonical ticker match alone is
+not sufficient to infer a different market type. Inverse or non-USDT-settled
+contracts are not treated as linear USDT Futures.
+
+A shared market-registry record includes the eligible venue count and sorted
+eligible exchange names. Each published opportunity and orderbook snapshot
+carries the same eligibility metadata. Directional fails closed if its source
+snapshot does not show at least two eligible venues for that market type.
 
 ## Redis contract
 
-- Input snapshot key: `directional:opportunities:active`
-- Output Pub/Sub channel: `directional:candidates`
-- Durable candidate key prefix: `directional:candidate:`
-- Candidate schema: `directional.v1`
+| Key | Purpose | TTL / refresh |
+|---|---|---|
+| \`directional:markets:registry:v1\` | Active market descriptors and per-market-type eligible venue sets | 20-minute TTL; refresh every 15 minutes |
+| \`directional:market:book:{exchange}:{symbol}\` | Normalized bids/asks, best bid/ask, mid-price, timestamp, eligibility | 15-second TTL; publish every 5 seconds |
+| \`directional:market:price:{exchange}:{symbol}\` | Best-bid/best-ask-derived mid-price reference and timestamp | 15-second TTL |
+| \`directional:opportunity:{exchange}:{symbol}\` | Versioned per-market OHLCV snapshot and eligibility metadata | 2-minute TTL; refresh every 60 seconds |
+| \`directional:opportunities:active\` | Bounded pool of cross-venue-eligible OHLCV snapshots | 2-minute TTL; refresh every 60 seconds |
+| \`directional:candidates\` | Best-effort candidate notification channel | Pub/Sub |
+| \`directional:candidate:{id}\` | Durable idempotent candidate record | Candidate TTL |
+| \`directional:candidate:latest:{exchange}:{symbol}\` | Authoritative latest candidate for Python polling | Candidate TTL |
 
-The input key contains a JSON array of Opportunity records. Each record includes `schema_version=directional.v1`, an immutable `opportunity_id`, exchange, canonical symbol, market type, Hedge route-selection metadata, a market snapshot timestamp, and closed OHLCV candles for 4h/1h/15m/5m. The consumer rejects unsupported input schema versions. Candidate records carry the screening EMA periods; Python rejects any Go/Python EMA configuration mismatch. The Go producer keeps both Hedge route-selected and not-selected markets in the pool; only markets that pass shared venue/market activity and OHLCV availability checks are published. The publisher also writes each record to `directional:opportunity:{exchange}:{canonical_symbol}` with a 2-minute TTL. The initial producer refreshes every 60 seconds and caps the pool at 10 markets per exchange/market-type route (up to 60 for three venues), ranked by reported 24h volume within each route.
+The OHLCV opportunity schema remains \`directional.v1\`. It contains closed
+4H/1H/15M/5M candles, source exchange and canonical symbol, snapshot timestamp,
+Hedge route metadata (descriptive only), and eligible venue count/names.
+Strategy-specific Hedge rejection is never a Directional exclusion reason.
 
-A Hedge-rejected opportunity remains eligible for Directional evaluation unless it fails a shared data-quality, venue, market-status, or safety gate. A strategy-specific Hedge rejection such as insufficient arbitrage spread must never be interpreted as a Directional rejection.
+## Cadence and bounded load
 
-## Go Directional scanner v1 implementation boundary
+| Data path | Cadence |
+|---|---|
+| Market discovery / registry | 15 minutes |
+| OHLCV snapshot pool | 60 seconds |
+| Hedge route orderbooks | Existing fast polling; do not weaken Hedge freshness |
+| Additional Directional common-market orderbooks | 10 seconds |
+| Shared Redis orderbook publication | 5 seconds; 15-second TTL |
+| Go Directional candidate scan | 2 seconds by default |
+| Python Directional evaluation loop | 60 seconds configured; candidate polling may be sooner |
 
-The standalone process is analysis-only. It reads the Opportunity Pool, rejects stale/invalid/incomplete data, evaluates:
-- 4H EMA regime (bullish => Spot LONG; bearish => Futures SHORT candidate).
-- 1H structural breakout/breakdown.
-- 15M breakout/breakdown plus relative-volume confirmation.
-- 5M closed-candle reference price and freshness for downstream execution optimization.
+The producer selects the top 20 common assets per market type using aggregated
+reported 24-hour volume across eligible venues. It then includes the market
+records from every eligible CEX for each selected asset. This keeps the pool
+bounded while ensuring venue comparisons are based on the same selected asset
+universe, rather than independently truncating each CEX and accidentally
+omitting a comparison venue.
 
-It publishes candidate events and stores expiring candidate records. It cannot submit exchange orders, size positions, or bypass Python risk/execution controls.
+The producer uses bounded concurrency and the exchange adapters' configured
+rate limits. If data is missing, stale, future-dated, crossed, or malformed,
+the relevant snapshot is not published or consumed.
 
-## Important integration work still required
+## Execution-price integrity
 
-The Hedge Go scanner now has an initial OHLCV publisher path that reads all discovered markets (not only Hedge route-matrix matches), selects up to 30 by discovered 24h volume, fetches 4h/1h/15m/5m candles through the OKX, Bybit, and MEXC adapters, and writes both a pool snapshot and per-market Redis snapshots. The `hedge_status` field describes route-matrix selection only; it is not a final Hedge signal verdict. Remaining enterprise acceptance work includes:
-1. Run exchange adapter OHLCV contract tests against recorded and live sandbox response fixtures, including pagination/limit behavior, timestamp units, zero-volume bars, and symbol mapping.
-2. Add a bounded incremental per-symbol refresh scheduler with fair venue quotas and backpressure; the current pool refresh is bounded to six concurrent fetch workers and up to ten markets per venue/market-type route, but still rebuilds a full selected pool on a 60-second cadence.
-3. Add Redis integration tests for failover, connection saturation, atomic candidate claims, stale pool expiry, and restart recovery.
-4. Add golden parity fixtures that compare Go screening bias with Python EMA output across the same candle windows, and Python final signal output against the exact same Redis snapshot.
-5. Complete load, soak, chaos, and sandbox campaigns. CI unit tests alone do not constitute enterprise production approval.
+Shared orderbooks are used for venue ranking, not as an unconditional order
+price. Immediately before entry, the selected CEX is queried again for current
+5M candles and orderbook. The preflight re-runs the configured spread,
+slippage, depth, and urgency rules. If it fails, Directional rejects the
+attempt and does not try a second CEX for the same signal.
 
-No live orders, production credentials, deployment, or merge are authorized by this change. The Go Directional scanner defaults to dry-run and refuses non-dry-run operation. Candidate records have a 20-minute TTL, while Python polls for candidates at up to 30-second intervals (or a shorter configured interval). Python entry OHLCV is Redis-backed; live CCXT market data remains in use for open-position monitoring and execution optimization. The shared market scanner's Hedge signal dry-run setting does not disable the Redis Opportunity Pool publisher when a Redis address is configured.
+The current implementation's fee and market-constraint values remain sourced
+from the configured exchange market metadata and fee configuration. Fee
+schedule refresh, authenticated account-specific fee discovery, and exchange
+conformance tests remain explicit follow-up acceptance items where the
+configured adapter cannot establish them reliably.
 
-## Enterprise operational controls added
+## Runtime composition and safety
 
-- Opportunity Pool records are schema-versioned as `directional.v1`; Go rejects unknown schema versions and Python verifies snapshot/candidate schema, stage, identity, market type, timestamps, expiry, and screening EMA configuration.
-- Go emits a screening-stage candidate only. The candidate carries `requires_python_validation=true`; the Python consumer rejects legacy candidates, config mismatches, expired/future candidates, and snapshot/candidate provenance mismatches.
-- EMA uses the same SMA initialization and recursive update as the Python indicator implementation.
-- Closed candle validation rejects malformed OHLC, negative/non-finite volume, duplicate or unordered timestamps, excessive candle gaps, stale/future candles, and insufficient history. Zero volume is retained as valid raw data; Python's volume-ratio strategy rule decides whether it is tradable.
-- Redis candidate deduplication uses atomic `SET NX PX`. The latest-candidate key is authoritative for Python polling; Pub/Sub is best effort and does not erase the durable candidate on notification failure.
-- The worker enforces payload/count limits, scan deadlines, exponential backoff, health TTL and counters. The Opportunity Pool producer retries a failed refresh instead of holding the 60-second success cooldown after a failed attempt.
-- Go Redis transport supports optional ACL username/password and TLS (TLS 1.2 minimum). Configure `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_TLS=true`, and optionally `REDIS_TLS_SERVER_NAME` consistently for both Go processes and the Python Redis client. Secrets must be supplied through the deployment secret manager, never committed to config or logs.
-- CI now includes Redis-backed atomic claim integration coverage, Go race detection, and `go vet`, in addition to the existing Python and PostgreSQL tests.
+The default Compose stack starts the Hedge scanner, Directional Go scanner,
+Python executor, Redis, and PostgreSQL. Directional trading remains disabled
+by default in \`configs/directional_v1.yaml\`. The Go Directional scanner is
+analysis-only and refuses non-dry-run operation.
 
-These controls improve production readiness but do not by themselves certify an enterprise release. TLS certificate rotation, Redis HA/failover, real exchange OHLCV conformance, load/soak/chaos campaigns, and sandbox execution evidence remain separate acceptance gates.
+No live orders, production credentials, VPS deployment, or merge are
+authorized by this architecture change. Sandbox acceptance, rate-limit soak
+tests, Redis failure tests, exchange OHLCV/orderbook conformance tests, and
+reviewed release approval remain required before production use.
