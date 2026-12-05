@@ -1,0 +1,233 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"nafaz_arb/internal/domain"
+	"nafaz_arb/internal/engine"
+	"nafaz_arb/internal/sink"
+)
+
+const (
+	directionalMarketRegistryKey = "directional:markets:registry:v1"
+	directionalMarketBookPrefix = "directional:market:book:"
+	directionalMarketPricePrefix = "directional:market:price:"
+	directionalMarketRegistrySchema = "directional.market_registry.v1"
+	directionalMarketBookSchema = "directional.market_book.v1"
+	directionalMinimumVenues = 2
+	directionalBookPublishInterval = 5 * time.Second
+	directionalBookMaxAge = 15 * time.Second
+	directionalBookTTL = 15 * time.Second
+	directionalRegistryRefreshInterval = 15 * time.Minute
+	directionalRegistryTTL = 20 * time.Minute
+)
+
+type sharedMarketDescriptor struct {
+	domain.MarketDescriptor
+	EligibleVenueCount int      `json:"eligible_venue_count"`
+	EligibleExchanges  []string `json:"eligible_exchanges"`
+}
+
+type sharedMarketRegistrySnapshot struct {
+	SchemaVersion       string                   `json:"schema_version"`
+	GeneratedAtMs       int64                    `json:"generated_at_ms"`
+	MinimumEligibleCEXs int                      `json:"minimum_eligible_cexs"`
+	Markets             []sharedMarketDescriptor `json:"markets"`
+}
+
+type sharedMarketBookSnapshot struct {
+	SchemaVersion string                   `json:"schema_version"`
+	Exchange      string                   `json:"exchange"`
+	Symbol        string                   `json:"symbol"`
+	MarketType    domain.MarketType         `json:"market_type"`
+	BaseAsset     string                   `json:"base_asset"`
+	QuoteAsset    string                   `json:"quote_asset"`
+	TimestampMs   int64                    `json:"timestamp_ms"`
+	BestBid       float64                  `json:"best_bid"`
+	BestAsk       float64                  `json:"best_ask"`
+	MidPrice      float64                  `json:"mid_price"`
+	Bids          []domain.OrderBookLevel `json:"bids"`
+	Asks          []domain.OrderBookLevel `json:"asks"`
+	EligibleVenueCount int                 `json:"eligible_venue_count"`
+	EligibleExchanges []string             `json:"eligible_exchanges"`
+}
+
+func marketEligibilityKey(desc domain.MarketDescriptor) string {
+	return string(desc.MarketType) + ":" + desc.BaseAsset + ":" + desc.QuoteAsset
+}
+
+func buildSharedMarketRegistry(
+	exchanges []engine.ExchangeMeta,
+	registry *engine.MarketRegistry,
+	nowMs int64,
+) sharedMarketRegistrySnapshot {
+	healthy := make(map[string]bool, len(exchanges))
+	for _, exchange := range exchanges {
+		if exchange.Healthy {
+			healthy[exchange.Name] = true
+		}
+	}
+
+	descriptors := make([]domain.MarketDescriptor, 0)
+	venuesByMarket := make(map[string]map[string]struct{})
+	for exchange := range healthy {
+		for _, desc := range registry.ExchangeMarkets(exchange) {
+			if !desc.Active || desc.Validate() != nil {
+				continue
+			}
+			descriptors = append(descriptors, desc)
+			key := marketEligibilityKey(desc)
+			if venuesByMarket[key] == nil {
+				venuesByMarket[key] = make(map[string]struct{})
+			}
+			venuesByMarket[key][desc.Exchange] = struct{}{}
+		}
+	}
+
+	markets := make([]sharedMarketDescriptor, 0, len(descriptors))
+	for _, desc := range descriptors {
+		venues := make([]string, 0, len(venuesByMarket[marketEligibilityKey(desc)]))
+		for venue := range venuesByMarket[marketEligibilityKey(desc)] {
+			venues = append(venues, venue)
+		}
+		sort.Strings(venues)
+		markets = append(markets, sharedMarketDescriptor{
+			MarketDescriptor: desc,
+			EligibleVenueCount: len(venues),
+			EligibleExchanges: venues,
+		})
+	}
+	sort.Slice(markets, func(i, j int) bool {
+		if markets[i].MarketType != markets[j].MarketType {
+			return markets[i].MarketType < markets[j].MarketType
+		}
+		if markets[i].BaseAsset != markets[j].BaseAsset {
+			return markets[i].BaseAsset < markets[j].BaseAsset
+		}
+		return markets[i].Exchange < markets[j].Exchange
+	})
+	return sharedMarketRegistrySnapshot{
+		SchemaVersion: directionalMarketRegistrySchema,
+		GeneratedAtMs: nowMs,
+		MinimumEligibleCEXs: directionalMinimumVenues,
+		Markets: markets,
+	}
+}
+
+func (r *Runner) publishSharedMarketData(ctx context.Context) {
+	nowMs := time.Now().UnixMilli()
+	r.poolMu.Lock()
+	publishRegistry := r.lastSharedRegistryPublishMs == 0 ||
+		nowMs-r.lastSharedRegistryPublishMs >= directionalRegistryRefreshInterval.Milliseconds()
+	publishBooks := r.lastSharedBookPublishMs == 0 ||
+		nowMs-r.lastSharedBookPublishMs >= directionalBookPublishInterval.Milliseconds()
+	if publishRegistry {
+		r.lastSharedRegistryPublishMs = nowMs
+	}
+	if publishBooks {
+		r.lastSharedBookPublishMs = nowMs
+	}
+	r.poolMu.Unlock()
+	if !publishRegistry && !publishBooks {
+		return
+	}
+
+	snapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
+	if publishRegistry {
+		raw, err := json.Marshal(snapshot)
+		if err != nil {
+			logJSON("error", "encode shared market registry failed", map[string]any{"error": err.Error()})
+		} else if err := r.OpportunityStore.SetTTL(ctx, directionalMarketRegistryKey, string(raw), directionalRegistryTTL); err != nil {
+			logJSON("error", "publish shared market registry failed", map[string]any{"error": err.Error()})
+		} else {
+			logJSON("info", "shared market registry refreshed", map[string]any{"markets": len(snapshot.Markets)})
+		}
+	}
+	if !publishBooks {
+		return
+	}
+	published := 0
+	for _, market := range snapshot.Markets {
+		if market.EligibleVenueCount < directionalMinimumVenues {
+			continue
+		}
+		book, ok := r.Store.GetOrderBook(market.Exchange, market.CanonSymbol)
+		if !ok || book == nil || book.TimestampMs <= 0 {
+			continue
+		}
+		ageMs := nowMs - book.TimestampMs
+		if ageMs < 0 || ageMs > directionalBookMaxAge.Milliseconds() ||
+			len(book.Bids) == 0 || len(book.Asks) == 0 {
+			continue
+		}
+		bestBid, bestAsk := book.Bids[0].Price, book.Asks[0].Price
+		if bestBid <= 0 || bestAsk <= 0 || bestAsk < bestBid {
+			continue
+		}
+		payload := sharedMarketBookSnapshot{
+			SchemaVersion: directionalMarketBookSchema,
+			Exchange: market.Exchange,
+			Symbol: string(market.CanonSymbol),
+			MarketType: market.MarketType,
+			BaseAsset: market.BaseAsset,
+			QuoteAsset: market.QuoteAsset,
+			TimestampMs: book.TimestampMs,
+			BestBid: bestBid,
+			BestAsk: bestAsk,
+			MidPrice: (bestBid + bestAsk) / 2,
+			Bids: book.Bids,
+			Asks: book.Asks,
+			EligibleVenueCount: market.EligibleVenueCount,
+			EligibleExchanges: market.EligibleExchanges,
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			continue
+		}
+		key := directionalMarketBookPrefix + market.Exchange + ":" + string(market.CanonSymbol)
+		if err := r.OpportunityStore.SetTTL(ctx, key, string(raw), directionalBookTTL); err != nil {
+			logJSON("warn", "publish shared market orderbook failed", map[string]any{"key": key, "error": err.Error()})
+			continue
+		}
+		priceKey := directionalMarketPricePrefix + market.Exchange + ":" + string(market.CanonSymbol)
+		pricePayload, _ := json.Marshal(map[string]any{
+			"schema_version": directionalMarketBookSchema,
+			"exchange": market.Exchange,
+			"symbol": string(market.CanonSymbol),
+			"market_type": market.MarketType,
+			"timestamp_ms": book.TimestampMs,
+			"best_bid": bestBid,
+			"best_ask": bestAsk,
+			"mid_price": payload.MidPrice,
+		})
+		_ = r.OpportunityStore.SetTTL(ctx, priceKey, string(pricePayload), directionalBookTTL)
+		published++
+	}
+	if published > 0 {
+		logJSON("debug", "shared market orderbooks refreshed", map[string]any{"published": published})
+	}
+}
+
+func eligibleSharedMarkets(snapshot sharedMarketRegistrySnapshot) []sharedMarketDescriptor {
+	out := make([]sharedMarketDescriptor, 0, len(snapshot.Markets))
+	for _, market := range snapshot.Markets {
+		if market.EligibleVenueCount >= directionalMinimumVenues {
+			out = append(out, market)
+		}
+	}
+	return out
+}
+
+func sharedMarketRegistryJSON(snapshot sharedMarketRegistrySnapshot) (string, error) {
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return "", fmt.Errorf("marshal shared market registry: %w", err)
+	}
+	return string(raw), nil
+}
+
+var _ sink.KVStore = (*sink.MemoryKVStore)(nil)
