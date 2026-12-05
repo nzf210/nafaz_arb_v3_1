@@ -83,8 +83,10 @@ def test_paper_partial_fill_and_cancelled_limit_are_deterministic():
         ExecutionPlan(True, "LIMIT", "BUY", 0.1, 99, "passive_limit"),
         "limit-1",
     )
-    assert pending.status == "canceled"
-    assert pending.filled_quantity == 0
+    assert pending.status == "open"
+    cancelled = orders.cancel_entry(pending.order_id, "BTC/USDT")
+    assert cancelled.status == "canceled"
+    assert orders.fetch_order(pending.order_id, "BTC/USDT").filled_quantity == 0
 
 
 def test_paper_entry_is_idempotent_by_client_order_id_and_has_no_exchange_client():
@@ -103,6 +105,7 @@ def test_paper_protection_rejects_exposure_overrun_and_non_reduce_only():
     broker = PaperDirectionalBroker({"BTC/USDT": 100})
     orders = PaperDirectionalOrderAdapter(broker, "spot")
     protection = PaperDirectionalProtectionAdapter(broker, "spot")
+    orders.fetch_spot_base_balance("BTC/USDT")
     orders.place_entry("BTC/USDT", "buy", 0.1, _market_plan(), "entry-3")
 
     with pytest.raises(ValueError, match="reduce-only"):
