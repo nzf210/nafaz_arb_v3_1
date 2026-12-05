@@ -52,7 +52,10 @@ class CCXTDirectionalAccountProvider:
         route = (str(exchange_name), str(market_type))
         if route not in self.accounts:
             raise RuntimeError(f"no account configured for trade route {route}")
-        balances = {key: self._balance(key) for key in dict.fromkeys(self.equity_routes)}
+        try:
+            balances = {key: self._balance(key) for key in dict.fromkeys(self.equity_routes)}
+        except Exception as exc:
+            raise RuntimeError(f"directional equity balance snapshot failed for {route}: {exc}") from exc
         equity = sum(item["total"] for item in balances.values())
         venue = self._balance(route)
         if not math.isfinite(equity) or equity <= 0:

@@ -458,7 +458,9 @@ class DirectionalRunner:
                     if spot_signal is not None and spot_signal.action == DirectionalAction.SPOT_LONG:
                         spot_signal_seen = True
                     candidate = self._spot_candidate(symbol, spot_symbol, component, spot_signal)
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Directional Spot candidate evaluation failed for %s on %s: %s",
+                                   route_symbol, component.get("exchange_name"), exc)
                     continue
                 if candidate is not None:
                     eligible.append(candidate)
@@ -510,7 +512,9 @@ class DirectionalRunner:
                     candidate = self._futures_candidate(
                         symbol, futures_symbol, component, signal
                     )
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Directional Futures candidate evaluation failed for %s on %s: %s",
+                                   route_symbol, component.get("exchange_name"), exc)
                     continue
                 if candidate is not None:
                     futures_eligible.append(candidate)

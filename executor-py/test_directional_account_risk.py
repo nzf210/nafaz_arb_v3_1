@@ -57,3 +57,24 @@ def test_account_provider_fails_closed_when_balance_is_missing():
     )
     with pytest.raises(RuntimeError, match="USDT total/free missing"):
         provider.snapshot("okx", "spot")
+
+
+def test_snapshot_fails_closed_when_one_equity_route_errors():
+    class FailingClient:
+        def fetch_balance(self, params=None):
+            raise Exception("mexc 403 Forbidden")
+
+    class OkClient:
+        def fetch_balance(self, params=None):
+            return {"total": {"USDT": 100.0}, "free": {"USDT": 90.0}}
+
+    provider = CCXTDirectionalAccountProvider(
+        {("okx", "spot"): OkClient(), ("mexc", "linear_perpetual"): FailingClient()},
+        [("okx", "spot"), ("mexc", "linear_perpetual")],
+    )
+    try:
+        provider.snapshot("okx", "spot")
+    except RuntimeError as exc:
+        assert "mexc" in str(exc)
+    else:
+        assert False, "snapshot must fail closed when any equity route fails"

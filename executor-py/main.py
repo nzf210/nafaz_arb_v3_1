@@ -74,6 +74,12 @@ def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) ->
             continue
         params = {k: v for k, v in cfg.items() if v}
         params["enableRateLimit"] = True
+        # Per-exchange egress proxy, e.g. MEXC_HTTP_PROXY, to bypass venue-side
+        # IP blocks (e.g. MEXC 403 from Akamai/EdgeSuite).
+        proxy_url = os.getenv(f"{name.upper()}_HTTP_PROXY", "")
+        if proxy_url:
+            params["proxies"] = {"http": proxy_url, "https": proxy_url}
+            logger.info("Using egress proxy for %s", name)
         client = cls(params)
         # Shared Redis quota coordinates Go Scanner and Python executor requests.
         # CCXT enableRateLimit remains on as a second, per-client safety layer.
