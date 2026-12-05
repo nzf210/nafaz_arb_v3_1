@@ -287,7 +287,7 @@ def test_production_exit_manager_runs_tp1_against_isolated_paper_adapters(tmp_pa
         2.0, 100.0, 110.0,
     )
 
-    assert result.status == PositionState.PARTIAL_EXIT.value
+    assert result.status == PositionState.TRAILING.value
     assert result.quantity == pytest.approx(0.5)
     assert store.position["quantity"] == pytest.approx(0.5)
     assert store.position["tp1_hit"] is True
