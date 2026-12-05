@@ -39,6 +39,17 @@ class FakeExchange:
         return {"ok": True}
 
 
+class ModernFakeExchange:
+    """Models the bundled CCXT BaseExchange.fetch2 signature."""
+
+    def __init__(self):
+        self.calls = []
+
+    def fetch2(self, path, api=("public",), method="GET", params=None, config=None):
+        self.calls.append((path, api, method, config))
+        return {"ok": True}
+
+
 class DistributedRateLimitTests(unittest.TestCase):
     def test_scope_separates_public_private_and_order(self):
         self.assertEqual(_scope("public", "/api/v5/market/books"), "public")
@@ -70,6 +81,19 @@ class DistributedRateLimitTests(unittest.TestCase):
         self.assertEqual(exchange.fetch2("/market/books"), {"ok": True})
         self.assertEqual(exchange.calls[0][0], "/market/books")
         self.assertEqual(redis.calls[0][1], "nafaz:rl:v1:okx:public:ip")
+
+    def test_ccxt_fetch2_wrapper_supports_current_config_signature(self):
+        redis = FakeRedis([0])
+        exchange = ModernFakeExchange()
+        install_shared_rate_limiter(exchange, redis, "mexc")
+
+        self.assertEqual(
+            exchange.fetch2("/market/books", ["private"], "GET", {}, {"cost": 2}),
+            {"ok": True},
+        )
+        self.assertEqual(exchange.calls[0][0], "/market/books")
+        self.assertEqual(exchange.calls[0][3], {"cost": 2})
+        self.assertEqual(redis.calls[0][-1], 2)
 
     def test_retry_after_is_shared(self):
         redis = FakeRedis([0])

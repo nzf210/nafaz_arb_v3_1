@@ -6,10 +6,12 @@ native limiter remains enabled as an additional per-client safety layer.
 from __future__ import annotations
 
 import email.utils
+import inspect
 import logging
 import os
 import time
 from datetime import datetime, timezone
+from functools import wraps
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -146,15 +148,30 @@ def install_shared_rate_limiter(exchange_client: Any, redis_client: Any, exchang
         return
     limiter = SharedRateLimiter(redis_client, exchange_name)
     original_fetch2 = exchange_client.fetch2
+    try:
+        fetch2_signature = inspect.signature(original_fetch2)
+    except (TypeError, ValueError):
+        fetch2_signature = None
 
-    def coordinated_fetch2(path, api="public", method="GET", params=None, headers=None,
-                           body=None, config=None):
+    @wraps(original_fetch2)
+    def coordinated_fetch2(*args, **kwargs):
+        bound = (
+            fetch2_signature.bind_partial(*args, **kwargs)
+            if fetch2_signature is not None
+            else None
+        )
+        call_args = bound.arguments if bound is not None else {}
+        path = call_args.get("path", args[0] if args else kwargs.get("path"))
+        api = call_args.get(
+            "api", args[1] if len(args) > 1 else kwargs.get("api", "public")
+        )
         scope = _scope(api, path)
+        config = call_args.get("config", kwargs.get("config"))
         cfg = config if isinstance(config, dict) else {}
         cost = cfg.get("cost", 1)
         limiter.acquire(scope, cost)
         try:
-            return original_fetch2(path, api, method, params, headers, body, config)
+            return original_fetch2(*args, **kwargs)
         except Exception as exc:
             limiter.record_retry_after(scope, exc)
             raise
