@@ -148,9 +148,6 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 	}
 	published := 0
 	for _, market := range snapshot.Markets {
-		if market.EligibleVenueCount < directionalMinimumVenues {
-			continue
-		}
 		book, ok := r.Store.GetOrderBook(market.Exchange, market.CanonSymbol)
 		if !ok || book == nil || book.TimestampMs <= 0 {
 			continue
