@@ -295,7 +295,8 @@ func (c *Client) GetJSON(ctx context.Context, url string) ([]byte, int, error) {
 			c.http429Cnt.Add(1)
 			c.breaker.RecordFailure()
 			cooldown := retryAfterDuration(resp.Header.Get("Retry-After"), time.Now())
-			if cooldown > 0 && c.sharedRedis != nil {
+			if cooldown <= 0 { cooldown = time.Duration(1<<attempt) * c.baseBackoff }
+			if c.sharedRedis != nil {
 				_ = c.sharedRedis.SetRateLimitCooldown(ctx, c.sharedKey(), cooldown)
 			}
 			lastErr = fmt.Errorf("%w: status 429", ErrRateLimited)
