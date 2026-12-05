@@ -318,9 +318,14 @@ class PaperDirectionalOrchestrator:
                         f"broker exposure {exposure} does not match DB quantity {quantity}"
                     )
                 stop_id = position.get("exchange_stop_order_id")
-                if status == PositionState.PROTECTED.value:
+                protected_states = {
+                    PositionState.PROTECTED.value,
+                    PositionState.PARTIAL_EXIT.value,
+                    PositionState.TRAILING.value,
+                }
+                if status in protected_states:
                     if not stop_id:
-                        raise ValueError("PROTECTED position has no persisted stop id")
+                        raise ValueError("protected position has no persisted stop id")
                     stop = self.runtime.fetch_stop(str(stop_id), symbol)
                     if stop.status.lower() != "open" or stop.side.lower() != stop_side:
                         raise ValueError("persisted protective stop is not active or has wrong side")
@@ -334,7 +339,7 @@ class PaperDirectionalOrchestrator:
                     PositionState.EMERGENCY_EXIT.value,
                 ):
                     raise ValueError(f"unexpected recoverable lifecycle state: {status}")
-                if status != PositionState.PROTECTED.value and status not in (
+                if status not in protected_states and status not in (
                     PositionState.EXIT_PENDING.value,
                     PositionState.EMERGENCY_EXIT.value,
                 ):
