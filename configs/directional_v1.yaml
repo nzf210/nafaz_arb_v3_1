@@ -12,8 +12,9 @@ timeframes:
   execution: "5m"
 
 exchanges:
-  # auto compares connected CEX clients listing every configured active cash-spot pair.
+  # auto compares connected CEXs with active USDT cash-Spot markets; at least two must pass.
   spot_long: auto
+  # auto compares active linear USDT-settled Futures contracts; at least two must pass.
   futures_short: auto
 
 indicators:
@@ -61,7 +62,7 @@ risk:
   total_allocation_usdt: 50
   # List each distinct account once; do not count unified balances twice.
   equity_routes: []
-  # Optional per-route CCXT fetch_balance params, keyed as "exchange:market_type".
+  # Explicit per-route CCXT fetch_balance params for every candidate CEX, keyed "exchange:market_type".
   balance_params: {}
 
 execution_5m:
