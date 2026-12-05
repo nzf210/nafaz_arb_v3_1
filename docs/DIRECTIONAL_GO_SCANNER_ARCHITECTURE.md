@@ -64,6 +64,9 @@ A shared market-registry record includes the eligible venue count and sorted
 eligible exchange names. Each published opportunity and orderbook snapshot
 carries the same eligibility metadata. Directional fails closed if its source
 snapshot does not show at least two eligible venues for that market type.
+At runtime, at least two venues must also pass the active-contract, explicit
+balance-parameter, fresh-orderbook, execution-cost, and same-signal-candle
+checks before one venue can be selected. A registry count alone is not enough.
 
 ## Redis contract
 
