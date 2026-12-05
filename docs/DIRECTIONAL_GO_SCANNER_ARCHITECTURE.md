@@ -38,8 +38,9 @@ collector.
    - Reads the exact same Redis OHLCV snapshot and verifies Go candidate
      provenance, schema, timestamps, timeframe configuration, and market
      eligibility.
-   - In `hedge_shared` universe mode, derives symbols and canonical Spot/Futures
-     routes from the latest active opportunity pool on every scan.
+   - In mandatory `hedge_shared` universe mode, derives symbols and canonical
+     Spot/Futures routes only from the latest active Hedge-selected pool on
+     every scan; static symbols and manual per-symbol routes are rejected.
    - Compares execution venues using the shared Redis orderbooks and 5M candles.
    - Runs portfolio/risk sizing and selects one venue.
    - Re-fetches live 5M candles and the orderbook from the selected venue as a
