@@ -79,6 +79,9 @@ type Runner struct {
 	poolMu              sync.Mutex
 	poolPublishInFlight bool
 	lastPoolPublishMs   int64
+	lastSharedBookPublishMs int64
+	lastSharedRegistryPublishMs int64
+	lastDirectionalBookPollMs map[string]int64
 	pollMu              sync.Mutex
 	batchCursor         int
 	lastDiscoveryPollMs map[string]int64
@@ -146,6 +149,7 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 		lastDiscoveryPollMs: make(map[string]int64),
 		lastFundingPollMs:   make(map[string]int64),
 		lastCollatPollMs:    make(map[string]int64),
+		lastDirectionalBookPollMs: make(map[string]int64),
 		inFlightTasks:       make(map[string]struct{}),
 	}, nil
 }
@@ -309,13 +313,16 @@ func (r *Runner) PollOnce(ctx context.Context) {
 		r.Store.RetainExchangeMarkets(name, fullTargets)
 		r.scheduleExchangePoll(pollCtx, &wg, name, ad, batchTargets[name], len(fullTargets))
 	}
+	r.scheduleDirectionalBookPoll(ctx, matchRes)
 	wg.Wait()
+	r.publishSharedMarketData(ctx)
 	poolCtx, poolCancel := context.WithTimeout(ctx, 20*time.Second)
 	r.publishDirectionalOpportunityPool(poolCtx)
 	poolCancel()
 }
 
-// publishDirectionalOpportunityPool publishes normalized OHLCV snapshots for all discovered markets.
+// publishDirectionalOpportunityPool publishes normalized OHLCV snapshots for markets
+// that are independently listed on at least two healthy CEXs for the same market type.
 func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	r.poolMu.Lock()
 	nowMs := time.Now().UnixMilli()
@@ -330,31 +337,44 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		r.poolPublishInFlight = false
 		r.poolMu.Unlock()
 	}()
-	type target struct { ad adapter.ExchangeAdapter; desc domain.MarketDescriptor; hedgeEligible bool }
+
+	type target struct {
+		ad adapter.ExchangeAdapter
+		desc domain.MarketDescriptor
+		hedgeEligible bool
+		eligibleVenueCount int
+		eligibleExchanges []string
+	}
+	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
 	matchRes := r.MatchMarkets()
-	minVol := r.minProfileVolume()
+	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
+	for exchange, markets := range matchRes.PollingTargets {
+		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
+		for _, market := range markets { hedgeSelected[exchange][market.CanonSymbol] = true }
+	}
 	var targets []target
-	for name, ad := range r.Adapters {
-		hedge := make(map[domain.CanonSymbol]bool)
-		for _, d := range matchRes.PollingTargets[name] { hedge[d.CanonSymbol] = true }
-		for _, d := range r.MarketRegistry.ExchangeMarkets(name) {
-			if !d.Active || (minVol > 0 && d.Volume24hUSDT < minVol) { continue }
-			if _, ok := ad.(adapter.OHLCVProvider); !ok { continue }
-			targets = append(targets, target{ad: ad, desc: d, hedgeEligible: hedge[d.CanonSymbol]})
-		}
+	for _, market := range eligibleSharedMarkets(registrySnapshot) {
+		ad := r.Adapters[market.Exchange]
+		if ad == nil { continue }
+		if _, ok := ad.(adapter.OHLCVProvider); !ok { continue }
+		targets = append(targets, target{
+			ad: ad, desc: market.MarketDescriptor,
+			hedgeEligible: hedgeSelected[market.Exchange][market.CanonSymbol],
+			eligibleVenueCount: market.EligibleVenueCount,
+			eligibleExchanges: market.EligibleExchanges,
+		})
 	}
 	sort.Slice(targets, func(i,j int) bool {
 		if targets[i].desc.Volume24hUSDT != targets[j].desc.Volume24hUSDT { return targets[i].desc.Volume24hUSDT > targets[j].desc.Volume24hUSDT }
 		if targets[i].desc.Exchange != targets[j].desc.Exchange { return targets[i].desc.Exchange < targets[j].desc.Exchange }
 		return targets[i].desc.CanonSymbol < targets[j].desc.CanonSymbol
 	})
-	// Keep venue and market-type coverage balanced so the pool does not get
-	// monopolized by the highest-volume exchange or only one side of the market.
-	selected := make([]target, 0, 60)
+	// Bound OHLCV request volume while keeping venue and market-type coverage balanced.
+	selected := make([]target, 0, 120)
 	selectedByRoute := make(map[string]int)
 	for _, candidate := range targets {
 		routeKey := candidate.desc.Exchange + ":" + string(candidate.desc.MarketType)
-		if selectedByRoute[routeKey] >= 10 { continue }
+		if selectedByRoute[routeKey] >= 20 { continue }
 		selected = append(selected, candidate)
 		selectedByRoute[routeKey]++
 	}
@@ -372,7 +392,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 			defer func(){ <-sem }()
 			provider := item.ad.(adapter.OHLCVProvider)
 			candles := make(map[string][]directional.Candle, 4)
-			for tf, limit := range map[string]int{"4h":80,"1h":30,"15m":30,"5m":6} {
+			for tf, limit := range map[string]int{"4h":80,"1h":30,"15m":30,"5m":30} {
 				rows, err := provider.FetchOHLCV(ctx, item.desc.CanonSymbol, tf, limit)
 				if err != nil || len(rows) == 0 { return }
 				for _, row := range rows {
@@ -389,6 +409,8 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 				OpportunityID:item.desc.Exchange+":"+string(item.desc.CanonSymbol),
 				Exchange:item.desc.Exchange, Symbol:string(item.desc.CanonSymbol),
 				MarketType:string(item.desc.MarketType), HedgeStatus:status, HedgeReason:reason,
+				EligibleVenueCount:item.eligibleVenueCount,
+				EligibleExchanges:item.eligibleExchanges,
 				MarketData:directional.MarketData{SnapshotTimestampMs:time.Now().UnixMilli(),Candles:candles},
 			}}
 		}()
