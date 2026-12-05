@@ -233,7 +233,7 @@ func hedgeSelectedSharedMarkets(snapshot sharedMarketRegistrySnapshot, match eng
 		}
 	}
 	out := make([]sharedMarketDescriptor, 0)
-	for _, market := range eligibleSharedMarkets(snapshot) {
+	for _, market := range snapshot.Markets {
 		if _, ok := selectedBases[market.BaseAsset]; ok {
 			out = append(out, market)
 		}
@@ -272,6 +272,9 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 		sems[exchange] = make(chan struct{}, 4)
 	}
 	for _, market := range hedgeSelectedMarkets {
+		if market.EligibleVenueCount < directionalMinimumVenues {
+			continue
+		}
 		key := market.Exchange + ":" + string(market.CanonSymbol)
 		if r.isBookStreamed(market.Exchange, market.CanonSymbol) {
 			continue
