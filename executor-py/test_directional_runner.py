@@ -347,7 +347,7 @@ def test_spot_preflight_rejection_does_not_fall_back_to_another_venue():
         },
         {
             "market_data_provider": FakeMarketProvider(_signal()),
-            "exchange_name": "mexc", "market_type": "spot",
+            "exchange_name": "zbybit", "market_type": "spot",
             "execution_optimizer": AcceptedOptimizer(),
             "order_executor": other_executor,
         },
