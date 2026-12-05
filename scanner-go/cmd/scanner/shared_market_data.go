@@ -260,7 +260,10 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 		if ranked[i].volume != ranked[j].volume {
 			return ranked[i].volume > ranked[j].volume
 		}
-		return ranked[i].baseAsset < ranked[j].baseAsset
+		if ranked[i].baseAsset != ranked[j].baseAsset {
+			return ranked[i].baseAsset < ranked[j].baseAsset
+		}
+		return ranked[i].quoteAsset < ranked[j].quoteAsset
 	})
 	selectedBases := make(map[string]bool)
 	counts := make(map[domain.MarketType]int)
