@@ -1,0 +1,231 @@
+"""Paper-only handoff from an evaluated/sized signal into the production lifecycle managers.
+
+This module deliberately accepts a pre-evaluated signal and an execution plan. It
+does not construct market-data, risk-snapshot, CCXT, or live execution clients.
+"""
+import math
+from typing import Any, Dict
+
+from directional_exit_manager import DirectionalExitManager
+from directional_lifecycle import PositionState
+from directional_position_manager import DirectionalPositionManager
+
+
+class PaperDirectionalOrchestrator:
+    """Open and manage one paper market using production lifecycle managers."""
+
+    def __init__(
+        self,
+        runtime: Any,
+        db_store: Any,
+        risk_manager: Any,
+        redis_client: Any,
+        market_type: str,
+        *,
+        stop_buffer_atr: float,
+        quantity_step: float,
+        minimum_quantity: float,
+        tp1_fraction: float = 0.5,
+        price_tolerance: float = 0.0,
+        clock_ms=None,
+    ):
+        if market_type not in ("spot", "linear_perpetual"):
+            raise ValueError("paper orchestrator market_type is unsupported")
+        self.runtime = runtime
+        self.db_store = db_store
+        self.risk_manager = risk_manager
+        self.market_type = market_type
+        self.exchange = "paper"
+        self.order_adapter = runtime.order_adapter(market_type)
+        self.protection_adapter = runtime.protection_adapter(market_type)
+        # Identity checks prevent accidental injection of a live adapter.
+        if getattr(self.order_adapter, "broker", None) is not runtime.broker:
+            raise ValueError("paper order adapter is not owned by the supplied runtime")
+        if getattr(self.protection_adapter, "broker", None) is not runtime.broker:
+            raise ValueError("paper protection adapter is not owned by the supplied runtime")
+        self.position_manager = DirectionalPositionManager(db_store)
+        self.exit_manager = DirectionalExitManager(
+            db_store, self.position_manager, risk_manager,
+            self.order_adapter, self.protection_adapter, redis_client,
+            stop_buffer_atr=stop_buffer_atr,
+            quantity_step=quantity_step,
+            minimum_quantity=minimum_quantity,
+            tp1_fraction=tp1_fraction,
+            price_tolerance=price_tolerance,
+            clock_ms=clock_ms,
+        )
+
+    @staticmethod
+    def _finite_positive(value: Any, field: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{field} must be a finite positive number")
+        result = float(value)
+        if not math.isfinite(result) or result <= 0:
+            raise ValueError(f"{field} must be a finite positive number")
+        return result
+
+    def open_from_signal(
+        self,
+        position: Dict[str, Any],
+        *,
+        quantity: float,
+        execution_plan: Any,
+        group_budget_usdt: float,
+        risk_amount_usdt: float,
+        notional_usdt: float,
+        client_order_id: str,
+    ) -> Dict[str, Any]:
+        """Persist, reserve, paper-fill, and protect an already-sized signal.
+
+        position must include the strategy's entry/exit levels (entry_price,
+        current_sl, tp1_price, tp2_price) and the required lifecycle identity.
+        A deterministic position_id/client_order_id should be derived upstream
+        from the signal identity to make caller retries recognizable.
+        """
+        if not isinstance(position, dict):
+            raise ValueError("position must be a dictionary")
+        if position.get("exchange") not in (None, "paper"):
+            raise ValueError("paper orchestrator refuses non-paper exchanges")
+        if position.get("market_type") != self.market_type:
+            raise ValueError("position market_type does not match paper orchestrator")
+        strategy = position.get("strategy_type")
+        expected = {
+            ("spot", "SPOT_LONG"): ("LONG", "buy"),
+            ("linear_perpetual", "FUTURES_SHORT"): ("SHORT", "sell"),
+        }
+        spec = expected.get((self.market_type, strategy))
+        if spec is None or str(position.get("side", "")).upper() != spec[0]:
+            raise ValueError("position strategy/side does not match paper market")
+        quantity = self._finite_positive(quantity, "quantity")
+        group_budget_usdt = self._finite_positive(group_budget_usdt, "group_budget_usdt")
+        risk_amount_usdt = self._finite_positive(risk_amount_usdt, "risk_amount_usdt")
+        notional_usdt = self._finite_positive(notional_usdt, "notional_usdt")
+        if not client_order_id or not getattr(execution_plan, "accepted", False):
+            raise ValueError("accepted execution plan and client_order_id are required")
+        if str(getattr(execution_plan, "side", "")).upper() != spec[1].upper():
+            raise ValueError("execution plan side does not match paper strategy")
+
+        record = dict(position)
+        record.update({
+            "exchange": "paper",
+            "market_type": self.market_type,
+            "status": PositionState.SCANNING.value,
+            "quantity": quantity,
+        })
+        position_id = str(record.get("position_id") or "")
+        if not position_id:
+            raise ValueError("position_id is required")
+        if strategy == "SPOT_LONG":
+            baseline = self.runtime.capture_spot_baseline(record["symbol"])
+            record["pre_entry_base_balance"] = baseline
+        else:
+            record.setdefault("pre_entry_base_balance", None)
+
+        self.position_manager.create_position(record)
+        self.position_manager.transition(position_id, PositionState.SIGNAL_VALIDATED)
+        self.position_manager.transition(position_id, PositionState.RISK_APPROVED)
+        if not self.position_manager.reserve_and_start_entry(
+            position_id, self.risk_manager, group_budget_usdt,
+            risk_amount_usdt, notional_usdt,
+        ):
+            self.position_manager.cancel_position(
+                position_id, self.risk_manager, {"reason": "paper_risk_reservation_rejected"}
+            )
+            return {"position_id": position_id, "status": PositionState.CANCELLED.value}
+
+        order = self.runtime.submit_entry(
+            self.market_type, record["symbol"], spec[1], quantity,
+            execution_plan, client_order_id,
+        )
+        persisted = self.db_store.upsert_directional_order({
+            "position_id": position_id,
+            "exchange": "paper",
+            "exchange_order_id": order.order_id,
+            "client_order_id": client_order_id,
+            "order_role": "ENTRY",
+            "side": order.side,
+            "order_type": order.order_type,
+            "requested_qty": quantity,
+            "filled_qty": order.filled_quantity,
+            "reduce_only": False,
+            "trigger_price": None,
+            "status": order.status,
+            "raw_response": order.raw_response,
+        })
+        if not persisted:
+            self.position_manager.transition(
+                position_id, PositionState.EMERGENCY_EXIT,
+                {"reason": "paper_entry_order_persistence_failed"},
+            )
+            return {"position_id": position_id, "status": PositionState.EMERGENCY_EXIT.value}
+
+        filled = float(order.filled_quantity)
+        if filled <= 0:
+            if order.status == "open":
+                self.runtime.cancel_entry(self.market_type, order.order_id, record["symbol"])
+            self.position_manager.cancel_position(
+                position_id, self.risk_manager, {"reason": "paper_entry_not_filled"}
+            )
+            return {"position_id": position_id, "status": PositionState.CANCELLED.value, "order": order}
+
+        if order.status == "open":
+            self.runtime.cancel_entry(self.market_type, order.order_id, record["symbol"])
+        entry_price = order.average_price
+        if entry_price is None or not math.isfinite(float(entry_price)) or float(entry_price) <= 0:
+            self.position_manager.transition(
+                position_id, PositionState.EMERGENCY_EXIT,
+                {"reason": "paper_entry_fill_price_unavailable"},
+            )
+            return {"position_id": position_id, "status": PositionState.EMERGENCY_EXIT.value, "order": order}
+
+        updates = {
+            "quantity": filled,
+            "entry_price": float(entry_price),
+            "status": PositionState.POSITION_OPEN.value,
+            "protection_status": "PENDING",
+        }
+        if not self.db_store.update_directional_position(position_id, updates):
+            self.position_manager.transition(
+                position_id, PositionState.EMERGENCY_EXIT,
+                {"reason": "paper_entry_fill_state_persistence_failed"},
+            )
+            return {"position_id": position_id, "status": PositionState.EMERGENCY_EXIT.value, "order": order}
+
+        self.position_manager.transition(
+            position_id, PositionState.POSITION_OPEN,
+            {"filled_quantity": filled, "entry_price": float(entry_price), "order_id": order.order_id},
+        )
+        self.position_manager.transition(position_id, PositionState.PROTECTION_PENDING)
+        protection = self.position_manager.protect_position(
+            position_id, self.protection_adapter, filled,
+            self._finite_positive(record.get("current_sl"), "current_sl"),
+            f"paper-stop-{position_id}",
+        )
+        current = self.position_manager._load_position(position_id)
+        return {
+            "position_id": position_id,
+            "status": current["status"],
+            "filled_quantity": filled,
+            "entry_price": float(entry_price),
+            "entry_order_id": order.order_id,
+            "protection": protection,
+        }
+
+    def process_exit_update(
+        self,
+        position_id: str,
+        current_price: float,
+        regime: Any,
+        atr_1h: float,
+        swing_low_1h=None,
+        swing_high_1h=None,
+    ):
+        """Run the production TP/SL/trailing lifecycle against paper-only adapters."""
+        self.runtime.update_mark_price(
+            self.position_manager._load_position(position_id)["symbol"],
+            self._finite_positive(current_price, "current_price"),
+        )
+        return self.exit_manager.process_update(
+            position_id, current_price, regime, atr_1h,
+            swing_low_1h, swing_high_1h,
+        )
