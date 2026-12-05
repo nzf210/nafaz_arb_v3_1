@@ -54,10 +54,18 @@ func main() {
 	cfg.CandidateTTL, cfg.MaxCandleGapIntervals = *candidateTTL, *maxCandleGap
 	if err := cfg.Validate(); err != nil { log.Fatalf("invalid Directional scanner configuration: %v", err) }
 	evaluator := directional.Evaluator{Config: cfg}
-	store := sink.NewRESPClient(*redisAddr, 3*time.Second)
+	redisUsername := strings.TrimSpace(os.Getenv("REDIS_USERNAME"))
+	redisPassword := os.Getenv("REDIS_PASSWORD")
+	if redisUsername != "" && redisPassword == "" { log.Fatal("REDIS_USERNAME requires REDIS_PASSWORD") }
+	redisTLS := envBool("REDIS_TLS", false)
+	store := sink.NewRESPClientWithOptions(sink.RESPClientOptions{
+		Addr: *redisAddr, Timeout: 3*time.Second,
+		Username: redisUsername, Password: redisPassword,
+		TLSEnabled: redisTLS, ServerName: strings.TrimSpace(os.Getenv("REDIS_TLS_SERVER_NAME")),
+	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	log.Printf("Directional Go scanner started; pool=%s channel=%s dry_run=true", directional.OpportunityPoolKey, directional.CandidateChannel)
+	log.Printf("Directional Go scanner started; pool=%s channel=%s dry_run=true redis_tls=%t redis_auth=%t ema_fast=%d ema_slow=%d", directional.OpportunityPoolKey, directional.CandidateChannel, redisTLS, redisPassword != "", cfg.EMAFastPeriod, cfg.EMASlowPeriod)
 
 	backoff := time.Second
 	for {
@@ -179,6 +187,14 @@ func envFloat(key string, fallback float64) float64 {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" { return fallback }
 	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil { log.Fatalf("invalid %s: %v", key, err) }
+	return parsed
+}
+
+func envBool(key string, fallback bool) bool {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" { return fallback }
+	parsed, err := strconv.ParseBool(value)
 	if err != nil { log.Fatalf("invalid %s: %v", key, err) }
 	return parsed
 }
