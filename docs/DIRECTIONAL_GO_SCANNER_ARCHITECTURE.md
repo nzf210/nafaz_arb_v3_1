@@ -36,8 +36,9 @@ collector.
      exchange orders.
 3. **Python Directional engine**
    - Reads the exact same Redis OHLCV snapshot and verifies Go candidate
-     provenance, schema, timestamps, timeframe configuration, and market
-     eligibility.
+     provenance, schema, snapshot freshness/identity, and timeframe
+     configuration. Strategy-level synchronized signal-candle confirmation
+     remains separate from Hedge's asset/venue eligibility decision.
    - In mandatory `hedge_shared` universe mode, derives symbols and canonical
      Spot/Futures routes only from the latest active Hedge-selected pool on
      every scan; static symbols and manual per-symbol routes are rejected.
