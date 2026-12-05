@@ -15,12 +15,12 @@ this runbook.
 2. Confirm the selected exchange and product actually support sandbox order
    placement, position queries, and conditional stop-market orders through the
    installed CCXT version. Unsupported protection fails closed; do not bypass it.
-3. Keep `universe_mode: hedge_shared` (the default, including for older enabled
-   configs) to follow the Hedge route-matched asset pool published by Hedge. Use
-   `universe_mode: configured` only when symbols and both canonical market
-   routes are intentionally pinned. Configure equity routes, per-venue balance
-   parameters, risk percentage, per-trade
-   risk cap, daily/portfolio risk caps, stop buffer, TP reward/risk, and execution
+3. Keep `universe_mode: hedge_shared`; it is mandatory for enabled
+   Directional Trading. Static symbol lists and manual per-symbol routes are
+   rejected so the Hedge route-matched asset pool remains the only asset source.
+   Configure equity routes, per-venue balance parameters, risk percentage,
+   per-trade risk cap, daily/portfolio risk caps, stop buffer, TP reward/risk,
+   and execution
    limits. Keep total allocation at USD 50 combined across the configured venues.
 4. Keep `enabled: false` until the values above are reviewed and sandbox
    credentials have been verified independently.
