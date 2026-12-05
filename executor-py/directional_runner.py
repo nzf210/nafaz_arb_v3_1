@@ -182,13 +182,22 @@ class DirectionalRunner:
         timestamp = int(signal.signal_timestamp_ms)
         base_symbol = route_symbol.split("/")[0]
         signal_id = f"directional_v1:spot_long:{base_symbol}:{timestamp}"
+        execution_plan = candidate["execution"].plan
+        preflight_optimizer = candidate["component"].get("execution_preflight_optimizer")
+        if preflight_optimizer is not None:
+            preflight = preflight_optimizer.plan(
+                route_symbol, "BUY", candidate["size"].quantity, signal.entry_price
+            )
+            if not preflight.plan.accepted:
+                return None
+            execution_plan = preflight.plan
         return candidate["component"]["order_executor"].execute(
             signal=signal, exchange=exchange_name, symbol=route_symbol,
             quantity=candidate["size"].quantity * candidate["constraints"].contract_multiplier,
             group_budget_usdt=candidate["budget"].trade_risk_usdt,
             risk_amount_usdt=candidate["size"].estimated_risk_usdt,
             notional_usdt=candidate["size"].notional_usdt,
-            execution_plan=candidate["execution"].plan, signal_id=signal_id,
+            execution_plan=execution_plan, signal_id=signal_id,
         )
 
     def scan_once(self) -> List[Any]:
@@ -232,7 +241,9 @@ class DirectionalRunner:
                         item["score"][2],
                     )
                 selected = min(eligible, key=lambda item: item["score"])
-                results.append(self._execute_spot_candidate(selected))
+                execution_result = self._execute_spot_candidate(selected)
+                if execution_result is not None:
+                    results.append(execution_result)
                 if self._entries_halted():
                     break
                 continue
@@ -279,6 +290,15 @@ class DirectionalRunner:
             execution = component["execution_optimizer"].plan(route_symbol, "SELL", size.quantity, signal.entry_price)
             if not execution.plan.accepted:
                 continue
+            execution_plan = execution.plan
+            preflight_optimizer = component.get("execution_preflight_optimizer")
+            if preflight_optimizer is not None:
+                preflight = preflight_optimizer.plan(
+                    route_symbol, "SELL", size.quantity, signal.entry_price
+                )
+                if not preflight.plan.accepted:
+                    continue
+                execution_plan = preflight.plan
             timestamp = getattr(signal, "signal_timestamp_ms", None)
             if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
                 self._halt("directional_signal_timestamp_missing_or_invalid")
@@ -290,7 +310,7 @@ class DirectionalRunner:
                 group_budget_usdt=budget.trade_risk_usdt,
                 risk_amount_usdt=size.estimated_risk_usdt,
                 notional_usdt=size.notional_usdt,
-                execution_plan=execution.plan, signal_id=signal_id,
+                execution_plan=execution_plan, signal_id=signal_id,
             )
             results.append(result)
             if self._entries_halted():
