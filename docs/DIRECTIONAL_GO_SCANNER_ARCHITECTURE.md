@@ -2,10 +2,13 @@
 
 ## Decision
 
-The Hedge Go scanner remains the **single shared market-data producer**.
-Directional consumes the normalized market snapshots it publishes to Redis.
-Directional does not consume Hedge arbitrage signals, Hedge route decisions, or
-strategy-specific Hedge rejection outcomes.
+The Hedge Go scanner remains the **single shared market-data producer and
+asset-universe authority**. Directional's allowed base-asset universe is
+exactly the Hedge route matcher's `MatchedBaseAssets` set. This is structural
+market/route selection, not a profitable-arbitrage signal: a selected asset
+remains available to Directional even when Hedge's funding/basis profitability
+checks reject it or publish no arbitrage signal. Directional does not consume
+Hedge arbitrage signals or Hedge profitability/rejection outcomes.
 
 The Hedge scanner's existing fast orderbook polling is preserved for Hedge's
 2.5-second freshness contract. Additional common-market books required by
@@ -19,10 +22,10 @@ there is no second standalone market-data collector.
      connected CEXs.
    - Maintains the exchange-specific market registry and normalized orderbooks.
    - Preserves Hedge route polling and its existing freshness requirements.
-   - Refreshes non-Hedge common-market orderbooks for Directional at a bounded
-     10-second cadence.
-   - Publishes shared market registry, book, price-reference, and OHLCV
-     snapshots to Redis.
+   - Uses Hedge route-matcher `MatchedBaseAssets` as the only Directional
+     symbol allowlist; selection is independent of funding/basis profitability.
+   - Publishes OHLCV snapshots only for those selected bases, including every
+     independently eligible venue/market type for each selected asset.
 2. **Directional Go scanner**
    - Reads the shared OHLCV opportunity pool.
    - Rejects stale, malformed, incomplete, or unsupported market snapshots.
@@ -85,11 +88,12 @@ checks before one venue can be selected. A registry count alone is not enough.
 
 The OHLCV opportunity schema remains \`directional.v1\`. It contains closed
 4H/1H/15M/5M candles, source exchange and canonical symbol, snapshot timestamp,
-Hedge route metadata (descriptive only), and eligible venue count/names.
-Strategy-specific Hedge rejection is never a Directional exclusion reason.
-The Python runtime can follow this bounded Hedge-shared universe or use an
-explicitly configured symbol list; `hedge_shared` is the configuration-template
-default and the fallback for older enabled configs that do not declare a mode.
+Hedge route-selection metadata and eligible venue count/names. Every record
+in the active pool must belong to a base asset in Hedge's current
+`MatchedBaseAssets` set. Hedge funding/basis profitability rejection is never
+a Directional exclusion reason. Python follows this active Hedge-selected pool
+in `hedge_shared` mode; `configured` remains an explicit override for
+controlled campaigns.
 
 ## Cadence and bounded load
 
@@ -103,12 +107,13 @@ default and the fallback for older enabled configs that do not declare a mode.
 | Go Directional candidate scan | 2 seconds by default |
 | Python Directional evaluation loop | 60 seconds configured; candidate polling may be sooner |
 
-The producer selects the top 20 common assets per market type using aggregated
-reported 24-hour volume across eligible venues. It then includes the market
-records from every eligible CEX for each selected asset. This keeps the pool
-bounded while ensuring venue comparisons are based on the same selected asset
-universe, rather than independently truncating each CEX and accidentally
-omitting a comparison venue.
+The producer does not independently rank or add a top-20 market universe for
+Directional. It takes the base assets selected by Hedge's route matcher and
+includes all Directional-eligible venue/market records for those bases. This
+prevents Directional from scanning assets that Hedge did not select while
+preserving assets whose Hedge funding/basis result is not profitable. The pool
+remains bounded by Hedge's matched route universe and the existing venue and
+market-type eligibility checks.
 
 The producer uses bounded concurrency and the exchange adapters' configured
 rate limits. If data is missing, stale, future-dated, crossed, or malformed,
