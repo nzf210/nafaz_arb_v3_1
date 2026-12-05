@@ -96,7 +96,8 @@ func TestEvaluateRejectsLargeCandleGap(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
 	op := validOpportunity(now)
 	candles := op.MarketData.Candles["1h"]
-	candles[10].TimestampMs += int64(5 * time.Hour / time.Millisecond)
+	// Remove three contiguous candles to simulate an exchange data outage.
+	candles = append(candles[:10], candles[13:]...)
 	op.MarketData.Candles["1h"] = candles
 	if got, reason := (Evaluator{Config: DefaultConfig()}).Evaluate(op, now); got != nil || reason != "1h_candle_history_gap_detected" {
 		t.Fatalf("expected gap rejection, got=%#v reason=%s", got, reason)
