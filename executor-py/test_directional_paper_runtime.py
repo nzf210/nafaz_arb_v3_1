@@ -119,3 +119,76 @@ def test_paper_runtime_halts_and_restores_last_commit_after_ledger_failure(tmp_p
     assert report["ready"] is True
     assert runtime.spot_balance("BTC/USDT") == pytest.approx(committed_balance)
     assert runtime.ledger.events()[-1]["event_type"] == "RUNTIME_RECOVERED"
+
+
+def test_paper_runtime_partial_exit_and_final_close_are_durable(tmp_path):
+    database = str(tmp_path / "paper-exits.sqlite3")
+    runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100})
+    runtime.capture_spot_baseline("BTC/USDT")
+    runtime.submit_entry(
+        "spot", "BTC/USDT", "buy", 1.0, _plan(), "exit-entry"
+    )
+
+    partial = runtime.reduce_position("spot", "BTC/USDT", "LONG", 0.4, 0.0)
+    assert partial.filled_quantity == pytest.approx(0.4)
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.6)
+
+    restarted = PaperDirectionalRuntime(database)
+    remaining_order, flat = restarted.close_position(
+        "spot", "BTC/USDT", "LONG", 0.6, 0.0
+    )
+    assert remaining_order["filled"] == pytest.approx(0.6)
+    assert flat is True
+
+    final_runtime = PaperDirectionalRuntime(database)
+    assert final_runtime.spot_balance("BTC/USDT") == pytest.approx(0.0)
+    event_types = [event["event_type"] for event in final_runtime.ledger.events()]
+    assert "POSITION_REDUCED" in event_types
+    assert "POSITION_CLOSED" in event_types
+
+
+def test_paper_runtime_rejects_non_positive_close_quantity_without_mutation(tmp_path):
+    runtime = PaperDirectionalRuntime(
+        str(tmp_path / "paper-close-guard.sqlite3"), {"BTC/USDT": 100}
+    )
+    runtime.capture_spot_baseline("BTC/USDT")
+    runtime.submit_entry(
+        "spot", "BTC/USDT", "buy", 0.2, _plan(), "close-guard-entry"
+    )
+    with pytest.raises(ValueError, match="close quantity"):
+        runtime.close_position("spot", "BTC/USDT", "LONG", -0.1, 0.0)
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.2)
+
+
+def test_paper_runtime_stop_execution_is_a_durable_order_record(tmp_path):
+    database = str(tmp_path / "paper-stop-order.sqlite3")
+    runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100})
+    runtime.capture_spot_baseline("BTC/USDT")
+    runtime.submit_entry(
+        "spot", "BTC/USDT", "buy", 0.3, _plan(), "stop-order-entry"
+    )
+    stop = runtime.place_protective_stop(
+        "spot", "BTC/USDT", "sell", 0.3, 90, "stop-order-stop"
+    )
+    runtime.process_bar("BTC/USDT", 89, 91, 88, 90)
+
+    restarted = PaperDirectionalRuntime(database)
+    fill = restarted.fetch_order(stop.order_id, "BTC/USDT")
+    assert fill.order_type == "stop_market"
+    assert fill.filled_quantity == pytest.approx(0.3)
+    assert fill.status == "closed"
+
+
+def test_paper_runtime_cancel_open_limit_entry_is_durable(tmp_path):
+    database = str(tmp_path / "paper-cancel-entry.sqlite3")
+    runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100})
+    limit_plan = ExecutionPlan(True, "LIMIT", "BUY", 1.0, 95.0, "below market")
+    order = runtime.submit_entry(
+        "spot", "BTC/USDT", "buy", 0.2, limit_plan, "cancel-entry"
+    )
+    assert order.status == "open"
+    canceled = runtime.cancel_entry("spot", order.order_id, "BTC/USDT")
+    assert canceled.status == "canceled"
+
+    restarted = PaperDirectionalRuntime(database)
+    assert restarted.fetch_order(order.order_id, "BTC/USDT").status == "canceled"
