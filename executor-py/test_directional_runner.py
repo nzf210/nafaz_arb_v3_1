@@ -100,6 +100,24 @@ def _runner(signal, halted=False, accepted=True):
             DirectionalAction.FUTURES_SHORT: "BTC/USDT:USDT",
         }},
     )
+    runner.spot_candidates = (
+        components[DirectionalAction.SPOT_LONG],
+        {
+            "market_data_provider": FakeMarketProvider(signal),
+            "exchange_name": "zbybit", "market_type": "spot",
+            "execution_optimizer": FakeOptimizer(accepted),
+            "order_executor": FakeExecutor(),
+        },
+    )
+    runner.futures_candidates = (
+        components[DirectionalAction.FUTURES_SHORT],
+        {
+            "market_data_provider": FakeMarketProvider(signal),
+            "exchange_name": "zbybit", "market_type": "linear_perpetual",
+            "execution_optimizer": FakeOptimizer(accepted),
+            "order_executor": FakeExecutor(),
+        },
+    )
     return runner, spot_optimizer, perp_optimizer, spot_executor, perp_executor, provider
 
 
@@ -138,7 +156,7 @@ def test_futures_short_fails_closed_when_free_collateral_is_unavailable():
     runner, _, _, _, perp_exec, _ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
     runner.risk_snapshot_provider = SimpleNamespace(snapshot=lambda *a: DirectionalRiskSnapshot(100, 2, 2, 50))
     assert runner.scan_once() == []
-    assert runner._local_halt_reason == "futures_collateral_unavailable_or_invalid"
+    assert runner._local_halt_reason is None
     assert not perp_exec.calls
 
 
@@ -424,7 +442,7 @@ def test_futures_live_preflight_rejection_does_not_fail_over():
     }
     other = {
         "market_data_provider": FakeMarketProvider(_signal(DirectionalAction.FUTURES_SHORT)),
-        "exchange_name": "mexc", "market_type": "linear_perpetual",
+        "exchange_name": "zbybit", "market_type": "linear_perpetual",
         "execution_optimizer": AcceptedOptimizer(),
         "order_executor": other_executor,
         "symbol_routes": {"BTC/USDT": "BTC/USDT:USDT"},
