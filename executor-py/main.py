@@ -16,6 +16,7 @@ from telegram_bot import TelegramBot
 from watchdog import RiskWatchdog, TelegramNotifier
 from directional_config import load_directional_config
 from directional_runtime import build_directional_runtime
+from distributed_rate_limit import install_shared_rate_limiter
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def _env_float(name: str, default: Optional[float] = None) -> Optional[float]:
     return float(val)
 
 
-def build_ccxt_exchanges(load_markets: bool = True) -> Dict[str, Any]:
+def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) -> Dict[str, Any]:
     """Initialize ccxt exchange clients from ENV credentials (`OKX_*`, `BYBIT_*`, `MEXC_*`)."""
     import ccxt
 
@@ -74,6 +75,9 @@ def build_ccxt_exchanges(load_markets: bool = True) -> Dict[str, Any]:
         params = {k: v for k, v in cfg.items() if v}
         params["enableRateLimit"] = True
         client = cls(params)
+        # Shared Redis quota coordinates Go Scanner and Python executor requests.
+        # CCXT enableRateLimit remains on as a second, per-client safety layer.
+        install_shared_rate_limiter(client, redis_client, name)
         if sandbox:
             sandbox_setter = getattr(client, "set_sandbox_mode", None)
             if not callable(sandbox_setter):
@@ -208,7 +212,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     if directional_config.get("enabled") and not _env_bool("CEX_SANDBOX", False):
         raise RuntimeError("Directional Trading is enabled but CEX_SANDBOX is not true; refusing to initialize exchange clients")
 
-    exchanges = {} if dry_run else build_ccxt_exchanges(load_markets=True)
+    exchanges = {} if dry_run else build_ccxt_exchanges(load_markets=True, redis_client=redis_client)
     directional_runtime = start_directional_runtime(
         redis_client, db_store, exchanges, dry_run, directional_config
     )
