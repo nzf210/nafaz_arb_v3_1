@@ -6,7 +6,6 @@ production DirectionalRuntime.
 """
 from dataclasses import asdict
 import json
-import math
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -80,7 +79,7 @@ class SQLitePaperLedger:
             )
 
     def events(self):
-        with self._lock, self._connect() as db:
+        with self._lock, self._connection() as db:
             rows = db.execute(
                 "SELECT event_id, event_type, payload_json, created_at "
                 "FROM paper_events ORDER BY event_id"
@@ -218,6 +217,58 @@ class PaperDirectionalRuntime:
                     "market_type": market_type, "order_id": order_id, "symbol": symbol,
                 })
             return canceled
+
+    def cancel_entry(self, market_type: str, order_id: str, symbol: str):
+        with self._lock:
+            self._ensure_ready()
+            order = self._orders[market_type].cancel_entry(order_id, symbol)
+            self._persist("ENTRY_CANCELED", {
+                "market_type": market_type, "order_id": order_id,
+                "symbol": symbol, "status": order.status,
+            })
+            return order
+
+    def update_mark_price(self, symbol: str, price: float):
+        with self._lock:
+            self._ensure_ready()
+            self.broker.set_mark_price(symbol, price)
+            self._persist("MARK_PRICE_UPDATED", {"symbol": symbol, "price": price})
+
+    def reduce_position(
+        self, market_type: str, symbol: str, position_side: str,
+        quantity: float, baseline_base_balance: Optional[float] = None,
+    ):
+        with self._lock:
+            self._ensure_ready()
+            order = self._orders[market_type].reduce_position(
+                symbol, position_side, quantity, baseline_base_balance
+            )
+            self._persist("POSITION_REDUCED", {
+                "market_type": market_type, "symbol": symbol,
+                "position_side": position_side, "quantity": quantity,
+                "order_id": order.order_id, "filled_quantity": order.filled_quantity,
+                "average_price": order.average_price,
+            })
+            return order
+
+    def close_position(
+        self, market_type: str, symbol: str, position_side: str,
+        quantity: Optional[float] = None,
+        baseline_base_balance: Optional[float] = None,
+    ):
+        with self._lock:
+            self._ensure_ready()
+            result, flat = self._orders[market_type].close_position(
+                symbol, position_side, quantity, baseline_base_balance
+            )
+            self._persist("POSITION_CLOSED" if flat else "POSITION_PARTIALLY_CLOSED", {
+                "market_type": market_type, "symbol": symbol,
+                "position_side": position_side,
+                "order_id": result.get("id") if result else None,
+                "filled_quantity": result.get("filled", 0.0) if result else 0.0,
+                "flat": flat,
+            })
+            return result, flat
 
     def submit_entry(
         self, market_type: str, symbol: str, side: str,
