@@ -7,6 +7,8 @@ const (
 	CandidateChannel   = "directional:candidates"
 	CandidateKeyPrefix = "directional:candidate:"
 	SchemaVersion      = "directional.v1"
+	MaxOpportunityPoolBytes = 8 << 20
+	MaxOpportunityPoolEntries = 1000
 )
 
 type Candle struct {
