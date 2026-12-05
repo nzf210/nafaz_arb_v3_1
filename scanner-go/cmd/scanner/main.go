@@ -671,6 +671,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		key := "directional:opportunity:" + opportunity.Exchange + ":" + opportunity.Symbol
 		if err := r.OpportunityStore.SetTTL(ctx, key, string(snapshot), 2*time.Minute); err != nil {
 			logJSON("error", "publish directional opportunity snapshot failed", map[string]any{"key": key, "error": err.Error()})
+			r.clearDirectionalOpportunityPool(ctx, nowMs, "Directional universe cleared after per-market snapshot publication failure", map[string]any{"key": key})
 			return
 		}
 	}
