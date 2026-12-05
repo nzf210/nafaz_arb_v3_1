@@ -20,6 +20,7 @@ func series(start int64, count int, interval time.Duration, base, step float64) 
 
 func validOpportunity(now time.Time) Opportunity {
 	return Opportunity{
+		SchemaVersion: SchemaVersion,
 		OpportunityID: "opp-1", Exchange: "okx", Symbol: "BTC/USDT", MarketType: "spot",
 		HedgeStatus: "rejected", HedgeReason: "spread_below_minimum",
 		MarketData: MarketData{
