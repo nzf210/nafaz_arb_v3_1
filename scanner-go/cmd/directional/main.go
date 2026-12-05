@@ -52,10 +52,8 @@ func main() {
 	cfg.MinimumVolumeRatio = *minVolumeRatio
 	cfg.MaxSnapshotStaleness, cfg.MaxCandleStaleness = *maxSnapshotStaleness, *maxCandleStaleness
 	cfg.CandidateTTL, cfg.MaxCandleGapIntervals = *candidateTTL, *maxCandleGap
+	if err := cfg.Validate(); err != nil { log.Fatalf("invalid Directional scanner configuration: %v", err) }
 	evaluator := directional.Evaluator{Config: cfg}
-	if _, reason := evaluator.Evaluate(directional.Opportunity{}, time.Now()); reason != "invalid_opportunity_identity_or_clock" {
-		log.Fatalf("invalid Directional scanner configuration: %s", reason)
-	}
 	store := sink.NewRESPClient(*redisAddr, 3*time.Second)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
