@@ -62,6 +62,8 @@ type Candidate struct {
 	SchemaVersion    string  `json:"schema_version"`
 	Stage            string  `json:"stage"`
 	RequiresPythonValidation bool `json:"requires_python_validation"`
+	ScreeningEMAFastPeriod int `json:"screening_ema_fast_period"`
+	ScreeningEMASlowPeriod int `json:"screening_ema_slow_period"`
 	CandidateID      string  `json:"candidate_id"`
 	OpportunityID    string  `json:"opportunity_id"`
 	Exchange         string  `json:"exchange"`
