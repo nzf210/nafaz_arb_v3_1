@@ -492,7 +492,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	matchRes := r.MatchMarkets()
 	// Directional's asset universe is sourced only from Hedge route matching.
 	// Match selection is independent of profitability/funding rejection.
-	hegeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
+	hedgeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
 	var targets []target
 	for _, market := range hedgeSelectedMarkets {
 		ad := r.Adapters[market.Exchange]
