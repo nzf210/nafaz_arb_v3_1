@@ -548,7 +548,81 @@ def test_hedge_shared_universe_trusts_hedge_venue_selection():
     runner, *_ = _runner(_signal())
     runner.universe_mode = "hedge_shared"
     runner.redis = PoolRedis()
+    runner.clock_ms = lambda: 12345
     assert runner._active_universe() == [
         ("SOL/USDT", {DirectionalAction.SPOT_LONG: "SOL/USDT"}),
         ("XRP/USDT", {DirectionalAction.FUTURES_SHORT: "XRP/USDT:USDT"}),
     ]
+
+
+
+def test_hedge_shared_universe_rejects_stale_snapshot():
+    import json
+
+    runner, *_ = _runner(_signal())
+    runner.universe_mode = "hedge_shared"
+    runner.clock_ms = lambda: 200_000
+
+    class PoolRedis(FakeRedis):
+        def get(self, key):
+            if key == "directional:opportunities:active":
+                return json.dumps({
+                    "schema_version": "directional.universe.v1",
+                    "version": 12345,
+                    "generated_at_ms": 12345,
+                    "status": "ready",
+                    "market_count": 1,
+                    "assets": {"BTC": [{
+                        "schema_version": "directional.v1",
+                        "exchange": "okx",
+                        "symbol": "BTC/USDT",
+                        "market_type": "spot",
+                    }]},
+                })
+            return super().get(key)
+
+    runner.redis = PoolRedis()
+    assert runner._active_universe() == []
+
+
+def test_hedge_shared_universe_rejects_oversized_payload_before_json_decode():
+    runner, *_ = _runner(_signal())
+    runner.universe_mode = "hedge_shared"
+
+    class OversizedRedis(FakeRedis):
+        def get(self, key):
+            if key == "directional:opportunities:active":
+                return b"x" * (8 * 1024 * 1024 + 1)
+            return super().get(key)
+
+    runner.redis = OversizedRedis()
+    assert runner._active_universe() == []
+
+
+def test_hedge_shared_universe_rejects_market_under_wrong_asset_group():
+    import json
+
+    runner, *_ = _runner(_signal())
+    runner.universe_mode = "hedge_shared"
+    runner.clock_ms = lambda: 12345
+
+    class MismatchedRedis(FakeRedis):
+        def get(self, key):
+            if key == "directional:opportunities:active":
+                return json.dumps({
+                    "schema_version": "directional.universe.v1",
+                    "version": 12345,
+                    "generated_at_ms": 12345,
+                    "status": "ready",
+                    "market_count": 1,
+                    "assets": {"ETH": [{
+                        "schema_version": "directional.v1",
+                        "exchange": "okx",
+                        "symbol": "BTC/USDT",
+                        "market_type": "spot",
+                    }]},
+                })
+            return super().get(key)
+
+    runner.redis = MismatchedRedis()
+    assert runner._active_universe() == []
