@@ -303,6 +303,11 @@ class RedisDirectionalMarketDataProvider:
                 or candidate.get("requires_python_validation") is not True
             ):
                 return SignalEvaluation(None, "go_directional_candidate_schema_or_stage_invalid")
+            if (
+                int(candidate.get("screening_ema_fast_period", 0)) != self.entry_provider.config.ema_fast_period
+                or int(candidate.get("screening_ema_slow_period", 0)) != self.entry_provider.config.ema_slow_period
+            ):
+                return SignalEvaluation(None, "go_directional_candidate_screening_config_mismatch")
             if candidate.get("exchange") != self.exchange_name or candidate.get("symbol") != symbol:
                 return SignalEvaluation(None, "go_directional_candidate_identity_mismatch")
             if candidate.get("market_type") != self.market_type:
