@@ -445,6 +445,53 @@ class PostgresStore:
             row = cur.fetchone()
         return bool(row is not None and row[0] is not None and abs(float(row[0]) - 50.0) <= 1e-9)
 
+    def directional_active_budget_reservations(self) -> Dict[str, Any]:
+        """Return active risk/allocation reservations and detect cross-table drift."""
+        conn = self._get_conn()
+        if conn is None:
+            raise RuntimeError("directional budget reservation store is unavailable")
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT position_id, risk_group_id, reserved_risk_usdt
+                FROM directional_risk_reservations
+                WHERE released_at IS NULL
+                """
+            )
+            risk_rows = cur.fetchall()
+            cur.execute(
+                """
+                SELECT position_id, notional_usdt
+                FROM directional_allocation_reservations
+                WHERE released_at IS NULL
+                """
+            )
+            allocation_rows = cur.fetchall()
+
+        risk = {
+            str(row[0]): {
+                "risk_group_id": str(row[1]),
+                "risk_amount_usdt": float(row[2]),
+            }
+            for row in risk_rows
+        }
+        allocation = {
+            str(row[0]): float(row[1])
+            for row in allocation_rows
+        }
+        risk_ids, allocation_ids = set(risk), set(allocation)
+        reservations = {
+            position_id: {
+                **risk[position_id],
+                "notional_usdt": allocation[position_id],
+            }
+            for position_id in sorted(risk_ids & allocation_ids)
+        }
+        return {
+            "reservations": reservations,
+            "incomplete_position_ids": sorted(risk_ids ^ allocation_ids),
+        }
+
     def directional_budget_state(self, risk_group_id: str) -> Dict[str, float]:
         conn = self._get_conn()
         if conn is None:
