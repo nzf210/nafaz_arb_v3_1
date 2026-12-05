@@ -509,8 +509,11 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		})
 	}
 	sort.Slice(targets, func(i, j int) bool {
-		if targets[i].desc.Volume24hUSDT != targets[j].desc.Volume24hUSDT {
-			return targets[i].desc.Volume24hUSDT > targets[j].desc.Volume24hUSDT
+		if targets[i].desc.BaseAsset != targets[j].desc.BaseAsset {
+			return targets[i].desc.BaseAsset < targets[j].desc.BaseAsset
+		}
+		if targets[i].desc.MarketType != targets[j].desc.MarketType {
+			return targets[i].desc.MarketType < targets[j].desc.MarketType
 		}
 		if targets[i].desc.Exchange != targets[j].desc.Exchange {
 			return targets[i].desc.Exchange < targets[j].desc.Exchange
