@@ -677,6 +677,12 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	}
 	if err := r.OpportunityStore.SetTTL(ctx, directional.OpportunityPoolKey, string(raw), 2*time.Minute); err != nil {
 		logJSON("error", "publish directional pool failed", map[string]any{"error": err.Error()})
+		// Best-effort removal prevents consumers from reusing the previous
+		// active universe. Python and Go consumers independently reject
+		// envelopes older than 90 seconds if Redis cannot complete this DEL.
+		r.clearDirectionalOpportunityPool(ctx, nowMs,
+			"Directional universe cleared after atomic snapshot publication failure",
+			map[string]any{"error": err.Error(), "payload_bytes": len(raw)})
 		return
 	}
 	r.poolMu.Lock()
