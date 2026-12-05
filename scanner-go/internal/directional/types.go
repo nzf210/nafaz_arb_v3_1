@@ -43,6 +43,7 @@ type Config struct {
 	MaxCandleStaleness     time.Duration
 	MaxSnapshotStaleness   time.Duration
 	CandidateTTL           time.Duration
+	MaxCandleGapIntervals  float64
 }
 
 func DefaultConfig() Config {
@@ -53,11 +54,14 @@ func DefaultConfig() Config {
 		MaxCandleStaleness: 0,
 		MaxSnapshotStaleness: 90 * time.Second,
 		CandidateTTL: 20 * time.Minute,
+		MaxCandleGapIntervals: 2.0,
 	}
 }
 
 type Candidate struct {
 	SchemaVersion    string  `json:"schema_version"`
+	Stage            string  `json:"stage"`
+	RequiresPythonValidation bool `json:"requires_python_validation"`
 	CandidateID      string  `json:"candidate_id"`
 	OpportunityID    string  `json:"opportunity_id"`
 	Exchange         string  `json:"exchange"`
