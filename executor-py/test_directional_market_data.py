@@ -157,6 +157,26 @@ def test_redis_snapshot_exchange_reads_only_closed_sorted_candles():
     assert rows[-1][4] == 2.5
 
 
+def test_redis_snapshot_exchange_rejects_stale_market_snapshot():
+    import json
+
+    class FakeRedis:
+        def get(self, key):
+            return json.dumps({
+                "schema_version": "directional.v1",
+                "exchange": "okx",
+                "symbol": "BTC/USDT",
+                "market_type": "spot",
+                "market_data": {"snapshot_timestamp_ms": 1000, "candles": {}},
+            })
+
+    adapter = _RedisSnapshotExchange(
+        object(), FakeRedis(), "okx", clock_ms=lambda: 100_001,
+    )
+    with pytest.raises(ValueError, match="stale"):
+        adapter._snapshot("BTC/USDT")
+
+
 def test_redis_directional_provider_requires_go_candidate_before_python_evaluation():
     class FakeRedis:
         def get(self, key):
