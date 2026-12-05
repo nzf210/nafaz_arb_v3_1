@@ -31,6 +31,12 @@ were selected using only that fold's training and validation data, then frozen
 before the test window. Record the selection method and exact config with the
 experiment. Do not choose parameters by looking at test results.
 
+The module also exposes `run_parameter_sensitivity()`, which evaluates
+caller-supplied frozen configuration variants over the same folds. It reports
+each variant independently and never chooses a winner. Use variants that
+change one parameter family at a time where possible, and compare fold-level
+trade count, net PnL, expectancy, profit factor, drawdown, and regime behavior.
+
 This is an evaluation harness, not evidence of strategy profitability. A valid
 campaign still requires a curated historical dataset, venue/date-specific
 fees and funding, missing-data and delisting treatment, parameter sensitivity,
