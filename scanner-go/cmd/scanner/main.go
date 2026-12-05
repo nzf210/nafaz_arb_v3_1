@@ -60,6 +60,7 @@ type Runner struct {
 	Publisher           *sink.SignalPublisher
 	OpportunityStore    sink.KVStore
 	poolMu              sync.Mutex
+	poolPublishInFlight bool
 	lastPoolPublishMs   int64
 	pollMu              sync.Mutex
 	batchCursor         int
@@ -298,9 +299,17 @@ func (r *Runner) PollOnce(ctx context.Context) {
 func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	r.poolMu.Lock()
 	nowMs := time.Now().UnixMilli()
-	if r.lastPoolPublishMs > 0 && nowMs-r.lastPoolPublishMs < 60_000 { r.poolMu.Unlock(); return }
-	r.lastPoolPublishMs = nowMs
+	if r.poolPublishInFlight || (r.lastPoolPublishMs > 0 && nowMs-r.lastPoolPublishMs < 60_000) {
+		r.poolMu.Unlock()
+		return
+	}
+	r.poolPublishInFlight = true
 	r.poolMu.Unlock()
+	defer func() {
+		r.poolMu.Lock()
+		r.poolPublishInFlight = false
+		r.poolMu.Unlock()
+	}()
 	type target struct { ad adapter.ExchangeAdapter; desc domain.MarketDescriptor; hedgeEligible bool }
 	matchRes := r.MatchMarkets()
 	minVol := r.minProfileVolume()
@@ -309,7 +318,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		hedge := make(map[domain.CanonSymbol]bool)
 		for _, d := range matchRes.PollingTargets[name] { hedge[d.CanonSymbol] = true }
 		for _, d := range r.MarketRegistry.ExchangeMarkets(name) {
-			if !d.Active || (minVol > 0 && d.Volume24hUSDT > 0 && d.Volume24hUSDT < minVol) { continue }
+			if !d.Active || (minVol > 0 && d.Volume24hUSDT < minVol) { continue }
 			if _, ok := ad.(adapter.OHLCVProvider); !ok { continue }
 			targets = append(targets, target{ad: ad, desc: d, hedgeEligible: hedge[d.CanonSymbol]})
 		}
@@ -384,6 +393,9 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		logJSON("error", "publish directional pool failed", map[string]any{"error": err.Error()})
 		return
 	}
+	r.poolMu.Lock()
+	r.lastPoolPublishMs = time.Now().UnixMilli()
+	r.poolMu.Unlock()
 	logJSON("info", "directional opportunity pool refreshed", map[string]any{"opportunities": len(pool)})
 }
 
