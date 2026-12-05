@@ -272,6 +272,119 @@ class PaperDirectionalOrchestrator:
             "emergency_exit": emergency,
         }
 
+    def process_bar(
+        self,
+        symbol: str,
+        open_: float,
+        high: float,
+        low: float,
+        close: float,
+    ):
+        """Simulate OHLC protective-stop fills and reconcile them into position state."""
+        triggered = self.runtime.process_bar(symbol, open_, high, low, close)
+        results = []
+        for stop in triggered:
+            position = next((
+                item for item in self.db_store.load_open_directional_positions()
+                if item.get("symbol") == symbol
+                and str(item.get("exchange_stop_order_id")) == str(stop.order_id)
+            ), None)
+            if position is None:
+                self.exit_manager._halt("paper_stop_fill_without_matching_position")
+                results.append({
+                    "order_id": stop.order_id,
+                    "status": "UNRECONCILED",
+                    "reason": "paper_stop_fill_without_matching_position",
+                })
+                continue
+
+            position_id = str(position["position_id"])
+            order = self.runtime.fetch_order(stop.order_id, symbol)
+            order_record = {
+                "position_id": position_id,
+                "exchange": "paper",
+                "exchange_order_id": order.order_id,
+                "client_order_id": order.client_order_id,
+                "order_role": "STOP_LOSS",
+                "side": order.side,
+                "order_type": order.order_type,
+                "requested_qty": order.requested_quantity,
+                "filled_qty": order.filled_quantity,
+                "reduce_only": True,
+                "trigger_price": stop.trigger_price,
+                "status": order.status,
+                "raw_response": order.raw_response,
+            }
+            if not self.db_store.upsert_directional_order(order_record):
+                self.position_manager.transition(
+                    position_id, PositionState.EMERGENCY_EXIT,
+                    {"reason": "paper_stop_fill_order_persistence_failed"},
+                )
+                recovery = self.exit_manager.retry_emergency_exit(position_id)
+                results.append({"position_id": position_id, "status": recovery.status, "recovery": recovery})
+                continue
+
+            filled = float(order.filled_quantity)
+            expected = float(position.get("quantity") or 0.0)
+            if (
+                not math.isfinite(filled) or filled <= 0
+                or abs(filled - expected) > 1e-9
+                or order.average_price is None
+            ):
+                self.position_manager.transition(
+                    position_id, PositionState.EMERGENCY_EXIT,
+                    {"reason": "paper_stop_fill_quantity_or_price_mismatch"},
+                )
+                recovery = self.exit_manager.retry_emergency_exit(position_id)
+                results.append({"position_id": position_id, "status": recovery.status, "recovery": recovery})
+                continue
+
+            self.position_manager.transition(
+                position_id, PositionState.EXIT_PENDING,
+                {"reason": "paper_protective_stop_filled", "order_id": order.order_id},
+            )
+            if not self.exit_manager._record_pnl_event(
+                position, order.order_id, float(order.average_price),
+                filled, order.raw_response,
+            ):
+                self.position_manager.transition(
+                    position_id, PositionState.EMERGENCY_EXIT,
+                    {"reason": "paper_stop_fill_pnl_event_persistence_failed"},
+                )
+                recovery = self.exit_manager.retry_emergency_exit(position_id)
+                results.append({"position_id": position_id, "status": recovery.status, "recovery": recovery})
+                continue
+
+            updates = self.exit_manager._finalize_pnl(
+                position, float(order.average_price), filled,
+                order.raw_response, "STOP", 0.0,
+            )
+            updates.update({
+                "protection_status": "NOT_REQUIRED",
+                "exchange_stop_order_id": None,
+            })
+            if not self.db_store.update_directional_position(position_id, updates):
+                self.position_manager.transition(
+                    position_id, PositionState.EMERGENCY_EXIT,
+                    {"reason": "paper_stop_fill_position_update_failed"},
+                )
+                recovery = self.exit_manager.retry_emergency_exit(position_id)
+                results.append({"position_id": position_id, "status": recovery.status, "recovery": recovery})
+                continue
+            self.position_manager.close_position(
+                position_id, self.risk_manager,
+                {"exit_reason": "STOP", "exit_price": float(order.average_price)},
+            )
+            results.append({
+                "position_id": position_id,
+                "status": PositionState.CLOSED.value,
+                "reason": "paper_protective_stop_filled",
+                "filled_quantity": filled,
+                "exit_price": float(order.average_price),
+                "pnl_status": "INCOMPLETE",
+            })
+        return tuple(results)
+
     def process_exit_update(
         self,
         position_id: str,
