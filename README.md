@@ -434,14 +434,15 @@ preserve Hedge's own freshness requirements. For additional common markets,
 the same scanner process reuses its adapters and in-memory StateStore; there is
 no separate Directional market-data collector.
 
-Spot and linear USDT Futures eligibility are evaluated independently. A
-market must be active on at least two connected CEXs of the same market type.
-The producer publishes Directional snapshots only for base assets in Hedge's
-current `MatchedBaseAssets` set and includes every eligible venue for each
-selected asset. It does not independently add top-volume assets. Directional
-ranks venues using shared orderbooks and 5M candles, then refreshes live data
-from the selected CEX as a final pre-order check. If fewer than two venues have
-fresh, valid data, the entry is rejected.
+Spot and linear USDT Futures markets are evaluated independently. The
+producer publishes OHLCV snapshots for every active venue/market record whose
+base asset is in Hedge's current `MatchedBaseAssets` set, including selected
+assets listed on only one CEX. It does not independently add top-volume assets.
+The Go Directional scanner can screen those single-venue assets and produce
+direction candidates. Python execution remains stricter: it compares venues
+using shared orderbooks and 5M candles, and requires at least two execution-ready
+venues of the same market type before an entry. It then refreshes live data
+from the selected CEX as a final pre-order check.
 
 `universe_mode: hedge_shared` is the configuration-template default and the
 fallback for older enabled configs. It lets Python derive symbols and
