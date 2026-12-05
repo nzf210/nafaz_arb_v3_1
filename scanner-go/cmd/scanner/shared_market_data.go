@@ -233,25 +233,47 @@ func (r *Runner) shouldPollDirectionalBook(key string, nowMs int64) bool {
 }
 
 func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]bool {
-	markets := eligibleSharedMarkets(snapshot)
-	sort.Slice(markets, func(i, j int) bool {
-		if markets[i].Volume24hUSDT != markets[j].Volume24hUSDT {
-			return markets[i].Volume24hUSDT > markets[j].Volume24hUSDT
+	type aggregate struct {
+		marketType domain.MarketType
+		baseAsset string
+		volume float64
+	}
+	aggregates := make(map[string]aggregate)
+	for _, market := range eligibleSharedMarkets(snapshot) {
+		key := string(market.MarketType) + ":" + market.BaseAsset
+		item := aggregates[key]
+		item.marketType = market.MarketType
+		item.baseAsset = market.BaseAsset
+		item.volume += market.Volume24hUSDT
+		aggregates[key] = item
+	}
+	ranked := make([]aggregate, 0, len(aggregates))
+	for _, item := range aggregates {
+		ranked = append(ranked, item)
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].marketType != ranked[j].marketType {
+			return ranked[i].marketType < ranked[j].marketType
 		}
-		if markets[i].Exchange != markets[j].Exchange {
-			return markets[i].Exchange < markets[j].Exchange
+		if ranked[i].volume != ranked[j].volume {
+			return ranked[i].volume > ranked[j].volume
 		}
-		return markets[i].CanonSymbol < markets[j].CanonSymbol
+		return ranked[i].baseAsset < ranked[j].baseAsset
 	})
-	selected := make(map[string]bool)
-	counts := make(map[string]int)
-	for _, market := range markets {
-		route := market.Exchange + ":" + string(market.MarketType)
-		if counts[route] >= 20 {
+	selectedBases := make(map[string]bool)
+	counts := make(map[domain.MarketType]int)
+	for _, item := range ranked {
+		if counts[item.marketType] >= 20 {
 			continue
 		}
-		counts[route]++
-		selected[market.Exchange+":"+string(market.CanonSymbol)] = true
+		counts[item.marketType]++
+		selectedBases[string(item.marketType)+":"+item.baseAsset] = true
+	}
+	selected := make(map[string]bool)
+	for _, market := range eligibleSharedMarkets(snapshot) {
+		if selectedBases[string(market.MarketType)+":"+market.BaseAsset] {
+			selected[market.Exchange+":"+string(market.CanonSymbol)] = true
+		}
 	}
 	return selected
 }
@@ -270,7 +292,10 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 			hedgeSelected[exchange][market.CanonSymbol] = true
 		}
 	}
-	sem := make(chan struct{}, 4)
+	sems := make(map[string]chan struct{})
+	for exchange := range r.Adapters {
+		sems[exchange] = make(chan struct{}, 4)
+	}
 	for _, market := range eligibleSharedMarkets(registrySnapshot) {
 		key := market.Exchange + ":" + string(market.CanonSymbol)
 		if !selected[key] || hedgeSelected[market.Exchange][market.CanonSymbol] {
@@ -285,6 +310,7 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 			continue
 		}
 		market := market
+		sem := sems[market.Exchange]
 		go func() {
 			defer r.releaseTask(taskKey)
 			select {
