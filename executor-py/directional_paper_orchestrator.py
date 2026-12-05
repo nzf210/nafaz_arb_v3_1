@@ -34,6 +34,13 @@ class PaperDirectionalOrchestrator:
         self.runtime = runtime
         self.db_store = db_store
         self.risk_manager = risk_manager
+        # Lightweight test doubles may mirror the production store-backed risk
+        # coordinator. Production DirectionalRiskManager already owns db_store.
+        if getattr(self.risk_manager, "db_store", None) is None:
+            try:
+                self.risk_manager.db_store = db_store
+            except Exception:
+                pass
         self.market_type = market_type
         self.exchange = "paper"
         self.order_adapter = runtime.order_adapter(market_type)
