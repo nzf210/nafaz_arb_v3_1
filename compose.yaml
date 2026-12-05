@@ -57,7 +57,6 @@ services:
     restart: unless-stopped
 
   scanner:
-    profiles: ["hedge"]
     build:
       context: .
       dockerfile: Containerfile.scanner
@@ -70,6 +69,25 @@ services:
       DRY_RUN: ${DRY_RUN:-true}
       HTTPS_PROXY: ${HTTPS_PROXY:-}
       HTTP_PROXY: ${HTTP_PROXY:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  directional-scanner:
+    build:
+      context: .
+      dockerfile: Containerfile.directional-scanner
+    container_name: nafaz_directional_scanner
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      REDIS_ADDR: ${REDIS_ADDR:-127.0.0.1:6379}
+      REDIS_USERNAME: ${REDIS_USERNAME:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_TLS: ${REDIS_TLS:-false}
+      REDIS_TLS_SERVER_NAME: ${REDIS_TLS_SERVER_NAME:-}
     depends_on:
       redis:
         condition: service_healthy
