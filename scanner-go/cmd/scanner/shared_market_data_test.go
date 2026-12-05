@@ -72,7 +72,7 @@ func TestDirectionalUniverseContainsOnlyHedgeSelectedAssets(t *testing.T) {
 		}
 	}
 }
- 
+
 func TestSharedMarketEligibilityIsIndependentForSpotAndFutures(t *testing.T) {
 	registry, exchanges := sharedTestRegistry()
 	snapshot := buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli())
