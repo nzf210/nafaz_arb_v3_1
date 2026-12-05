@@ -289,6 +289,63 @@ class PaperDirectionalOrchestrator:
             if item.get("market_type") == self.market_type
             and item.get("exchange") == "paper"
         ]
+        # Risk and allocation reservations live in separate durable tables
+        # from position rows. Audit the complete account-wide set so a paper
+        # restart cannot silently retain orphaned budget or resume without it.
+        reservation_reader = getattr(
+            self.db_store, "directional_active_budget_reservations", None
+        )
+        if not callable(reservation_reader):
+            issues.append({
+                "type": "RISK_RESERVATION_AUDIT_UNAVAILABLE",
+                "reason": "durable active risk reservation audit is unavailable",
+            })
+        else:
+            try:
+                reservation_report = reservation_reader()
+                reservations = reservation_report.get("reservations", {})
+                incomplete = reservation_report.get("incomplete_position_ids", [])
+                all_open = self.db_store.load_open_directional_positions()
+                reserved_states = {
+                    PositionState.ENTRY_PENDING.value,
+                    PositionState.POSITION_OPEN.value,
+                    PositionState.PROTECTION_PENDING.value,
+                    PositionState.PROTECTED.value,
+                    PositionState.PARTIAL_EXIT.value,
+                    PositionState.TRAILING.value,
+                    PositionState.EXIT_PENDING.value,
+                    PositionState.EMERGENCY_EXIT.value,
+                }
+                expected_ids = {
+                    str(item.get("position_id"))
+                    for item in all_open
+                    if item.get("status") in reserved_states
+                }
+                active_ids = set(reservations)
+                for position_id in sorted(expected_ids - active_ids):
+                    issues.append({
+                        "type": "RISK_RESERVATION_MISSING",
+                        "position_id": position_id,
+                        "reason": "open lifecycle position has no active risk/allocation reservation",
+                    })
+                for position_id in sorted(active_ids - expected_ids):
+                    issues.append({
+                        "type": "ORPHAN_RISK_RESERVATION",
+                        "position_id": position_id,
+                        "reason": "active risk/allocation reservation has no matching open position",
+                    })
+                for position_id in incomplete:
+                    issues.append({
+                        "type": "RISK_RESERVATION_INCOMPLETE",
+                        "position_id": str(position_id),
+                        "reason": "risk and allocation reservation tables disagree",
+                    })
+            except Exception as exc:
+                issues.append({
+                    "type": "RISK_RESERVATION_AUDIT_FAILED",
+                    "reason": str(exc),
+                })
+
         seen_exposures = {}
         for position in open_positions:
             position_id = str(position.get("position_id"))
