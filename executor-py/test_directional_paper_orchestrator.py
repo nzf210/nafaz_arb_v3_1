@@ -12,6 +12,7 @@ class Store:
         self.events = []
         self.orders = []
         self.pnl_events = []
+        self.fail_stop_order = False
 
     def create_directional_position(self, position):
         if self.position is not None:
@@ -33,6 +34,8 @@ class Store:
         return True
 
     def upsert_directional_order(self, order):
+        if self.fail_stop_order and order.get("order_role") == "STOP_LOSS":
+            return False
         self.orders.append(order)
         return True
 
@@ -138,3 +141,46 @@ def test_paper_orchestrator_rejects_non_paper_market_and_live_exchange(tmp_path)
             group_budget_usdt=2.0, risk_amount_usdt=2.0,
             notional_usdt=100.0, client_order_id="live-refused",
         )
+
+
+
+def test_orchestrator_cancels_unrecorded_stop_and_emergency_closes_filled_entry(tmp_path):
+    runtime = PaperDirectionalRuntime(str(tmp_path / "stop-persist-failure.sqlite3"), {"BTC/USDT": 100.0})
+    store, risk, redis = Store(), Risk(), Redis()
+    store.fail_stop_order = True
+    orchestrator = PaperDirectionalOrchestrator(
+        runtime, store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+
+    result = orchestrator.open_from_signal(
+        {
+            "position_id": "paper-stop-persist-failure",
+            "risk_group_id": "paper-stop-persist-failure",
+            "strategy_type": "SPOT_LONG",
+            "market_type": "spot",
+            "symbol": "BTC/USDT",
+            "side": "LONG",
+            "risk_budget_usdt": 2.0,
+            "entry_price": 100.0,
+            "current_sl": 90.0,
+            "tp1_price": 108.0,
+            "tp2_price": 115.0,
+            "tp1_hit": False,
+            "trailing_active": False,
+            "realized_pnl_usdt": 0.0,
+            "exit_fee_usdt": 0.0,
+        },
+        quantity=1.0,
+        execution_plan=ExecutionPlan(True, "MARKET", "BUY", 1.0, None, "paper"),
+        group_budget_usdt=2.0,
+        risk_amount_usdt=2.0,
+        notional_usdt=100.0,
+        client_order_id="paper-stop-persist-failure-entry",
+    )
+
+    assert result["status"] == PositionState.CLOSED.value
+    assert result["emergency_exit"].status == "CLOSED"
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.0)
+    assert runtime.reconcile()["ready"] is True
+    assert risk.released == ["paper-stop-persist-failure"]
