@@ -94,3 +94,28 @@ def test_paper_runtime_fails_closed_when_persisted_stop_exceeds_exposure(tmp_pat
         runtime.submit_entry(
             "spot", "BTC/USDT", "buy", 0.01, _plan(), "must-not-enter"
         )
+
+
+def test_paper_runtime_halts_and_restores_last_commit_after_ledger_failure(tmp_path, monkeypatch):
+    database = str(tmp_path / "paper-write-failure.sqlite3")
+    runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100})
+    runtime.capture_spot_baseline("BTC/USDT")
+    committed_balance = runtime.spot_balance("BTC/USDT")
+    original_save = runtime.ledger.save
+
+    def fail_save(*_args, **_kwargs):
+        raise OSError("simulated disk write failure")
+
+    monkeypatch.setattr(runtime.ledger, "save", fail_save)
+    with pytest.raises(OSError, match="disk write failure"):
+        runtime.submit_entry(
+            "spot", "BTC/USDT", "buy", 0.1, _plan(), "not-committed"
+        )
+    with pytest.raises(RuntimeError, match="halted"):
+        runtime.process_bar("BTC/USDT", 100, 101, 99, 100)
+
+    monkeypatch.setattr(runtime.ledger, "save", original_save)
+    report = runtime.recover()
+    assert report["ready"] is True
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(committed_balance)
+    assert runtime.ledger.events()[-1]["event_type"] == "RUNTIME_RECOVERED"
