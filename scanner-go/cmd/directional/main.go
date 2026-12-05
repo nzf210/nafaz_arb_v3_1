@@ -37,7 +37,6 @@ func main() {
 	emaSlow := flag.Int("ema-slow", envInt("DIRECTIONAL_EMA_SLOW_PERIOD", 50), "4H screening EMA slow period; must match Python")
 	structureLookback := flag.Int("structure-lookback", envInt("DIRECTIONAL_STRUCTURE_LOOKBACK", 20), "minimum 1H history lookback")
 	volumeLookback := flag.Int("volume-lookback", envInt("DIRECTIONAL_VOLUME_LOOKBACK", 20), "minimum 15M history lookback")
-	minVolumeRatio := flag.Float64("minimum-volume-ratio", envFloat("DIRECTIONAL_MINIMUM_VOLUME_RATIO", 1.2), "screening volume threshold configuration")
 	maxSnapshotStaleness := flag.Duration("max-snapshot-staleness", envDuration("DIRECTIONAL_MAX_SNAPSHOT_STALENESS", 90*time.Second), "maximum Redis snapshot age")
 	maxCandleStaleness := flag.Duration("max-candle-staleness", envDuration("DIRECTIONAL_MAX_CANDLE_STALENESS", 0), "maximum candle age; zero uses two intervals")
 	candidateTTL := flag.Duration("candidate-ttl", envDuration("DIRECTIONAL_CANDIDATE_TTL", 20*time.Minute), "candidate lifetime")
@@ -49,7 +48,6 @@ func main() {
 	cfg := directional.DefaultConfig()
 	cfg.EMAFastPeriod, cfg.EMASlowPeriod = *emaFast, *emaSlow
 	cfg.StructureLookback, cfg.VolumeLookback = *structureLookback, *volumeLookback
-	cfg.MinimumVolumeRatio = *minVolumeRatio
 	cfg.MaxSnapshotStaleness, cfg.MaxCandleStaleness = *maxSnapshotStaleness, *maxCandleStaleness
 	cfg.CandidateTTL, cfg.MaxCandleGapIntervals = *candidateTTL, *maxCandleGap
 	if err := cfg.Validate(); err != nil { log.Fatalf("invalid Directional scanner configuration: %v", err) }
