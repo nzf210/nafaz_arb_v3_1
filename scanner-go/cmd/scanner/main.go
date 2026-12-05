@@ -485,21 +485,25 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	type target struct {
 		ad                 adapter.ExchangeAdapter
 		desc               domain.MarketDescriptor
-		hedgeEligible      bool
 		eligibleVenueCount int
 		eligibleExchanges  []string
 	}
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
 	matchRes := r.MatchMarkets()
-	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
-	for exchange, markets := range matchRes.PollingTargets {
-		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
-		for _, market := range markets {
-			hedgeSelected[exchange][market.CanonSymbol] = true
+	// MatchedBaseAssets is the Hedge route-matcher's selected asset universe.
+	// It is independent of profitability/funding rejection: Directional may
+	// analyze a selected asset even when Hedge has not published an arb signal.
+	hedgeSelectedBases := make(map[string]struct{}, len(matchRes.MatchedBaseAssets))
+	for _, base := range matchRes.MatchedBaseAssets {
+		if base = strings.TrimSpace(base); base != "" {
+			hedgeSelectedBases[base] = struct{}{}
 		}
 	}
 	var targets []target
 	for _, market := range eligibleSharedMarkets(registrySnapshot) {
+		if _, selectedByHedge := hedgeSelectedBases[market.BaseAsset]; !selectedByHedge {
+			continue
+		}
 		ad := r.Adapters[market.Exchange]
 		if ad == nil {
 			continue
@@ -509,7 +513,6 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		}
 		targets = append(targets, target{
 			ad: ad, desc: market.MarketDescriptor,
-			hedgeEligible:      hedgeSelected[market.Exchange][market.CanonSymbol],
 			eligibleVenueCount: market.EligibleVenueCount,
 			eligibleExchanges:  market.EligibleExchanges,
 		})
@@ -523,17 +526,8 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		}
 		return targets[i].desc.CanonSymbol < targets[j].desc.CanonSymbol
 	})
-	// Select a bounded common universe per market type, then include every
-	// eligible venue for each selected asset so venue comparisons are complete.
-	selectedKeys := selectedSharedMarketKeys(registrySnapshot)
-	selected := make([]target, 0, len(targets))
-	for _, candidate := range targets {
-		key := candidate.desc.Exchange + ":" + string(candidate.desc.CanonSymbol)
-		if selectedKeys[key] {
-			selected = append(selected, candidate)
-		}
-	}
-	targets = selected
+	// The Hedge matcher chooses the assets; once selected, retain every
+	// eligible venue/market type for those assets for Directional comparison.
 	type result struct {
 		opportunity directional.Opportunity
 		exchange    string
@@ -578,10 +572,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 					})
 				}
 			}
-			status, reason := "not_selected", "not_selected_by_hedge_route_matrix"
-			if item.hedgeEligible {
-				status, reason = "route_eligible", "selected_by_hedge_route_matrix"
-			}
+			status, reason := "route_eligible", "selected_by_hedge_route_matrix"
 			results <- result{opportunity: directional.Opportunity{
 				SchemaVersion: directional.SchemaVersion,
 				OpportunityID: item.desc.Exchange + ":" + string(item.desc.CanonSymbol),
@@ -623,9 +614,16 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		})
 	}
 	if len(pool) == 0 {
+		// Remove the previous active universe immediately when Hedge has no
+		// selected assets; do not let Directional reuse an obsolete pool until TTL.
+		if err := r.OpportunityStore.Del(ctx, directional.OpportunityPoolKey); err != nil {
+			logJSON("error", "clear empty directional opportunity pool failed", map[string]any{"error": err.Error()})
+			return
+		}
 		r.poolMu.Lock()
 		r.lastPoolPublishMs = nowMs
 		r.poolMu.Unlock()
+		logJSON("info", "directional opportunity pool cleared; hedge selected no eligible assets", map[string]any{"hedge_selected_base_assets": len(hedgeSelectedBases)})
 		return
 	}
 	raw, err := json.Marshal(pool)
@@ -651,7 +649,9 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	r.poolMu.Lock()
 	r.lastPoolPublishMs = time.Now().UnixMilli()
 	r.poolMu.Unlock()
-	logJSON("info", "directional opportunity pool refreshed", map[string]any{"opportunities": len(pool)})
+	logJSON("info", "directional opportunity pool refreshed", map[string]any{
+		"opportunities": len(pool), "hedge_selected_base_assets": len(hedgeSelectedBases),
+	})
 }
 
 func (r *Runner) minProfileVolume() float64 {
