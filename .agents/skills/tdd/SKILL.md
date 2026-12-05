@@ -7,6 +7,12 @@ description: "Test-driven development for features and bug fixes. Use when behav
 
 TDD is a red → green loop. Work in vertical slices: one behavior, one test, one minimal implementation, then repeat.
 
+## Workflow selection
+
+- For a straightforward defect with a deterministic reproduction, use this TDD workflow directly.
+- For a difficult, intermittent, or poorly understood defect, first use `.agents/skills/diagnosing-bugs/SKILL.md` to establish and minimize a reliable reproduction. Then return here for the regression-test/fix cycle.
+- Reuse the diagnosis reproduction as the regression test when it already covers the correct public seam; do not duplicate it.
+
 ## Before the loop
 
 1. Read `AGENTS.md`, relevant Nafaz skills, the domain glossary, applicable ADRs, and existing test conventions.

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# Configuration
 SSH_KEY="${HOME}/.ssh/github_actions_wch"
 SSH_PORT="3209"
 SSH_USER="deploy"
@@ -9,60 +8,48 @@ SSH_HOST="163.52.135.3"
 REMOTE_DIR="~/nafaz_arb_v3_1"
 PODMAN_COMPOSE="~/.venvs/podman-compose/bin/podman-compose"
 
-echo "=========================================="
-echo "🚀 Nafaz Arb v3.1 VPS Deployment Pipeline"
-echo "=========================================="
-
-# 1. Determine local branch and remote
-CURRENT_BRANCH=$(git branch --show-current)
-if [ -z "$CURRENT_BRANCH" ]; then
-    echo "❌ Error: Could not determine current git branch."
-    exit 1
+if [[ "${1:-}" != "--approve-deploy" || $# -ne 1 ]]; then
+  echo "Usage: $0 --approve-deploy"
+  echo "This deploy-only script requires explicit approval and never commits or pushes."
+  exit 2
 fi
 
-if git remote get-url v3 >/dev/null 2>&1; then
-    REMOTE_NAME="v3"
-elif git remote get-url origin >/dev/null 2>&1; then
-    REMOTE_NAME="origin"
-else
-    REMOTE_NAME=$(git remote | head -n 1)
+CURRENT_BRANCH="$(git branch --show-current)"
+if [[ -z "$CURRENT_BRANCH" ]]; then
+  echo "ERROR: Could not determine the current branch."
+  exit 1
 fi
 
-echo "📌 Local Branch : $CURRENT_BRANCH"
-echo "📌 Remote Target: $REMOTE_NAME"
-
-# 2. Handle commit if message is passed or changes exist
-COMMIT_MSG="$1"
-if [ -n "$COMMIT_MSG" ]; then
-    echo "📦 Staging and committing changes with message: '$COMMIT_MSG'..."
-    git add -A
-    git commit -m "$COMMIT_MSG" || echo "⚠️ No new changes to commit."
-elif [ -n "$(git status --porcelain)" ]; then
-    echo "⚠️ Warning: You have uncommitted changes in your working tree."
-    echo "👉 Tip: Pass a commit message: $0 \"Your commit message\""
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "ERROR: Working tree is not clean. Commit and push through separately approved actions first."
+  exit 1
 fi
 
-# 3. Push to remote
-echo "📤 Pushing branch '$CURRENT_BRANCH' to '$REMOTE_NAME'..."
-git push "$REMOTE_NAME" "$CURRENT_BRANCH"
+UPSTREAM="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)" || {
+  echo "ERROR: Current branch has no upstream. Refusing deployment."
+  exit 1
+}
+COUNTS="$(git rev-list --left-right --count "HEAD...$UPSTREAM")"
+AHEAD="$(awk '{print $1}' <<< "$COUNTS")"
+BEHIND="$(awk '{print $2}' <<< "$COUNTS")"
+if [[ "$AHEAD" != "0" || "$BEHIND" != "0" ]]; then
+  echo "ERROR: Local HEAD and upstream differ (ahead=$AHEAD, behind=$BEHIND). Refusing deployment."
+  exit 1
+fi
 
-# 4. SSH to VPS, pull, and run podman-compose
-echo "🌐 Connecting to VPS ($SSH_USER@$SSH_HOST:$SSH_PORT)..."
-ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" "bash -l -c '
-    set -e
-    echo \"📁 Switching to $REMOTE_DIR...\"
-    cd $REMOTE_DIR
+REVISION="$(git rev-parse HEAD)"
+echo "Deployment target: $CURRENT_BRANCH @ $REVISION"
+echo "Environment: production VPS $SSH_USER@$SSH_HOST:$SSH_PORT"
+echo "This operation will pull the approved upstream revision and rebuild/restart containers."
+read -r -p "Type 'DEPLOY $CURRENT_BRANCH' to continue: " CONFIRM
+if [[ "$CONFIRM" != "DEPLOY $CURRENT_BRANCH" ]]; then
+  echo "Deployment cancelled."
+  exit 1
+fi
 
-    echo \"📥 Pulling latest commits...\"
-    git pull
+echo "Connecting to VPS and deploying..."
+ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
+  "$SSH_USER@$SSH_HOST" \
+  "bash -l -c 'set -euo pipefail; cd $REMOTE_DIR; git pull --ff-only; $PODMAN_COMPOSE up -d --build; podman ps'"
 
-    echo \"🐳 Rebuilding & starting containers with podman-compose...\"
-    $PODMAN_COMPOSE up -d --build
-
-    echo \"🔍 Active containers:\"
-    podman ps
-'"
-
-echo "=========================================="
-echo "✅ Deployment completed successfully!"
-echo "=========================================="
+echo "Deployment command completed. Verify service logs and application health separately."

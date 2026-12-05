@@ -14,9 +14,9 @@ Use this workflow when requirements are ambiguous, the design has meaningful alt
 3. **Interview one decision at a time.** Lead with the recommended answer and a short reason. Ask a single focused question, then use the answer to choose the next branch. Prefer concrete scenarios and edge cases over abstract preference questions. Stop asking when remaining choices are low-impact or can safely follow existing conventions.
 4. **Cross-check the model.** Compare the user's explanation with implementation, tests, and Redis/API contracts. Surface contradictions explicitly. Do not silently rewrite product semantics.
 5. **Summarize before implementation.** State goals, non-goals, behavior, constraints, failure handling, acceptance criteria, and unresolved questions. Ask for confirmation if any unresolved choice could materially change product behavior or risk.
-6. **Record domain language.** When a term is resolved, update `GLOSSARY.md` (or the appropriate context glossary referenced by `GLOSSARY-MAP.md`) using [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md). Keep it free of implementation details.
-7. **Record decisions selectively.** Create an ADR only when a decision is hard to reverse, surprising without context, and the result of a genuine trade-off. Use [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md). Create docs lazily.
-8. **Completion.** The user has a concise confirmed design summary, each material term is recorded, and each qualifying architectural decision has an ADR. Only then proceed to implementation if requested.
+6. **Hand off domain records.** After the user confirms the design, invoke the `domain-modeling` workflow for glossary/ADR maintenance. Pass the settled terms and decisions; do not repeat the interview. The domain-modeling skill owns the actual glossary and ADR edits.
+7. **Record decisions selectively.** Create an ADR only when a decision is hard to reverse, surprising without context, and the result of a genuine trade-off. The domain-modeling workflow applies [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md). Create docs lazily.
+8. **Completion.** The user has a concise confirmed design summary and a clear record of domain-modeling hand-off. Only then proceed to implementation if requested.
 
 ## Nafaz-specific checks
 

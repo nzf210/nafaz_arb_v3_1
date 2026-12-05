@@ -5,7 +5,7 @@ description: "Evolve the domain language and record consequential architecture d
 
 # Domain Modeling
 
-Use this skill when domain terms are ambiguous or conflicting, when a domain concept changes, or when a consequential architectural decision needs to be recorded. Reading the glossary for context is a habit; this skill is for actively changing the domain model.
+Use this skill when domain terms are ambiguous or conflicting, when a domain concept changes, or when a consequential architectural decision needs to be recorded. Reading the glossary for context is a habit; this skill is for actively changing the domain model. When called by `grill-with-docs`, treat the confirmed design summary as the decision input; do not restart the requirement interview unless new implementation evidence exposes a material ambiguity.
 
 ## Repository layout
 
@@ -15,6 +15,12 @@ This repository currently appears to use a single repository-wide context unless
 - `GLOSSARY-MAP.md` only if multiple genuinely separate bounded contexts need independent glossaries.
 
 Create these files lazily when there is something resolved to record. Follow [GLOSSARY-FORMAT.md](GLOSSARY-FORMAT.md) and [ADR-FORMAT.md](ADR-FORMAT.md).
+
+## Responsibility boundary
+
+- `grill-with-docs` owns eliciting requirements, comparing design alternatives, and obtaining user confirmation.
+- This skill owns translating settled decisions into canonical domain language and justified ADRs.
+- If a term remains unsettled and changes behavior, return one focused clarification to the grilling workflow rather than independently running a second interview.
 
 ## Process
 

@@ -37,9 +37,11 @@ Generate 3–5 falsifiable, ranked hypotheses. For each, state what observation 
 
 Use debugger/REPL first, then targeted logs at boundaries that distinguish hypotheses. Change one variable at a time. Tag temporary logs with a unique prefix and remove them before completion. For performance issues, establish a measured baseline and profile before changing code.
 
-## 5. Fix and lock the regression
+## 5. Hand off to TDD and lock the regression
 
-Turn the minimized reproduction into a regression test at a seam that exercises the real failure chain. Observe it fail, apply the smallest fix, observe it pass, then rerun the original reproduction. If no correct test seam exists, record that architectural gap and explain the residual risk.
+This skill owns the investigation: a repeatable reproduction, minimized input, ranked hypotheses, and evidence for the supported root cause. Once that feedback loop is reliable, use `.agents/skills/tdd/SKILL.md` for the regression-test/fix cycle. Reuse the minimized reproduction as the TDD regression test when it already exercises the correct public seam; do not create a duplicate test. Observe the regression test fail, apply the smallest fix, observe it pass, then rerun the original reproduction. If no correct test seam exists, record that architectural gap and explain the residual risk.
+
+For a straightforward defect with an obvious, deterministic regression test, skip this extended diagnosis workflow and use TDD directly.
 
 ## 6. Cleanup and report
 

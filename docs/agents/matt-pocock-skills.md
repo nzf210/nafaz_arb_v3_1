@@ -20,7 +20,7 @@ This repository includes adapted engineering workflows based on [Matt Pocock's s
 - For Redis signal keys, payloads, TTL, deduplication, and expiry, also read `.github/skills/signal-redis-bus/SKILL.md`.
 - For paired execution, partial fills, unwind, reconciliation, and kill-switch behavior, also read `.github/skills/executor-watchdog/SKILL.md`.
 - For static analysis and quality gates, also read `.github/skills/sonarqube-code-quality/SKILL.md`.
-- Deployment is governed exclusively by `.agents/skills/vps-deploy/SKILL.md` and requires explicit user approval for each deployment action.
+- Use `.agents/skills/vps-deploy/SKILL.md` only when the user explicitly requests a deployment; code changes alone never trigger deployment.
 
 ## Shared rules
 
@@ -30,7 +30,15 @@ This repository includes adapted engineering workflows based on [Matt Pocock's s
 4. Keep changes narrow. Do not alter live exchange behavior, production configuration, credentials, or financial actions without explicit authorization.
 5. Never request, print, commit, or copy secrets, API keys, private keys, seed phrases, or `.env` contents. Use redacted output and `.env.example`.
 6. Run relevant tests and static checks when the environment permits; report commands and actual outcomes. If execution is unavailable, say so rather than claiming tests passed.
-7. Do not commit, push, merge, or deploy unless the user explicitly approves that action. The explicit approval must apply to the exact target branch/action; deployment always needs its own approval.
+7. Treat commit, push, merge, and production deployment as four separate gated actions. Each requires explicit approval for its exact target; approval for one never authorizes another. Never run an automatic release pipeline after code changes.
+
+## Skill boundaries and hand-offs
+
+- `grill-with-docs` owns requirement clarification and design confirmation. It may hand off to `domain-modeling` after decisions are settled; do not conduct a second interview.
+- `domain-modeling` owns canonical glossary and justified ADR maintenance. It does not independently reopen decisions already confirmed in the grilling workflow unless implementation evidence reveals a material contradiction.
+- `diagnosing-bugs` owns reproduction, minimization, and evidence-based root-cause investigation for difficult/intermittent defects. Once a reliable reproduction exists, hand off to `tdd` for the regression test and minimal fix. Reuse the same regression test where it serves both purposes; do not duplicate it.
+- `tdd` handles straightforward bugs directly. For difficult or intermittent bugs, start with diagnosis, then continue with TDD.
+- `code-review` and `research` are advisory workflows; neither grants permission to change code or perform release actions.
 
 ## Adaptations from the upstream skills
 
