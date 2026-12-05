@@ -3,7 +3,7 @@
 Fold parameters are supplied frozen by the caller. This module evaluates them
 on the fold's test window; it does not optimize parameters on test data.
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Mapping, Optional, Sequence, Tuple
 
 from directional_backtest import BacktestConfig, DirectionalBacktester
@@ -137,4 +137,75 @@ def run_walk_forward(
             frozen_regime_thresholds=asdict(fold.regime_thresholds),
             report=report,
         ))
+    return tuple(results)
+
+
+
+@dataclass(frozen=True)
+class ParameterSensitivityVariant:
+    variant_id: str
+    market_config: DirectionalMarketDataConfig
+    regime_thresholds: RegimeThresholds
+    backtest_config: BacktestConfig
+
+    def __post_init__(self):
+        if not self.variant_id.strip():
+            raise ValueError("sensitivity variant_id is required")
+
+
+@dataclass(frozen=True)
+class ParameterSensitivityResult:
+    variant_id: str
+    fold_results: Tuple[WalkForwardFoldResult, ...]
+
+
+def run_parameter_sensitivity(
+    *,
+    symbol: str,
+    market_type: str,
+    candles_4h: Sequence[Sequence[float]],
+    candles_1h: Sequence[Sequence[float]],
+    candles_15m: Sequence[Sequence[float]],
+    folds: Sequence[WalkForwardFold],
+    variants: Sequence[ParameterSensitivityVariant],
+    contract_multiplier: float = 1.0,
+    funding_rate_pct_by_15m_timestamp: Optional[Mapping[int, float]] = None,
+    cost_per_unit_provider=None,
+):
+    """Evaluate caller-supplied parameter variants on identical test folds.
+
+    This is a robustness comparison only. It does not select a winning variant
+    or optimize against the test windows.
+    """
+    if not variants:
+        raise ValueError("at least one parameter sensitivity variant is required")
+    ids = [variant.variant_id for variant in variants]
+    if len(set(ids)) != len(ids):
+        raise ValueError("parameter sensitivity variant IDs must be unique")
+    if not folds:
+        raise ValueError("at least one walk-forward fold is required")
+
+    results = []
+    for variant in variants:
+        variant_folds = [
+            replace(
+                fold,
+                market_config=variant.market_config,
+                regime_thresholds=variant.regime_thresholds,
+                backtest_config=variant.backtest_config,
+            )
+            for fold in folds
+        ]
+        fold_results = run_walk_forward(
+            symbol=symbol,
+            market_type=market_type,
+            candles_4h=candles_4h,
+            candles_1h=candles_1h,
+            candles_15m=candles_15m,
+            folds=variant_folds,
+            contract_multiplier=contract_multiplier,
+            funding_rate_pct_by_15m_timestamp=funding_rate_pct_by_15m_timestamp,
+            cost_per_unit_provider=cost_per_unit_provider,
+        )
+        results.append(ParameterSensitivityResult(variant.variant_id, fold_results))
     return tuple(results)
