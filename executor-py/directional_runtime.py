@@ -15,7 +15,8 @@ from directional_execution_provider import CCXTExecutionOptimizer
 from directional_exit_manager import DirectionalExitManager
 from directional_market_constraints import CCXTMarketConstraintsProvider
 from directional_market_data import (
-    CCXTDirectionalMarketDataProvider, RedisDirectionalMarketDataProvider, DirectionalMarketDataConfig,
+    CCXTDirectionalMarketDataProvider, RedisDirectionalMarketDataProvider,
+    RedisDirectionalExecutionMarketData, DirectionalMarketDataConfig,
 )
 from directional_order_executor import DirectionalOrderExecutor
 from directional_position_manager import DirectionalPositionManager
@@ -211,7 +212,17 @@ def build_directional_runtime(
                 passive_offset_ticks=int(urgency_cfg.get("passive_offset_ticks", 0)),
             )
 
+        shared_market_data = RedisDirectionalExecutionMarketData(
+            client, redis_client, exchange_name, market_type,
+            max_orderbook_age_ms=15_000,
+        )
         optimizer = CCXTExecutionOptimizer(
+            shared_market_data, urgency, execution_config_for,
+            orderbook_limit=int(indicators["orderbook_limit"]),
+            candle_limit_5m=int(indicators["candle_limit_5m"]),
+            max_candle_staleness_intervals=float(indicators.get("max_candle_staleness_intervals", 2.0)),
+        )
+        preflight_optimizer = CCXTExecutionOptimizer(
             client, urgency, execution_config_for,
             orderbook_limit=int(indicators["orderbook_limit"]),
             candle_limit_5m=int(indicators["candle_limit_5m"]),
@@ -222,6 +233,7 @@ def build_directional_runtime(
             "exchange_name": exchange_name,
             "market_type": market_type,
             "execution_optimizer": optimizer,
+            "execution_preflight_optimizer": preflight_optimizer,
             "order_executor": order_executor,
         }
 
