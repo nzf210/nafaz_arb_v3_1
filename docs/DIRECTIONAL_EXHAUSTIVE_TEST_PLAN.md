@@ -316,3 +316,33 @@ Known scope limits at the time this matrix was authored:
 | DGO-015 | Long-running scanner process | Soak test verifies bounded memory, goroutines, connections, and stable metrics |
 
 DGO-001 through DGO-009 have unit/contract coverage added in the Directional branch; Redis-backed atomic claim and authenticated RESP behavior are covered by CI tests. TLS certificate failure, Redis HA/failover, DGO-013 load testing, and DGO-015 soak testing still require dedicated infrastructure evidence. Do not mark those blocked scenarios PASS based only on unit tests.
+
+
+### N. Shared Hedge-scanner market-data contract
+
+| ID | Required scenario | Expected result |
+|---|---|---|
+| SHARED-001 | Market discovery refresh cadence | Registry refreshes every 15 minutes; active/delisted markets are reflected |
+| SHARED-002 | OHLCV producer cadence | 4H/1H/15M/5M snapshots refresh every 60 seconds |
+| SHARED-003 | Hedge route orderbook freshness | Existing Hedge fast polling and 2.5-second freshness contract are unchanged |
+| SHARED-004 | Additional Directional common-market orderbooks | Same Hedge scanner adapters refresh non-Hedge common markets every 10 seconds |
+| SHARED-005 | Redis orderbook publication | Shared books publish every 5 seconds with 15-second TTL and timestamp checks |
+| SHARED-006 | Spot eligibility | A Spot pair is eligible only when active on at least two healthy CEXs |
+| SHARED-007 | Futures eligibility | A linear USDT-settled Futures contract is eligible only when active on at least two CEXs; Spot availability cannot satisfy Futures eligibility |
+| SHARED-008 | Symbol/contract mapping | Raw market ID, canonical symbol, market type, quote/settlement, and contract properties must agree |
+| SHARED-009 | Common-universe selection | Top 20 common assets per market type are ranked by aggregated venue volume, and every eligible venue for each selected asset is published |
+| SHARED-010 | One venue has stale/missing orderbook or OHLCV | That venue is rejected; fewer than two execution-ready venues means no new entry |
+| SHARED-011 | Different venue signal-candle timestamps | Do not combine venues with mismatched signal candles; no entry |
+| SHARED-012 | Shared Redis schema, malformed JSON, wrong symbol/venue/type | Consumer rejects the snapshot and fails closed |
+| SHARED-013 | Venue ranking | Compare fees, spread, estimated slippage, orderbook depth, and executable price from shared scanner snapshots |
+| SHARED-014 | Live pre-order validation | Refresh the selected CEX's live 5M candles and orderbook; reject if freshness, chase, spread, slippage, or depth rules fail |
+| SHARED-015 | Selected venue preflight/order failure | No automatic fallback to another CEX for the same signal attempt |
+| SHARED-016 | Automatic Futures routing | At least two active linear USDT Futures venues, explicit per-venue balance params, and same signal-candle timestamp are required |
+| SHARED-017 | Redis outage or expired TTL | Missing shared data blocks new entries; no direct market-data collector fallback is started |
+| SHARED-018 | Container startup | Default Compose starts the shared Hedge scanner and analysis-only Directional scanner; Directional order entry remains disabled by default |
+
+The shared market-data source is the Hedge scanner only. Directional consumes
+its Redis snapshots but does not consume Hedge arbitrage signals, route
+decisions, or strategy-specific rejection outcomes. Live CCXT access remains
+limited to the selected venue's final pre-order validation and account/order/
+position/protection operations that require live exchange state.
