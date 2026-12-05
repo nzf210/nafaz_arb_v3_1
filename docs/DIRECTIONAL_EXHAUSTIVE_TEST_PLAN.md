@@ -293,3 +293,26 @@ Known scope limits at the time this matrix was authored:
 - Automatic Futures SHORT child-hedge orchestration is deferred in v1.
 - Exchange sandbox orders, venue-specific margin behavior, and long-duration paper trading have not been evidenced.
 - This document defines required coverage; it does not mark unexecuted cases as passing.
+
+
+### N. Enterprise Directional scanner hardening
+
+| ID | Required scenario | Expected result |
+|---|---|---|
+| DGO-001 | Opportunity Pool schema missing, unknown, or incompatible | Go scanner rejects input; Python rejects unsupported snapshot schema |
+| DGO-002 | Candidate schema/stage missing or Python-validation flag false | Python refuses candidate before strategy evaluation |
+| DGO-003 | Go/Python EMA screening periods differ | Python rejects candidate with explicit config-mismatch reason |
+| DGO-004 | Candidate generated in future, expired, or TTL beyond contract | Python rejects; Go configuration refuses TTL above 30 minutes |
+| DGO-005 | Two or more Go scanner replicas claim the same candidate | Redis SET NX PX permits one durable candidate claim |
+| DGO-006 | Pub/Sub notification fails after durable latest-candidate write | Candidate remains available through latest-key polling; notification failure is counted |
+| DGO-007 | Oversized, null, malformed, or excessive Opportunity Pool | Scanner fails closed within bounded payload/count limits |
+| DGO-008 | Duplicate, malformed, stale, future, or gapped OHLCV candles | Scanner rejects the affected opportunity with a stable reason code |
+| DGO-009 | Redis ACL authentication succeeds/fails | Correct AUTH handshake; failure prevents scanning and does not leak credentials |
+| DGO-010 | Redis TLS enabled with invalid certificate/server name | Connection fails closed; no insecure TLS bypass |
+| DGO-011 | Redis unavailable or scan timeout occurs | Bounded exponential backoff, degraded health status, no fabricated candidate |
+| DGO-012 | Candidate pool contains Hedge route-selected and not-selected markets | Hedge strategy disposition remains metadata; shared safety/data-quality gates still apply |
+| DGO-013 | 60-market multi-venue pool under sustained refresh | Bounded concurrency, fair route coverage, measured latency and memory |
+| DGO-014 | Redis restart, failover, or network partition | Stale pool/candidate expiry enforced; recovery and duplicate behavior verified |
+| DGO-015 | Long-running scanner process | Soak test verifies bounded memory, goroutines, connections, and stable metrics |
+
+DGO-001 through DGO-009 have unit/contract coverage added in the Directional branch; Redis-backed atomic claim and authenticated RESP behavior are covered by CI tests. TLS certificate failure, Redis HA/failover, DGO-013 load testing, and DGO-015 soak testing still require dedicated infrastructure evidence. Do not mark those blocked scenarios PASS based only on unit tests.
