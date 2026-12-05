@@ -123,7 +123,27 @@ class PaperDirectionalBroker:
                 continue
             raw_exit = min(open_, stop.trigger_price) if stop.side.lower() == "sell" else max(open_, stop.trigger_price)
             position_side = "LONG" if stop.side.lower() == "sell" else "SHORT"
-            self._apply_close(symbol, position_side, stop.quantity, raw_exit)
+            close_side, fill_price = self._apply_close(
+                symbol, position_side, stop.quantity, raw_exit
+            )
+            self._record_order(PaperOrder(
+                order_id=stop.order_id,
+                symbol=symbol,
+                side=close_side,
+                order_type="stop_market",
+                requested_quantity=stop.quantity,
+                filled_quantity=stop.quantity,
+                average_price=fill_price,
+                status="closed",
+                client_order_id=f"stop:{stop.order_id}",
+                raw_response={
+                    "id": stop.order_id, "symbol": symbol,
+                    "side": close_side, "type": "stop_market",
+                    "amount": stop.quantity, "filled": stop.quantity,
+                    "average": fill_price, "status": "closed",
+                    "trigger_price": stop.trigger_price, "paper": True,
+                },
+            ))
             updated = NormalizedProtectiveOrder(
                 order_id=stop.order_id, symbol=stop.symbol, order_type=stop.order_type,
                 side=stop.side, quantity=stop.quantity, trigger_price=stop.trigger_price,
@@ -274,9 +294,13 @@ class PaperDirectionalOrderAdapter:
             if position_side.upper() != "SHORT":
                 raise ValueError("linear perpetual paper adapter only closes SHORT positions")
             owned = self.broker.short_quantity(symbol)
+        if quantity is not None and (
+            not math.isfinite(quantity) or quantity <= 0
+        ):
+            raise ValueError("paper close quantity must be finite and > 0")
         if owned <= 1e-9:
             return None, True
-        close_qty = min(owned, quantity) if quantity else owned
+        close_qty = min(owned, quantity) if quantity is not None else owned
         close_side, price = self.broker._apply_close(
             symbol, position_side, close_qty, self.broker.mark_price(symbol)
         )
