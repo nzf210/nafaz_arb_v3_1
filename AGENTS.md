@@ -37,3 +37,10 @@ Whenever fixes, improvements, or code modifications are completed in this reposi
      ```
 
 For complete details or one-command deployment, use the `vps-deploy` skill or run `.agents/skills/vps-deploy/scripts/deploy.sh`.
+
+
+## Agent Skills
+
+Engineering workflows are available under `.agents/skills/`. Use the routing guide in [docs/agents/matt-pocock-skills.md](docs/agents/matt-pocock-skills.md) to select the relevant skill for design clarification, TDD, bug diagnosis, code review, domain modeling, or research. Read the selected skill's `SKILL.md` and its linked references before applying it.
+
+These skills supplement (and never override) the repository rules above and the Nafaz-specific skills under `.github/skills/`. For trading/execution behavior, Redis contracts, CEX adapters, watchdogs, code quality, or deployment, load the corresponding Nafaz skill as well. When guidance conflicts, preserve safety constraints and actual implementation truth; surface material product-behavior conflicts to the user before changing behavior.
