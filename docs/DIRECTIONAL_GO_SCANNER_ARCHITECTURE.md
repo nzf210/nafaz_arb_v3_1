@@ -67,12 +67,14 @@ not sufficient to infer a different market type. Inverse or non-USDT-settled
 contracts are not treated as linear USDT Futures.
 
 A shared market-registry record includes the eligible venue count and sorted
-eligible exchange names. Each published opportunity and orderbook snapshot
-carries the same eligibility metadata. Directional fails closed if its source
-snapshot does not show at least two eligible venues for that market type.
-At runtime, at least two venues must also pass the active-contract, explicit
-balance-parameter, fresh-orderbook, execution-cost, and same-signal-candle
-checks before one venue can be selected. A registry count alone is not enough.
+eligible exchange names. The OHLCV pool includes every active venue/market
+record for Hedge-selected assets, including a one-venue record, so the Go
+Directional scanner can still screen and predict direction for that asset.
+The venue count is carried as metadata. The Python execution path fails closed
+unless at least two venues for the same market type pass active-contract,
+explicit balance-parameter, fresh-orderbook, execution-cost, and
+same-signal-candle checks before one venue can be selected. A registry count
+alone is not enough.
 
 ## Redis contract
 
