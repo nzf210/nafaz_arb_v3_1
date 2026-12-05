@@ -46,6 +46,7 @@ def test_directional_runtime_requires_postgres(monkeypatch):
 def test_directional_runtime_refuses_start_when_cex_sandbox_is_not_true(
     monkeypatch, sandbox_value
 ):
+    monkeypatch.delenv("DIRECTIONAL_LIVE_CONFIRMED", raising=False)
     monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {"enabled": True})
     monkeypatch.setattr(
         main,
@@ -57,8 +58,74 @@ def test_directional_runtime_refuses_start_when_cex_sandbox_is_not_true(
     else:
         monkeypatch.setenv("CEX_SANDBOX", sandbox_value)
 
-    with pytest.raises(RuntimeError, match="CEX_SANDBOX=true"):
+    with pytest.raises(RuntimeError, match="DIRECTIONAL_LIVE_CONFIRMED=true"):
         main.start_directional_runtime(object(), object(), {}, False)
+
+
+@pytest.mark.parametrize("live_confirmed", [None, "false", "0", "no", "off"])
+def test_directional_runtime_refuses_live_endpoints_without_confirmation(
+    monkeypatch, live_confirmed
+):
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
+        "enabled": True,
+        "exchanges": {"spot_long": "okx", "futures_short": "mexc"},
+    })
+    monkeypatch.setenv("CEX_SANDBOX", "false")
+    if live_confirmed is None:
+        monkeypatch.delenv("DIRECTIONAL_LIVE_CONFIRMED", raising=False)
+    else:
+        monkeypatch.setenv("DIRECTIONAL_LIVE_CONFIRMED", live_confirmed)
+    monkeypatch.setattr(
+        main,
+        "build_directional_runtime",
+        lambda *a: pytest.fail("must fail closed before runtime construction"),
+    )
+
+    with pytest.raises(RuntimeError, match="DIRECTIONAL_LIVE_CONFIRMED=true"):
+        main.start_directional_runtime(
+            object(), object(), {"okx": object(), "mexc": object()}, False
+        )
+
+
+def test_directional_runtime_starts_with_confirmed_live_endpoints(monkeypatch):
+    runtime = FakeRuntime()
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
+        "enabled": True,
+        "exchanges": {"spot_long": "okx", "futures_short": "mexc"},
+    })
+    monkeypatch.setenv("CEX_SANDBOX", "false")
+    monkeypatch.setenv("DIRECTIONAL_LIVE_CONFIRMED", "true")
+    monkeypatch.setattr(main, "build_directional_runtime", lambda *a: runtime)
+
+    result = main.start_directional_runtime(
+        object(), object(), {"okx": object(), "mexc": object()}, False
+    )
+
+    assert result is runtime
+    assert runtime.started is True
+
+
+def test_main_requires_live_confirmation_before_creating_exchange_clients(monkeypatch):
+    class FakeRedis:
+        @classmethod
+        def from_url(cls, *args, **kwargs):
+            return cls()
+
+    monkeypatch.setattr(main.redis.Redis, "from_url", FakeRedis.from_url)
+    monkeypatch.setattr(main, "PostgresStore", lambda _dsn: None)
+    monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {"enabled": True})
+    monkeypatch.setattr(
+        main,
+        "build_ccxt_exchanges",
+        lambda **kwargs: pytest.fail("must reject live mode before creating exchange clients"),
+    )
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setenv("CEX_SANDBOX", "false")
+    monkeypatch.delenv("DIRECTIONAL_LIVE_CONFIRMED", raising=False)
+
+    with pytest.raises(RuntimeError, match="DIRECTIONAL_LIVE_CONFIRMED=true"):
+        main.main([])
 
 
 def test_directional_runtime_refuses_when_configured_exchange_client_is_missing(
@@ -89,6 +156,7 @@ def test_directional_runtime_is_started_when_explicitly_enabled_live(monkeypatch
         "enabled": True, "exchanges": {"spot_long": "okx", "futures_short": "okx"}
     })
     monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.delenv("DIRECTIONAL_LIVE_CONFIRMED", raising=False)
     monkeypatch.setattr(main, "build_directional_runtime", lambda *a: runtime)
     result = main.start_directional_runtime(object(), object(), {"okx": object()}, False)
     assert result is runtime
@@ -167,7 +235,14 @@ def test_build_ccxt_exchanges_uses_sandbox_and_skips_missing_credentials(monkeyp
     assert all(client.params["enableRateLimit"] is True for client in created)
 
 
-def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
+@pytest.mark.parametrize(
+    ("sandbox", "live_confirmed"),
+    [("true", None), ("false", "true")],
+    ids=["sandbox", "explicit-live"],
+)
+def test_main_stops_directional_workers_on_keyboard_interrupt(
+    monkeypatch, sandbox, live_confirmed
+):
     class FakePubsub:
         def subscribe(self, channel):
             self.channel = channel
@@ -219,10 +294,15 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(monkeypatch):
     runtime = FakeRuntime()
     monkeypatch.setattr(main.redis.Redis, "from_url", FakeRedis.from_url)
     monkeypatch.setattr(main, "PostgresStore", lambda dsn: None)
+    monkeypatch.setattr(main, "build_ccxt_exchanges", lambda **kwargs: {})
     monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
         "enabled": True, "exchanges": {"spot_long": "okx", "futures_short": "okx"}
     })
-    monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.setenv("CEX_SANDBOX", sandbox)
+    if live_confirmed is None:
+        monkeypatch.delenv("DIRECTIONAL_LIVE_CONFIRMED", raising=False)
+    else:
+        monkeypatch.setenv("DIRECTIONAL_LIVE_CONFIRMED", live_confirmed)
     monkeypatch.setattr(main.time, "sleep", lambda _seconds: (_ for _ in ()).throw(KeyboardInterrupt()))
     monkeypatch.setattr(main, "start_directional_runtime", lambda *a: runtime)
     def forbidden_arbitrage_constructor(**kwargs):

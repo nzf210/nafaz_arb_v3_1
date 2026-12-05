@@ -145,7 +145,7 @@ def start_directional_runtime(
     dry_run: bool,
     config: Optional[Dict[str, Any]] = None,
 ):
-    """Start opt-in directional workers only after a mandatory sandbox preflight."""
+    """Start directional workers only after sandbox or explicit live confirmation."""
     if config is None:
         config_path = os.getenv("DIRECTIONAL_CONFIG_PATH", "configs/directional_v1.yaml")
         enabled_override = _env_bool_optional("DIRECTIONAL_TRADING_ENABLED")
@@ -160,8 +160,13 @@ def start_directional_runtime(
             "Directional Trading requires DRY_RUN=false for exchange sandbox order simulation; "
             "DRY_RUN=true is not a substitute for exchange sandbox mode"
         )
-    if not _env_bool("CEX_SANDBOX", False):
-        raise RuntimeError("Directional Trading requires CEX_SANDBOX=true; production endpoints are forbidden")
+    if not _env_bool("CEX_SANDBOX", False) and not _env_bool(
+        "DIRECTIONAL_LIVE_CONFIRMED", False
+    ):
+        raise RuntimeError(
+            "Directional Trading requires CEX_SANDBOX=true or "
+            "DIRECTIONAL_LIVE_CONFIRMED=true for live endpoints"
+        )
     futures_exchange = str(config["exchanges"]["futures_short"])
     auto_futures = futures_exchange.lower() == "auto"
     if not auto_futures and futures_exchange not in exchanges:
@@ -210,7 +215,15 @@ def main(argv: Optional[list[str]] = None) -> None:
     enabled_override = _env_bool_optional("DIRECTIONAL_TRADING_ENABLED")
     directional_config = load_directional_config(config_path, enabled_override=enabled_override)
     if directional_config.get("enabled") and not _env_bool("CEX_SANDBOX", False):
-        raise RuntimeError("Directional Trading is enabled but CEX_SANDBOX is not true; refusing to initialize exchange clients")
+        if not _env_bool("DIRECTIONAL_LIVE_CONFIRMED", False):
+            raise RuntimeError(
+                "Directional Trading is enabled but CEX_SANDBOX is not true; "
+                "set DIRECTIONAL_LIVE_CONFIRMED=true to run on live endpoints"
+            )
+        logger.warning(
+            "Directional Trading explicitly confirmed for LIVE exchange endpoints "
+            "(CEX_SANDBOX=false)"
+        )
 
     exchanges = {} if dry_run else build_ccxt_exchanges(load_markets=True, redis_client=redis_client)
     directional_runtime = start_directional_runtime(
