@@ -194,3 +194,29 @@ def test_redis_directional_provider_rejects_legacy_or_untrusted_candidate_schema
     result = provider.evaluate("BTC/USDT")
     assert result.signal is None
     assert result.reason == "go_directional_candidate_schema_or_stage_invalid"
+
+
+
+def test_redis_directional_provider_rejects_go_python_screening_ema_mismatch():
+    import json
+
+    class FakeRedis:
+        def get(self, key):
+            return json.dumps({
+                "schema_version": "directional.v1",
+                "stage": "market_screen",
+                "requires_python_validation": True,
+                "screening_ema_fast_period": 9,
+                "screening_ema_slow_period": 10,
+                "exchange": "okx",
+                "symbol": "BTC/USDT",
+                "market_type": "spot",
+            })
+
+    provider = RedisDirectionalMarketDataProvider(
+        FakeExchange(), FakeRedis(), "okx", "spot",
+        RegimeThresholds(10, 15, 25, 10), _config(),
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is None
+    assert result.reason == "go_directional_candidate_screening_config_mismatch"
