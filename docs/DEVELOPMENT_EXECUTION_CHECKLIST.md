@@ -108,3 +108,36 @@ Coverage values below are from the GitHub Actions coverage artifacts generated f
 | Python executor | Source branch coverage | 61.79% |
 
 **Status rule:** a checkbox is marked complete only after code/test evidence exists. A green CI run does not establish live-exchange, production PostgreSQL, or VPS correctness.
+
+
+## Directional shared market-data integration
+
+Implementation is confined to \`feat/directional-trading-v1\`. The Hedge Go
+scanner is reused only as the shared market-data producer; Directional does
+not consume Hedge arbitrage signals or strategy decisions.
+
+- [x] Publish a cross-CEX market registry with independent Spot and linear
+  Futures eligibility metadata.
+- [x] Publish normalized shared orderbooks and best-bid/ask-derived price
+  references from the Hedge scanner's StateStore.
+- [x] Preserve Hedge's existing fast orderbook polling and add a bounded
+  10-second refresh for additional Directional common markets.
+- [x] Refresh the market registry every 15 minutes and OHLCV opportunity
+  snapshots every 60 seconds.
+- [x] Publish shared orderbooks every 5 seconds with a 15-second TTL.
+- [x] Rank a common top-20 universe per market type and include every eligible
+  venue for each selected asset.
+- [x] Make Directional compare Spot and Futures venues independently and
+  require at least two execution-ready venues with matching signal-candle
+  timestamps.
+- [x] Use shared scanner orderbooks/5M candles for venue ranking and refresh
+  the selected venue live before order submission.
+- [x] Reject the selected venue on failed live preflight without trying a
+  second venue for the same signal attempt.
+- [x] Add automatic multi-venue Futures contract and per-venue balance-route
+  validation.
+- [x] Start the shared scanner and analysis-only Directional scanner in the
+  default Compose stack; keep Directional order entry disabled by default.
+- [ ] Obtain a green full Go/Python CI run for the final branch head.
+- [ ] Complete Redis failure, rate-limit, exchange-contract, and sandbox soak
+  tests before any production release decision.
