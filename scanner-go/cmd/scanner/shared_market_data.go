@@ -236,6 +236,7 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 	type aggregate struct {
 		marketType domain.MarketType
 		baseAsset string
+		quoteAsset string
 		volume float64
 	}
 	aggregates := make(map[string]aggregate)
@@ -244,6 +245,7 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 		item := aggregates[key]
 		item.marketType = market.MarketType
 		item.baseAsset = market.BaseAsset
+		item.quoteAsset = market.QuoteAsset
 		item.volume += market.Volume24hUSDT
 		aggregates[key] = item
 	}
