@@ -127,13 +127,17 @@ active market availability, healthy configured CEXs, and enabled Hedge route
 policies, not on funding/basis profitability. For each selected base, the
 producer publishes active Spot and linear USDT Futures records for every
 available venue, including a single-venue record for analysis. Directional must
-not add an independent top-volume asset universe. The Python execution path
-still requires two eligible venues of the same market type before an entry.
-At runtime, at least two venues must also have explicit per-venue
-`risk.balance_params`, fresh shared books, valid market constraints, and the
-same signal-candle timestamp. The template uses `spot_long: auto` and
-`futures_short: auto`; fixed single-venue routes do not satisfy the
-multi-venue execution requirement.
+not add an independent top-volume asset universe or repeat Hedge's venue-count
+eligibility check. The current entry strategy separately requires at least two
+independently configured venue candidates of the same market type to produce
+the same directional signal on the same candle before selecting one route for
+execution. Each candidate must also have explicit per-venue
+`risk.balance_params`, a fresh shared orderbook, and valid market constraints.
+This synchronized-signal requirement is a strategy-correctness and execution
+safety check, not a second Hedge eligibility decision. A single-venue market
+can be analyzed but cannot independently satisfy the current multi-venue
+entry confirmation. The template uses `spot_long: auto` and
+`futures_short: auto`.
 
 With `universe_mode: hedge_shared`, Python derives base assets and canonical
 Spot/Futures symbols only from the current active pool published for Hedge
