@@ -77,3 +77,34 @@ func TestEvaluateRejectsMissingClosedCandles(t *testing.T) {
 		t.Fatalf("expected missing 15m history rejection, got=%#v reason=%s", got, reason)
 	}
 }
+
+func TestEvaluateIsScreeningOnlyAndDoesNotDuplicatePythonEntryRules(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	op := validOpportunity(now)
+	// Deliberately remove the old Go-only breakout and volume triggers. A valid
+	// Python strategy setup must not be lost due to a stricter duplicate screen.
+	last15m := &op.MarketData.Candles["15m"][len(op.MarketData.Candles["15m"])-1]
+	last15m.Volume = 1
+	got, reason := (Evaluator{Config: DefaultConfig()}).Evaluate(op, now)
+	if reason != "" || got == nil { t.Fatalf("expected coarse market candidate, got=%#v reason=%s", got, reason) }
+	if got.Stage != "market_screen" || !got.RequiresPythonValidation {
+		t.Fatalf("candidate must be marked as screening-only: %#v", got)
+	}
+}
+
+func TestEvaluateRejectsLargeCandleGap(t *testing.T) {
+	now := time.UnixMilli(1_800_000_000_000)
+	op := validOpportunity(now)
+	candles := op.MarketData.Candles["1h"]
+	candles[10].TimestampMs += int64(5 * time.Hour / time.Millisecond)
+	op.MarketData.Candles["1h"] = candles
+	if got, reason := (Evaluator{Config: DefaultConfig()}).Evaluate(op, now); got != nil || reason != "1h_candle_history_gap_detected" {
+		t.Fatalf("expected gap rejection, got=%#v reason=%s", got, reason)
+	}
+}
+
+func TestEMAUsesSMASeedLikePython(t *testing.T) {
+	if got := ema([]float64{1, 2, 3, 4}, 3); got != 3 {
+		t.Fatalf("expected SMA-seeded EMA 3, got %v", got)
+	}
+}
