@@ -90,14 +90,25 @@ alone is not enough.
 | \`directional:candidate:{id}\` | Durable idempotent candidate record | Candidate TTL |
 | \`directional:candidate:latest:{exchange}:{symbol}\` | Authoritative latest candidate for Python polling | Candidate TTL |
 
-The OHLCV opportunity schema remains \`directional.v1\`. It contains closed
-4H/1H/15M/5M candles, source exchange and canonical symbol, snapshot timestamp,
-Hedge route-selection metadata and eligible venue count/names. Every record
-in the active pool must belong to a base asset in Hedge's current
-`MatchedBaseAssets` set. Hedge funding/basis profitability rejection is never
-a Directional exclusion reason. Python follows this active Hedge-selected pool
-in mandatory `hedge_shared` mode. Static `configured` universes and
-per-symbol route overrides are rejected by the enabled runtime.
+The active universe key is a single `directional.universe.v1` envelope
+containing `version`, `generated_at_ms`, `status`, `market_count`, and an
+`assets` object keyed by base asset. Each `assets[BASE]` value is a list of
+the existing `directional.v1` market records, preserving each exchange,
+canonical symbol, market type, snapshot timestamp, and closed 4H/1H/15M/5M
+candles. This groups the selected universe without collapsing distinct venue
+or market records. The Go Directional scanner validates the envelope and
+flattens the market records for strategy evaluation; Python derives its asset
+and route list from the same grouped snapshot.
+
+The producer publishes the complete envelope with one Redis SET+TTL operation,
+so consumers never observe a partially assembled universe. Empty or failed
+universe construction clears the active key. Per-market
+`directional:opportunity:{exchange}:{symbol}` keys remain as data lookups for
+Python's venue-specific preflight; they are not a second asset-universe
+authority. Every record in the active envelope must belong to a base asset in
+Hedge's current `MatchedBaseAssets` set. Hedge funding/basis profitability
+rejection is never a Directional exclusion reason. Static `configured`
+universes and per-symbol route overrides are rejected by the enabled runtime.
 
 ## Cadence and bounded load
 
