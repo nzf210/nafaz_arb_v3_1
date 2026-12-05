@@ -298,20 +298,37 @@ class RedisDirectionalMarketDataProvider:
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8")
             candidate = json.loads(raw)
+            if candidate.get("schema_version") != "directional.v1" or (
+                candidate.get("stage") != "market_screen"
+                or candidate.get("requires_python_validation") is not True
+            ):
+                return SignalEvaluation(None, "go_directional_candidate_schema_or_stage_invalid")
             if candidate.get("exchange") != self.exchange_name or candidate.get("symbol") != symbol:
                 return SignalEvaluation(None, "go_directional_candidate_identity_mismatch")
             if candidate.get("market_type") != self.market_type:
                 return SignalEvaluation(None, "go_directional_candidate_market_type_mismatch")
             now_ms = int(self.clock_ms())
-            if int(candidate.get("expires_at_ms", 0)) <= now_ms:
-                return SignalEvaluation(None, "go_directional_candidate_expired")
+            generated_at_ms = int(candidate.get("generated_at_ms", 0))
+            expires_at_ms = int(candidate.get("expires_at_ms", 0))
+            signal_timestamp_ms = int(candidate.get("signal_timestamp_ms", 0))
+            if generated_at_ms <= 0 or generated_at_ms > now_ms + 1000 or (
+                expires_at_ms <= now_ms or expires_at_ms <= generated_at_ms
+                or expires_at_ms - generated_at_ms > 30 * 60 * 1000
+            ):
+                return SignalEvaluation(None, "go_directional_candidate_expired_or_invalid_time")
+            if signal_timestamp_ms <= 0:
+                return SignalEvaluation(None, "go_directional_candidate_timestamp_invalid")
             snapshot = self.entry_provider.exchange._snapshot(symbol)
+            if snapshot.get("market_type") != self.market_type:
+                return SignalEvaluation(None, "go_directional_snapshot_market_type_mismatch")
+            if snapshot.get("opportunity_id") != candidate.get("opportunity_id"):
+                return SignalEvaluation(None, "go_directional_snapshot_opportunity_mismatch")
             candles_15m = snapshot.get("market_data", {}).get("candles", {}).get("15m", [])
             closed_15m = [row for row in candles_15m if row.get("closed")]
             if not closed_15m:
                 return SignalEvaluation(None, "go_directional_candidate_snapshot_missing_15m")
             latest_15m = max(closed_15m, key=lambda row: int(row.get("timestamp_ms", 0)))
-            if int(latest_15m.get("timestamp_ms", 0)) != int(candidate.get("signal_timestamp_ms", 0)):
+            if int(latest_15m.get("timestamp_ms", 0)) != signal_timestamp_ms:
                 return SignalEvaluation(None, "go_directional_candidate_snapshot_advanced")
             evaluation = self.entry_provider.evaluate(symbol)
             if evaluation.signal is None:
@@ -323,7 +340,7 @@ class RedisDirectionalMarketDataProvider:
             )
             if evaluation.signal.action.value != expected or candidate.get("action") != expected:
                 return SignalEvaluation(None, "go_python_directional_action_mismatch")
-            if int(evaluation.signal.signal_timestamp_ms or 0) != int(candidate.get("signal_timestamp_ms", 0)):
+            if int(evaluation.signal.signal_timestamp_ms or 0) != signal_timestamp_ms:
                 return SignalEvaluation(None, "go_python_directional_timestamp_mismatch")
             return evaluation
         except Exception as exc:
