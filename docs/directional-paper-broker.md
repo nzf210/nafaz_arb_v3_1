@@ -1,8 +1,10 @@
 # Directional v1 — Isolated paper broker component
 
 `directional_paper_broker.py` provides in-memory order and protective-stop
-adapters for deterministic tests. It has no CCXT dependency, exchange client,
-HTTP client, or network call path.
+adapters. `directional_paper_runtime.py` wraps them in an isolated SQLite-backed
+runtime with snapshot persistence, append-only paper events, restart recovery,
+and aggregate protective-stop reconciliation. Neither module has a CCXT
+dependency, exchange client, HTTP client, or network call path.
 
 The component supports:
 
@@ -20,13 +22,16 @@ The component supports:
 This is **not yet a complete paper runtime** and does not satisfy the 30-day /
 100-position paper-campaign gate.
 
-It is not wired into `build_directional_runtime()`, the position monitor,
-recovery/reconciliation loop, or a persistent paper ledger. Stop triggers
-currently update in-memory broker state; they do not independently persist
-position/order/PnL events into PostgreSQL. The simulator does not yet model
-venue-specific fees, funding settlement schedules, queue priority, latency,
-market impact, exchange precision, liquidation, or all partial-fill/cancel
-races.
+It is deliberately not wired into `build_directional_runtime()` and cannot
+receive production exchange clients. Its own SQLite ledger persists broker
+snapshots and runtime events and can recover state after process restart.
+`reconcile()` checks persisted orders and aggregate open-stop coverage against
+simulated exposure. This is paper-state reconciliation only; it does not
+validate real venue balances or exchange-side orders. The runtime does not yet
+integrate the production signal runner, position monitor, or exit manager, and
+does not model venue-specific fees, funding settlement schedules, queue
+priority, latency, market impact, exchange precision, liquidation, or every
+partial-fill/cancel race.
 
 The existing directional exit manager deliberately marks PnL incomplete when
 fee/funding provenance is missing. Do not interpret in-memory broker fills as
