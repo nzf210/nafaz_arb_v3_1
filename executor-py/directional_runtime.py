@@ -90,9 +90,9 @@ def build_directional_runtime(
     cfg = validate_directional_config(dict(config))
     if not cfg.get("enabled"):
         raise ValueError("Directional Trading is disabled in configuration")
-    configured_symbols = (
-        cfg["symbols"] if cfg["universe_mode"] == "configured" else ()
-    )
+    # The config validator forbids static symbol lists; Directional always
+    # derives its active assets and routes from Hedge's Redis universe.
+    configured_symbols = ()
 
     exchanges_cfg = cfg["exchanges"]
     spot_exchange_name = str(exchanges_cfg["spot_long"])
