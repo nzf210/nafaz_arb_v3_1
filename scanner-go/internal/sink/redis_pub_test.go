@@ -223,7 +223,7 @@ func TestRESPClientSetNXTTLIntegration(t *testing.T) {
 }
 
 func readTestRESPCommand(reader *bufio.Reader) ([]string, error) {
-	line, err := reader.ReadString('\\n')
+	line, err := reader.ReadString('\n')
 	if err != nil { return nil, err }
 	line = strings.TrimSpace(line)
 	if len(line) < 2 || line[0] != '*' { return nil, fmt.Errorf("invalid RESP array header: %q", line) }
@@ -231,7 +231,7 @@ func readTestRESPCommand(reader *bufio.Reader) ([]string, error) {
 	if err != nil { return nil, err }
 	args := make([]string, count)
 	for i := range args {
-		header, err := reader.ReadString('\\n')
+		header, err := reader.ReadString('\n')
 		if err != nil { return nil, err }
 		header = strings.TrimSpace(header)
 		if len(header) < 2 || header[0] != '$' { return nil, fmt.Errorf("invalid RESP bulk header: %q", header) }
@@ -259,13 +259,13 @@ func TestRESPClientAuthenticatesBeforeCommand(t *testing.T) {
 		if strings.Join(auth, "|") != "AUTH|scanner-user|scanner-secret" {
 			serverErr <- fmt.Errorf("unexpected AUTH command: %#v", auth); return
 		}
-		if _, err := io.WriteString(conn, "+OK\\r\\n"); err != nil { serverErr <- err; return }
+		if _, err := io.WriteString(conn, "+OK\r\n"); err != nil { serverErr <- err; return }
 		command, err := readTestRESPCommand(reader)
 		if err != nil { serverErr <- err; return }
 		if strings.Join(command, "|") != "GET|health" {
 			serverErr <- fmt.Errorf("unexpected Redis command: %#v", command); return
 		}
-		_, err = io.WriteString(conn, "$5\\r\\nready\\r\\n")
+		_, err = io.WriteString(conn, "$5\r\nready\r\n")
 		serverErr <- err
 	}()
 	client := NewRESPClientWithOptions(RESPClientOptions{
