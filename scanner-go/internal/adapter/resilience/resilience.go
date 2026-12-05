@@ -227,6 +227,11 @@ func NewClientFromExchangeConfig(cfg domain.ExchangeConfig, exchange string) *Cl
 	client.exchange = strings.ToLower(strings.TrimSpace(exchange))
 	client.sharedRPS = cfg.RateLimitRPS
 	if client.sharedRPS <= 0 { client.sharedRPS = 15 }
+	// Keep Go and Python on the same exchange-specific public budget when overridden.
+	rateEnv := "RATE_LIMIT_" + strings.ToUpper(strings.TrimSpace(exchange)) + "_PUBLIC_RPS"
+	if raw := strings.TrimSpace(os.Getenv(rateEnv)); raw != "" {
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed > 0 { client.sharedRPS = parsed }
+	}
 	redisAddr := strings.TrimSpace(os.Getenv("RATE_LIMIT_REDIS_ADDR"))
 	if redisAddr == "" { redisAddr = strings.TrimSpace(os.Getenv("REDIS_ADDR")) }
 	if redisAddr != "" {
