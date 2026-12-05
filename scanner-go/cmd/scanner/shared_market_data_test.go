@@ -99,12 +99,15 @@ func TestSharedMarketEligibilityIsIndependentForSpotAndFutures(t *testing.T) {
 
 func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 	registry, exchanges := sharedTestRegistry()
-	selected := selectedSharedMarketKeys(buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli()))
-	if !selected["okx:BTC/USDT"] || !selected["bybit:BTC/USDT"] {
-		t.Fatal("selected common BTC Spot asset must include every eligible venue")
+	eligible := make(map[string]bool)
+	for _, market := range eligibleSharedMarkets(buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli())) {
+		eligible[market.Exchange+":"+string(market.CanonSymbol)] = true
 	}
-	if selected["okx:ETH/USDT"] {
-		t.Fatal("single-venue ETH must not be selected for Directional")
+	if !eligible["okx:BTC/USDT"] || !eligible["bybit:BTC/USDT"] {
+		t.Fatal("eligible BTC Spot must include every eligible venue")
+	}
+	if eligible["okx:ETH/USDT"] {
+		t.Fatal("single-venue ETH must not be published as Directional-eligible")
 	}
 	store := engine.NewStateStore()
 	store.SetMarketRegistry(registry)
