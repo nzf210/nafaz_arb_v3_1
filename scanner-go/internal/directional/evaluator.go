@@ -16,7 +16,7 @@ type Evaluator struct { Config Config }
 func (cfg Config) Validate() error {
 	if cfg.EMAFastPeriod < 2 || cfg.EMASlowPeriod <= cfg.EMAFastPeriod ||
 		cfg.StructureLookback < 2 || cfg.VolumeLookback < 2 ||
-		cfg.MaxSnapshotStaleness <= 0 || cfg.CandidateTTL <= 0 ||
+		cfg.MaxSnapshotStaleness <= 0 || cfg.CandidateTTL <= 0 || cfg.CandidateTTL > 30*time.Minute ||
 		cfg.MaxCandleStaleness < 0 ||
 		!finitePositive(cfg.MaxCandleGapIntervals) || cfg.MaxCandleGapIntervals < 1 {
 		return errors.New("invalid directional scanner configuration")
