@@ -42,6 +42,7 @@ class PaperDirectionalBroker:
             if not math.isfinite(price) or price <= 0:
                 raise ValueError(f"invalid initial paper mark price for {symbol}")
             self._prices[str(symbol)] = float(price)
+        self._spot_baselines: Dict[str, float] = {}
         self._spot_balances = {
             str(symbol): float(quantity)
             for symbol, quantity in (initial_spot_balances or {}).items()
@@ -166,7 +167,9 @@ class PaperDirectionalOrderAdapter:
     def fetch_spot_base_balance(self, symbol: str) -> float:
         if self.market_type != "spot":
             raise ValueError("Spot balance is only available for cash Spot")
-        return self.broker.spot_balance(symbol)
+        balance = self.broker.spot_balance(symbol)
+        self.broker._spot_baselines.setdefault(symbol, balance)
+        return balance
 
     def place_entry(self, symbol, side, quantity, plan, client_order_id):
         if not plan.accepted or plan.side != side.upper():
@@ -192,7 +195,7 @@ class PaperDirectionalOrderAdapter:
             status, fraction = "closed", 1.0
         else:
             raise ValueError("unsupported paper order type")
-        if self.broker.fill_model is not None:
+        if self.broker.fill_model is not None and not (plan.order_type == "LIMIT" and status == "open"):
             fraction = float(self.broker.fill_model(symbol, side.lower(), quantity, mark))
             if not math.isfinite(fraction) or not 0 <= fraction <= 1:
                 raise ValueError("paper fill model must return a fraction in [0, 1]")
@@ -310,7 +313,9 @@ class PaperDirectionalProtectionAdapter:
         if side.lower() != expected_side:
             raise ValueError("paper protective stop side does not match position side")
         exposure = (
-            self.broker.spot_balance(symbol)
+            self.broker._spot_owned(
+                symbol, self.broker._spot_baselines.get(symbol)
+            )
             if self.market_type == "spot" else self.broker.short_quantity(symbol)
         )
         if quantity > exposure + 1e-9:
