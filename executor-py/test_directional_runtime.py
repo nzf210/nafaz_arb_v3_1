@@ -95,7 +95,7 @@ def _runtime_config():
             "spot_long": "BTC/USDT", "futures_short": "BTC/USDT:USDT"
         }},
         "timeframes": {"regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"},
-        "exchanges": {"spot_long": "okx", "futures_short": "mexc"},
+        "exchanges": {"spot_long": "auto", "futures_short": "auto"},
         "indicators": {
             "ema_fast_period": 5, "ema_slow_period": 10, "adx_period": 3,
             "atr_period": 3, "slope_lookback": 2, "volume_lookback": 3,
@@ -123,6 +123,8 @@ def _runtime_config():
             ],
             "balance_params": {
                 "okx:spot": {"type": "spot"},
+                "okx:linear_perpetual": {"type": "swap"},
+                "mexc:spot": {"type": "spot"},
                 "mexc:linear_perpetual": {"type": "swap"},
             },
         },
@@ -159,6 +161,13 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
     class FakeExitManager:
         def __init__(self, *args, **kwargs):
             pass
+
+    class FakeClient:
+        def market(self, symbol):
+            return {
+                "symbol": symbol, "spot": True, "swap": True, "linear": True,
+                "active": True, "quote": "USDT", "settle": "USDT",
+            }
 
     class FakeAdapter:
         def __init__(self, client, market_type):
@@ -227,7 +236,7 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
             return expected == 50
 
     runtime = build_directional_runtime(
-        _runtime_config(), FakeDB(), object(), {"okx": object(), "mexc": object()}
+        _runtime_config(), FakeDB(), object(), {"okx": FakeClient(), "mexc": FakeClient()}
     )
     assert isinstance(runtime, DirectionalRuntime)
     assert set(runtime.runner.kwargs["components"]) == {
@@ -236,7 +245,7 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
     }
     assert runtime.scan_interval_seconds == 30
     assert runtime.reconcile_interval_seconds == 60
-    assert len(market_data_configs) == 2
+    assert len(market_data_configs) == 4
     assert all(cfg.max_candle_staleness_intervals == 2 for cfg in market_data_configs)
     assert all(cfg.max_ticker_staleness_ms == 30000 for cfg in market_data_configs)
 
@@ -311,6 +320,7 @@ def test_build_directional_runtime_auto_futures_uses_two_linear_contract_venues(
     config = _runtime_config()
     config["exchanges"]["futures_short"] = "auto"
     config["risk"]["balance_params"]["okx:linear_perpetual"] = {"type": "swap"}
+    config["risk"]["balance_params"]["mexc:spot"] = {"type": "spot"}
     runtime = build_directional_runtime(
         config, FakeDB(), object(),
         {"okx": FakeClient(), "mexc": FakeClient()},
