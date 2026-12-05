@@ -7,11 +7,15 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"nafaz_arb/internal/domain"
+	"nafaz_arb/internal/sink"
 )
 
 var (
@@ -180,6 +184,9 @@ type Client struct {
 	maxRetries  int
 	baseBackoff time.Duration
 	http429Cnt  atomic.Int64
+	sharedRedis *sink.RESPClient
+	exchange    string
+	sharedRPS   float64
 }
 
 func NewClient(cfg ClientConfig) *Client {
@@ -204,12 +211,12 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 }
 
-func NewClientFromExchangeConfig(cfg domain.ExchangeConfig) *Client {
+func NewClientFromExchangeConfig(cfg domain.ExchangeConfig, exchange string) *Client {
 	maxRetries := cfg.MaxRetries
 	if maxRetries <= 0 {
 		maxRetries = 3
 	}
-	return NewClient(ClientConfig{
+	client := NewClient(ClientConfig{
 		RateLimitRPS:            cfg.RateLimitRPS,
 		MaxRetries:              maxRetries,
 		BaseBackoff:             20 * time.Millisecond,
@@ -217,6 +224,20 @@ func NewClientFromExchangeConfig(cfg domain.ExchangeConfig) *Client {
 		CircuitBreakerCooldown:  10 * time.Second,
 		Timeout:                 5 * time.Second,
 	})
+	client.exchange = strings.ToLower(strings.TrimSpace(exchange))
+	client.sharedRPS = cfg.RateLimitRPS
+	if client.sharedRPS <= 0 { client.sharedRPS = 15 }
+	redisAddr := strings.TrimSpace(os.Getenv("RATE_LIMIT_REDIS_ADDR"))
+	if redisAddr == "" { redisAddr = strings.TrimSpace(os.Getenv("REDIS_ADDR")) }
+	if redisAddr != "" {
+		client.sharedRedis = sink.NewRESPClientWithOptions(sink.RESPClientOptions{
+			Addr: redisAddr, Timeout: 2 * time.Second,
+			Username: os.Getenv("REDIS_USERNAME"), Password: os.Getenv("REDIS_PASSWORD"),
+			TLSEnabled: strings.EqualFold(os.Getenv("REDIS_TLS"), "true"),
+			ServerName: os.Getenv("REDIS_TLS_SERVER_NAME"),
+		})
+	}
+	return client
 }
 
 func (c *Client) HTTP429Count() int64 {
@@ -233,6 +254,7 @@ func (c *Client) GetJSON(ctx context.Context, url string) ([]byte, int, error) {
 		if err := c.breaker.Allow(); err != nil {
 			return nil, 0, err
 		}
+		if err := c.waitSharedRateLimit(ctx); err != nil { return nil, 0, err }
 		if err := c.rateLimiter.Wait(ctx); err != nil {
 			return nil, 0, err
 		}
@@ -272,11 +294,16 @@ func (c *Client) GetJSON(ctx context.Context, url string) ([]byte, int, error) {
 		if resp.StatusCode == http.StatusTooManyRequests {
 			c.http429Cnt.Add(1)
 			c.breaker.RecordFailure()
+			cooldown := retryAfterDuration(resp.Header.Get("Retry-After"), time.Now())
+			if cooldown > 0 && c.sharedRedis != nil {
+				_ = c.sharedRedis.SetRateLimitCooldown(ctx, c.sharedKey(), cooldown)
+			}
 			lastErr = fmt.Errorf("%w: status 429", ErrRateLimited)
 			if attempt < c.maxRetries {
-				if err := sleepWithBackoff(ctx, c.baseBackoff, attempt); err != nil {
-					return nil, resp.StatusCode, err
-				}
+				backoff := cooldown
+				if backoff <= 0 { backoff = time.Duration(1<<attempt) * c.baseBackoff }
+				timer := time.NewTimer(backoff)
+				select { case <-ctx.Done(): timer.Stop(); return nil, resp.StatusCode, ctx.Err(); case <-timer.C: }
 				continue
 			}
 			return nil, resp.StatusCode, lastErr
@@ -302,6 +329,36 @@ func (c *Client) GetJSON(ctx context.Context, url string) ([]byte, int, error) {
 		return body, resp.StatusCode, nil
 	}
 	return nil, 0, lastErr
+}
+
+
+func (c *Client) sharedKey() string {
+	name := c.exchange
+	if name == "" { name = "unknown" }
+	return "nafaz:rl:v1:" + name + ":public"
+}
+
+// waitSharedRateLimit coordinates public market-data requests across Go and Python processes.
+// Redis failure degrades to the existing local limiter rather than stopping the Hedge scanner.
+func (c *Client) waitSharedRateLimit(ctx context.Context) error {
+	if c.sharedRedis == nil { return nil }
+	for {
+		wait, err := c.sharedRedis.AcquireRateLimit(ctx, c.sharedKey(), c.sharedRPS, c.sharedRPS, 1)
+		if err != nil { return nil }
+		if wait <= 0 { return nil }
+		timer := time.NewTimer(wait)
+		select { case <-ctx.Done(): timer.Stop(); return ctx.Err(); case <-timer.C: }
+	}
+}
+
+func retryAfterDuration(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" { return 0 }
+	if seconds, err := strconv.ParseFloat(value, 64); err == nil && seconds > 0 {
+		return time.Duration(seconds * float64(time.Second))
+	}
+	if when, err := http.ParseTime(value); err == nil && when.After(now) { return when.Sub(now) }
+	return 0
 }
 
 func sleepWithBackoff(ctx context.Context, base time.Duration, attempt int) error {
