@@ -159,8 +159,11 @@ def start_directional_runtime(
     if not _env_bool("CEX_SANDBOX", False):
         raise RuntimeError("Directional Trading requires CEX_SANDBOX=true; production endpoints are forbidden")
     futures_exchange = str(config["exchanges"]["futures_short"])
-    if futures_exchange not in exchanges:
+    auto_futures = futures_exchange.lower() == "auto"
+    if not auto_futures and futures_exchange not in exchanges:
         raise RuntimeError("Directional sandbox preflight failed: one or more configured exchanges are unavailable")
+    if auto_futures and len(exchanges) < 2:
+        raise RuntimeError("Directional sandbox preflight failed: automatic Futures selection requires at least two connected CEXs")
     if str(config["exchanges"]["spot_long"]).lower() == "auto":
         if not exchanges:
             raise RuntimeError("Directional sandbox preflight failed: no connected Spot CEX candidates")
