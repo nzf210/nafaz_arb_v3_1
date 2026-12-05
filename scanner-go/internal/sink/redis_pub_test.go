@@ -3,7 +3,7 @@ package sink
 import (
 	"context"
 	"encoding/json"
-	"testing"
+	"testing"\n\t"sync"
 	"time"
 
 	"nafaz_arb/internal/domain"
@@ -160,4 +160,28 @@ func TestSignalPublisher_MetaObservabilityHelpers(t *testing.T) {
 	if rejHash["stale_book"] != "5" || rejHash["low_net_yield"] != "5" {
 		t.Fatalf("unexpected rejection stats hash: %v", rejHash)
 	}
+}
+
+func TestMemoryKVStoreSetNXTTLIsAtomicAndExpires(t *testing.T) {
+	mem := NewMemoryKVStore()
+	fakeNow := time.Unix(1_700_000_000, 0)
+	mem.SetClock(func() time.Time { return fakeNow })
+	const workers = 64
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := mem.SetNXTTL(context.Background(), "candidate:one", "payload", time.Minute)
+			if err != nil { t.Errorf("SetNXTTL: %v", err); return }
+			if ok { mu.Lock(); wins++; mu.Unlock() }
+		}()
+	}
+	wg.Wait()
+	if wins != 1 { t.Fatalf("expected exactly one atomic winner, got %d", wins) }
+	fakeNow = fakeNow.Add(61 * time.Second)
+	ok, err := mem.SetNXTTL(context.Background(), "candidate:one", "payload-2", time.Minute)
+	if err != nil || !ok { t.Fatalf("expired key should be claimable again, ok=%v err=%v", ok, err) }
 }
