@@ -2,6 +2,7 @@ package sink
 
 import (
 	"bufio"
+	"crypto/tls"
 	"context"
 	"encoding/json"
 	"errors"
@@ -166,70 +167,102 @@ func (m *MemoryKVStore) GetHash(key string) map[string]string {
 	return out
 }
 
+type RESPClientOptions struct {
+	Addr       string
+	Timeout    time.Duration
+	Username   string
+	Password   string
+	TLSEnabled bool
+	ServerName string
+}
+
 type RESPClient struct {
-	addr    string
-	timeout time.Duration
+	addr      string
+	timeout   time.Duration
+	username  string
+	password  string
+	tlsConfig *tls.Config
 }
 
 func NewRESPClient(addr string, timeout time.Duration) *RESPClient {
-	if timeout <= 0 {
-		timeout = 3 * time.Second
-	}
-	return &RESPClient{addr: addr, timeout: timeout}
+	return NewRESPClientWithOptions(RESPClientOptions{Addr: addr, Timeout: timeout})
 }
 
-func (c *RESPClient) execCommand(ctx context.Context, args ...string) (string, int64, bool, error) {
-	d := net.Dialer{Timeout: c.timeout}
-	conn, err := d.DialContext(ctx, "tcp", c.addr)
-	if err != nil {
-		return "", 0, false, err
+func NewRESPClientWithOptions(options RESPClientOptions) *RESPClient {
+	if options.Timeout <= 0 { options.Timeout = 3 * time.Second }
+	client := &RESPClient{
+		addr: options.Addr, timeout: options.Timeout,
+		username: options.Username, password: options.Password,
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(c.timeout))
+	if options.TLSEnabled {
+		serverName := strings.TrimSpace(options.ServerName)
+		if serverName == "" {
+			host, _, err := net.SplitHostPort(options.Addr)
+			if err == nil { serverName = host } else { serverName = options.Addr }
+		}
+		client.tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName}
+	}
+	return client
+}
 
+func encodeRESPCommand(args ...string) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("*%d\r\n", len(args)))
-	for _, arg := range args {
-		sb.WriteString(fmt.Sprintf("$%d\r\n%s\r\n", len(arg), arg))
-	}
-	if _, err := io.WriteString(conn, sb.String()); err != nil {
-		return "", 0, false, err
-	}
+	sb.WriteString(fmt.Sprintf("*%d\\r\\n", len(args)))
+	for _, arg := range args { sb.WriteString(fmt.Sprintf("$%d\\r\\n%s\\r\\n", len(arg), arg)) }
+	return sb.String()
+}
 
-	r := bufio.NewReader(conn)
-	line, err := r.ReadString('\n')
-	if err != nil {
-		return "", 0, false, err
-	}
-	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-	if len(line) == 0 {
-		return "", 0, false, errors.New("empty RESP response")
-	}
-
+func readRESPResponse(reader *bufio.Reader) (string, int64, bool, error) {
+	line, err := reader.ReadString('\\n')
+	if err != nil { return "", 0, false, err }
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\\n"), "\\r")
+	if len(line) == 0 { return "", 0, false, errors.New("empty RESP response") }
 	switch line[0] {
-	case '+':
-		return line[1:], 0, false, nil
-	case '-':
-		return "", 0, false, errors.New(line[1:])
+	case '+': return line[1:], 0, false, nil
+	case '-': return "", 0, false, errors.New(line[1:])
 	case ':':
 		n, err := strconv.ParseInt(line[1:], 10, 64)
 		return "", n, false, err
 	case '$':
 		size, err := strconv.Atoi(line[1:])
-		if err != nil {
-			return "", 0, false, err
-		}
-		if size < 0 {
-			return "", 0, true, nil
-		}
+		if err != nil { return "", 0, false, err }
+		if size < 0 { return "", 0, true, nil }
 		buf := make([]byte, size+2)
-		if _, err := io.ReadFull(r, buf); err != nil {
-			return "", 0, false, err
-		}
+		if _, err := io.ReadFull(reader, buf); err != nil { return "", 0, false, err }
 		return string(buf[:size]), 0, false, nil
-	default:
-		return "", 0, false, fmt.Errorf("unexpected RESP prefix: %q", line)
+	default: return "", 0, false, fmt.Errorf("unexpected RESP prefix: %q", line)
 	}
+}
+
+func (c *RESPClient) execCommand(ctx context.Context, args ...string) (string, int64, bool, error) {
+	dialer := &net.Dialer{Timeout: c.timeout}
+	var conn net.Conn
+	var err error
+	if c.tlsConfig != nil {
+		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: c.tlsConfig}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", c.addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", c.addr)
+	}
+	if err != nil { return "", 0, false, err }
+	defer conn.Close()
+
+	deadline := time.Now().Add(c.timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) { deadline = ctxDeadline }
+	if err := conn.SetDeadline(deadline); err != nil { return "", 0, false, err }
+	reader := bufio.NewReader(conn)
+
+	if c.password != "" {
+		auth := []string{"AUTH", c.password}
+		if c.username != "" { auth = []string{"AUTH", c.username, c.password} }
+		if _, err := io.WriteString(conn, encodeRESPCommand(auth...)); err != nil { return "", 0, false, err }
+		response, _, isNil, err := readRESPResponse(reader)
+		if err != nil { return "", 0, false, fmt.Errorf("Redis AUTH failed: %w", err) }
+		if isNil || response != "OK" { return "", 0, false, errors.New("Redis AUTH returned an unexpected response") }
+	}
+
+	if _, err := io.WriteString(conn, encodeRESPCommand(args...)); err != nil { return "", 0, false, err }
+	return readRESPResponse(reader)
 }
 
 func (c *RESPClient) Get(ctx context.Context, key string) (string, error) {
