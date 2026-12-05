@@ -90,6 +90,7 @@ def test_build_directional_runtime_rejects_disabled_config():
 def _runtime_config():
     return {
         "enabled": True,
+        "universe_mode": "configured",
         "symbols": ["BTC/USDT"],
         "symbol_routes": {"BTC/USDT": {
             "spot_long": "BTC/USDT", "futures_short": "BTC/USDT:USDT"

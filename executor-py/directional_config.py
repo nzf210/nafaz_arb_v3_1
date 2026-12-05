@@ -51,16 +51,28 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if not config.get("enabled", False):
         return config
 
-    symbols = config.get("symbols")
-    if not isinstance(symbols, list) or not symbols or any(not str(s).strip() for s in symbols):
-        raise ValueError("enabled Directional Trading requires a non-empty symbols list")
+    configured_mode = config.get("universe_mode")
+    if configured_mode is None:
+        if "symbols" not in config:
+            raise ValueError("enabled Directional Trading requires symbols or universe_mode")
+        configured_mode = "hedge_shared"
+    universe_mode = str(configured_mode).strip().lower()
+    if universe_mode not in ("configured", "hedge_shared"):
+        raise ValueError("universe_mode must be configured or hedge_shared")
+    config["universe_mode"] = universe_mode
+    symbols = config.get("symbols", [])
+    if not isinstance(symbols, list) or any(not str(s).strip() for s in symbols):
+        raise ValueError("symbols must be a list of non-empty symbols")
     symbol_routes = config.get("symbol_routes") or {}
     if not isinstance(symbol_routes, dict):
         raise ValueError("symbol_routes must be a mapping")
-    for symbol in symbols:
-        route = symbol_routes.get(symbol)
-        if not isinstance(route, dict) or not route.get("spot_long") or not route.get("futures_short"):
-            raise ValueError(f"spot/futures symbol routes are required for {symbol}")
+    if universe_mode == "configured":
+        if not symbols:
+            raise ValueError("configured universe requires a non-empty symbols list")
+        for symbol in symbols:
+            route = symbol_routes.get(symbol)
+            if not isinstance(route, dict) or not route.get("spot_long") or not route.get("futures_short"):
+                raise ValueError(f"spot/futures symbol routes are required for {symbol}")
     timeframes = config.get("timeframes") or {}
     if timeframes != {
         "regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"

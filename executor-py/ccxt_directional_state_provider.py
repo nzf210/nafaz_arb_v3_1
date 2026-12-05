@@ -17,12 +17,33 @@ class CCXTDirectionalExchangeStateProvider:
         self.protection_adapters = dict(protection_adapters)
         self.symbol_market_types = dict(symbol_market_types)
 
+    def _market_type(self, exchange: str, symbol: str):
+        key = (str(exchange), str(symbol))
+        configured = self.symbol_market_types.get(key)
+        if configured is not None:
+            return configured
+        for (exchange_name, market_type), client in self.exchanges.items():
+            if str(exchange_name) != str(exchange):
+                continue
+            try:
+                market = client.market(symbol)
+            except Exception:
+                continue
+            if not isinstance(market, dict):
+                continue
+            if market_type == "spot" and market.get("spot") is True:
+                return market_type
+            if (
+                market_type == "linear_perpetual" and market.get("swap") is True
+                and market.get("linear") is True
+            ):
+                return market_type
+        raise RuntimeError(f"market type not registered for {exchange}:{symbol}")
+
     def fetch_positions(
         self, exchange: str, symbol: str, baseline_base_balance: float = None
     ) -> Sequence[ExchangePosition]:
-        market_type = self.symbol_market_types.get((str(exchange), str(symbol)))
-        if market_type is None:
-            raise RuntimeError(f"market type not registered for {exchange}:{symbol}")
+        market_type = self._market_type(exchange, symbol)
         client = self.exchanges.get((str(exchange), market_type))
         if client is None:
             raise RuntimeError(f"exchange client unavailable for {exchange}:{market_type}")
@@ -74,9 +95,7 @@ class CCXTDirectionalExchangeStateProvider:
         return result
 
     def fetch_stop_order(self, exchange: str, order_id: str, symbol: str):
-        market_type = self.symbol_market_types.get((str(exchange), str(symbol)))
-        if market_type is None:
-            raise RuntimeError(f"market type not registered for {exchange}:{symbol}")
+        market_type = self._market_type(exchange, symbol)
         adapter = self.protection_adapters.get((str(exchange), market_type))
         if adapter is None:
             raise RuntimeError(f"protection adapter unavailable for {exchange}:{market_type}")

@@ -1,6 +1,7 @@
 # Directional Trading v1 configuration template.
 # Keep enabled=false until thresholds and exchange routes are calibrated and reviewed.
 enabled: false
+universe_mode: hedge_shared
 allow_same_exchange: false
 symbols: []
 symbol_routes: {}

@@ -439,6 +439,11 @@ orderbooks and 5M candles, then refreshes live data from the selected CEX as a
 final pre-order check. If fewer than two venues have fresh, valid data, the
 entry is rejected.
 
+`universe_mode: hedge_shared` is the configuration-template default and the
+fallback for older enabled configs. It lets Python derive symbols and
+Spot/Futures routes from the active Hedge opportunity pool on each scan. Use
+`universe_mode: configured` only when a fixed symbol list is intended.
+
 Directional remains independent at the strategy and execution layers. It
 does not read or execute Hedge arbitrage signals. Keep Directional disabled
 until the dedicated sandbox runbook, exchange account configuration, and

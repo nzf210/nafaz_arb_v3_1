@@ -90,6 +90,9 @@ def build_directional_runtime(
     cfg = validate_directional_config(dict(config))
     if not cfg.get("enabled"):
         raise ValueError("Directional Trading is disabled in configuration")
+    configured_symbols = (
+        cfg["symbols"] if cfg["universe_mode"] == "configured" else ()
+    )
 
     exchanges_cfg = cfg["exchanges"]
     spot_exchange_name = str(exchanges_cfg["spot_long"])
@@ -253,11 +256,11 @@ def build_directional_runtime(
         component = build_route_component(exchange_name, "spot")
         component["symbol_routes"] = {
             base: route["spot_long"] for base, route in cfg["symbol_routes"].items()
-        }
+        } if cfg["universe_mode"] == "configured" else {}
         try:
             if (exchange_name, "spot") not in balance_params:
                 raise ValueError("explicit risk.balance_params entry is required for this Spot venue")
-            for base_symbol in cfg["symbols"]:
+            for base_symbol in configured_symbols:
                 spot_symbol = component["symbol_routes"][base_symbol]
                 market = routes[(exchange_name, "spot")].market(spot_symbol)
                 if (
@@ -288,11 +291,11 @@ def build_directional_runtime(
             component = build_route_component(exchange_name, "linear_perpetual")
             component["symbol_routes"] = {
                 base: route["futures_short"] for base, route in cfg["symbol_routes"].items()
-            }
+            } if cfg["universe_mode"] == "configured" else {}
             if (exchange_name, "linear_perpetual") not in balance_params:
                 raise ValueError("explicit risk.balance_params entry is required for this Futures venue")
             client = routes[(exchange_name, "linear_perpetual")]
-            for base_symbol in cfg["symbols"]:
+            for base_symbol in configured_symbols:
                 futures_symbol = component["symbol_routes"][base_symbol]
                 market = client.market(futures_symbol)
                 if (
@@ -318,7 +321,7 @@ def build_directional_runtime(
         raise RuntimeError("Futures SHORT requires at least two connected CEXs with active linear USDT contracts and explicit balance parameters")
     runner_components[DirectionalAction.FUTURES_SHORT] = futures_candidates[0]
 
-    for base_symbol in cfg["symbols"]:
+    for base_symbol in configured_symbols:
         route_cfg = cfg["symbol_routes"][base_symbol]
         spot_symbol = route_cfg["spot_long"]
         futures_symbol = route_cfg["futures_short"]
@@ -347,6 +350,36 @@ def build_directional_runtime(
                 price_tolerance=float(market_constraints.price_tick_size),
             )
 
+    def exit_manager_for_position(position):
+        exchange_name = str(position["exchange"])
+        market_type = str(position["market_type"])
+        symbol = str(position["symbol"])
+        cache_key = (exchange_name, market_type, symbol)
+        existing = exit_managers.get(cache_key)
+        if existing is not None:
+            return existing
+        client = routes.get((exchange_name, market_type))
+        protection_adapter = protection_adapters.get((exchange_name, market_type))
+        if client is None or protection_adapter is None:
+            raise RuntimeError(f"exit route unavailable for {exchange_name}:{market_type}")
+        entry_price = float(position.get("entry_price") or 0)
+        market_constraints = constraints_provider.constraints(
+            exchange_name, symbol, market_type, entry_price
+        )
+        manager = DirectionalExitManager(
+            db_store, position_manager, risk_manager,
+            CCXTDirectionalOrderAdapter(client, market_type), protection_adapter,
+            redis_client,
+            stop_buffer_atr=float(cfg["stop"]["buffer_atr"]),
+            quantity_step=float(market_constraints.base_quantity_step),
+            minimum_quantity=float(market_constraints.base_minimum_quantity),
+            tp1_fraction=cfg["take_profit"].get("tp1_fraction"),
+            price_tolerance=float(market_constraints.price_tick_size),
+        )
+        exit_managers[cache_key] = manager
+        symbol_market_types[(exchange_name, symbol)] = market_type
+        return manager
+
     runner = DirectionalRunner(
         symbols=cfg["symbols"],
         config=DirectionalRunnerConfig(
@@ -361,10 +394,12 @@ def build_directional_runtime(
         symbol_routes=symbol_routes,
         spot_candidates=spot_candidates,
         futures_candidates=futures_candidates,
+        universe_mode=str(cfg["universe_mode"]),
     )
     position_monitor = DirectionalPositionMonitor(
         db_store, market_data_providers, exit_managers, redis_client,
         interval_seconds=float(cfg["runtime"]["monitor_interval_seconds"]),
+        exit_manager_factory=exit_manager_for_position,
     )
     exchange_state_provider = CCXTDirectionalExchangeStateProvider(
         routes, protection_adapters, symbol_market_types

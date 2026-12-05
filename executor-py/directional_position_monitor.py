@@ -16,12 +16,14 @@ class DirectionalPositionMonitor:
         interval_seconds: float = 300.0,
         clock=None,
         sleeper=None,
+        exit_manager_factory=None,
     ):
         if interval_seconds <= 0:
             raise ValueError("position monitor interval must be > 0")
         self.db_store = db_store
         self.market_data_providers = dict(market_data_providers)
         self.exit_managers = dict(exit_managers)
+        self.exit_manager_factory = exit_manager_factory
         self.redis = redis_client
         self.interval_seconds = interval_seconds
         self.clock = clock or time.time
@@ -55,6 +57,19 @@ class DirectionalPositionMonitor:
             key = (str(position["exchange"]), str(position["market_type"]))
             provider = self.market_data_providers.get(key)
             exit_manager = self.exit_managers.get((*key, str(position["symbol"]))) or self.exit_managers.get(key)
+            if exit_manager is None and callable(self.exit_manager_factory):
+                try:
+                    exit_manager = self.exit_manager_factory(position)
+                    if exit_manager is not None:
+                        self.exit_managers[(*key, str(position["symbol"]))] = exit_manager
+                except Exception as exc:
+                    reason = f"exit_monitor_factory_failed:{exc}"
+                    self._halt(reason)
+                    self.db_store.record_directional_event(
+                        position["position_id"], "POSITION_MONITOR_UNAVAILABLE",
+                        {"reason": reason},
+                    )
+                    continue
             if status == PositionState.EMERGENCY_EXIT.value:
                 if exit_manager is None or not callable(getattr(exit_manager, "retry_emergency_exit", None)):
                     reason = f"missing_emergency_recovery_dependency:{key}"

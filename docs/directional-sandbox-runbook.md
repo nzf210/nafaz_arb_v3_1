@@ -15,8 +15,11 @@ this runbook.
 2. Confirm the selected exchange and product actually support sandbox order
    placement, position queries, and conditional stop-market orders through the
    installed CCXT version. Unsupported protection fails closed; do not bypass it.
-3. Populate `configs/directional_v1.yaml` with explicitly approved symbols,
-   symbol routes, equity routes, balance parameters, risk percentage, per-trade
+3. Keep `universe_mode: hedge_shared` (the default, including for older enabled
+   configs) to follow the bounded common market pool published by Hedge. Use
+   `universe_mode: configured` only when symbols and both canonical market
+   routes are intentionally pinned. Configure equity routes, per-venue balance
+   parameters, risk percentage, per-trade
    risk cap, daily/portfolio risk caps, stop buffer, TP reward/risk, and execution
    limits. Keep total allocation at USD 50 combined across the configured venues.
 4. Keep `enabled: false` until the values above are reviewed and sandbox
@@ -125,6 +128,12 @@ At runtime, at least two venues must also have explicit per-venue
 same signal-candle timestamp. The template uses `spot_long: auto` and
 `futures_short: auto`; fixed single-venue routes do not satisfy the
 multi-venue execution requirement.
+
+With `universe_mode: hedge_shared`, Python derives base assets and canonical
+Spot/Futures symbols from the current active opportunity pool on each scan.
+The bounded pool is refreshed by Hedge, so symbols do not need to be copied
+into the Directional configuration. Venue eligibility and execution checks
+still apply independently for each candidate.
 
 The Hedge scanner's existing fast orderbook polling is not slowed down. For
 additional Directional-eligible markets outside the Hedge route matrix, the

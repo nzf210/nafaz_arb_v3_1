@@ -1,12 +1,16 @@
 """Dependency-injected scan/risk/size/execute orchestration for Directional Trading v1."""
 
 from dataclasses import dataclass
+import json
+import logging
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from directional_position_sizer import PositionSizingRejected, size_directional_position
 from directional_regime import DirectionalAction
 from directional_risk import calculate_risk_budget
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -67,9 +71,13 @@ class DirectionalRunner:
         symbol_routes: Mapping[str, Mapping[DirectionalAction, str]] = None,
         spot_candidates: Sequence[Mapping[str, Any]] = None,
         futures_candidates: Sequence[Mapping[str, Any]] = None,
+        universe_mode: str = "configured",
     ):
         self.symbols = tuple(dict.fromkeys(str(s).strip() for s in symbols if str(s).strip()))
-        if not self.symbols:
+        self.universe_mode = str(universe_mode).strip().lower()
+        if self.universe_mode not in ("configured", "hedge_shared"):
+            raise ValueError("universe_mode must be configured or hedge_shared")
+        if not self.symbols and self.universe_mode == "configured":
             raise ValueError("at least one directional symbol is required")
         self.config = config
         self.components = dict(components)
@@ -83,6 +91,64 @@ class DirectionalRunner:
         for action in (DirectionalAction.SPOT_LONG, DirectionalAction.FUTURES_SHORT):
             if action not in self.components:
                 raise ValueError(f"missing execution components for {action.value}")
+
+    def _active_universe(self):
+        """Resolve trade symbols from the current Hedge-shared snapshot pool."""
+        if self.universe_mode != "hedge_shared":
+            return [(symbol, self.symbol_routes.get(symbol, {})) for symbol in self.symbols]
+        raw = self.redis.get("directional:opportunities:active")
+        if raw is None:
+            return []
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        try:
+            opportunities = json.loads(raw)
+        except (TypeError, ValueError, UnicodeDecodeError) as exc:
+            logger.warning("Directional Hedge-shared opportunity pool is invalid: %s", exc)
+            return []
+        if not isinstance(opportunities, list):
+            logger.warning("Directional Hedge-shared opportunity pool is not a list")
+            return []
+
+        routes_by_base = {}
+        venues_by_base = {}
+        for opportunity in opportunities:
+            if not isinstance(opportunity, dict) or opportunity.get("schema_version") != "directional.v1":
+                continue
+            symbol = str(opportunity.get("symbol") or "").strip()
+            base, separator, quote = symbol.partition("/")
+            if not separator or not base or not quote:
+                continue
+            eligible = opportunity.get("eligible_exchanges")
+            venue_count = opportunity.get("eligible_venue_count")
+            if (
+                isinstance(venue_count, bool) or not isinstance(venue_count, int)
+                or venue_count < 2 or not isinstance(eligible, list)
+                or len({str(name) for name in eligible}) < 2
+            ):
+                continue
+            base_symbol = f"{base}/{quote.split(':', 1)[0]}"
+            market_type = str(opportunity.get("market_type") or "").lower()
+            if market_type == "spot":
+                action, route_symbol = DirectionalAction.SPOT_LONG, symbol
+            elif market_type in ("linear_perp", "linear_perpetual"):
+                action, route_symbol = DirectionalAction.FUTURES_SHORT, symbol
+            else:
+                continue
+            routes = routes_by_base.setdefault(base_symbol, {})
+            previous = routes.get(action)
+            if previous is not None and previous != route_symbol:
+                logger.warning("Conflicting Hedge-shared symbols for %s %s", base_symbol, action.value)
+                routes.pop(action, None)
+                continue
+            routes[action] = route_symbol
+            venues_by_base.setdefault(base_symbol, set()).update(str(name) for name in eligible)
+
+        return [
+            (symbol, routes_by_base[symbol])
+            for symbol in sorted(routes_by_base)
+            if len(venues_by_base.get(symbol, ())) >= 2
+        ]
 
     def _halt(self, reason: str) -> None:
         self._local_halt_reason = str(reason)
@@ -315,8 +381,7 @@ class DirectionalRunner:
         if self._entries_halted():
             return []
         results = []
-        for symbol in self.symbols:
-            routes = self.symbol_routes.get(symbol, {})
+        for symbol, routes in self._active_universe():
             spot_symbol = routes.get(DirectionalAction.SPOT_LONG, symbol)
             components = self.spot_candidates or (self.components[DirectionalAction.SPOT_LONG],)
             eligible = []
@@ -369,7 +434,10 @@ class DirectionalRunner:
                 self.components[DirectionalAction.FUTURES_SHORT],
             )
             futures_eligible = []
-            futures_symbol = routes.get(DirectionalAction.FUTURES_SHORT, symbol)
+            base = symbol.split("/", 1)[0]
+            futures_symbol = routes.get(
+                DirectionalAction.FUTURES_SHORT, f"{base}/USDT:USDT"
+            )
             for component in components:
                 route_symbol = component.get("symbol_routes", {}).get(symbol, futures_symbol)
                 try:

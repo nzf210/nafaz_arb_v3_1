@@ -534,7 +534,13 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		}
 	}
 	targets = selected
-	type result struct{ opportunity directional.Opportunity }
+	type result struct {
+		opportunity directional.Opportunity
+		exchange    string
+		symbol      string
+		failedTF    string
+		fetchErr    error
+	}
 	results := make(chan result, len(targets))
 	sem := make(chan struct{}, 6)
 	var wg sync.WaitGroup
@@ -554,6 +560,15 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 			for tf, limit := range map[string]int{"4h": 80, "1h": 30, "15m": 30, "5m": 30} {
 				rows, err := provider.FetchOHLCV(ctx, item.desc.CanonSymbol, tf, limit)
 				if err != nil || len(rows) == 0 {
+					if err == nil {
+						err = fmt.Errorf("no candles returned")
+					}
+					results <- result{
+						exchange: item.desc.Exchange,
+						symbol:   string(item.desc.CanonSymbol),
+						failedTF: tf,
+						fetchErr: err,
+					}
 					return
 				}
 				for _, row := range rows {
@@ -581,8 +596,31 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	wg.Wait()
 	close(results)
 	pool := make([]directional.Opportunity, 0, len(targets))
+	failuresByExchange := make(map[string]int)
+	failuresByTimeframe := make(map[string]int)
+	failureSamples := make([]string, 0, 5)
+	totalFetchFailures := 0
 	for item := range results {
+		if item.fetchErr != nil {
+			totalFetchFailures++
+			failuresByExchange[item.exchange]++
+			failuresByTimeframe[item.failedTF]++
+			if len(failureSamples) < cap(failureSamples) {
+				failureSamples = append(failureSamples, fmt.Sprintf(
+					"%s %s %s: %v", item.exchange, item.symbol, item.failedTF, item.fetchErr,
+				))
+			}
+			continue
+		}
 		pool = append(pool, item.opportunity)
+	}
+	if len(failuresByExchange) > 0 {
+		logJSON("warn", "directional OHLCV snapshots omitted after fetch failures", map[string]any{
+			"failed_snapshots":      totalFetchFailures,
+			"failures_by_exchange":  failuresByExchange,
+			"failures_by_timeframe": failuresByTimeframe,
+			"samples":               failureSamples,
+		})
 	}
 	if len(pool) == 0 {
 		r.poolMu.Lock()

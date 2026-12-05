@@ -6,6 +6,7 @@ from directional_config import load_directional_config, validate_directional_con
 def _valid_config():
     return {
         "enabled": True,
+        "universe_mode": "configured",
         "symbols": ["BTC/USDT"],
         "symbol_routes": {"BTC/USDT": {
             "spot_long": "BTC/USDT", "futures_short": "BTC/USDT:USDT"

@@ -102,12 +102,12 @@ func (a *Adapter) ToRawSymbol(canon domain.CanonSymbol) string {
 func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error) {
 	if limit<2||limit>1000{return nil,fmt.Errorf("mexc: OHLCV limit must be in [2,1000]")}
 	mt,err:=symbol.MarketType();if err!=nil{return nil,err}
-	interval:=map[string]string{"4h":"Hour4","1h":"Hour1","15m":"Min15","5m":"Min5"}[timeframe]
+	interval:=map[string]string{"4h":"Hour4","1h":"Min60","15m":"Min15","5m":"Min5"}[timeframe]
 	if interval==""{return nil,fmt.Errorf("mexc: unsupported timeframe %q",timeframe)}
 	raw:=a.ToRawSymbol(symbol)
 	var body []byte
 	if mt==domain.MarketTypeSpot {
-		spotInterval:=map[string]string{"4h":"4h","1h":"1h","15m":"15m","5m":"5m"}[timeframe]
+		spotInterval:=map[string]string{"4h":"4h","1h":"60m","15m":"15m","5m":"5m"}[timeframe]
 		url:=strings.TrimRight(a.cfg.BaseURL,"/")+"/api/v3/klines?symbol="+raw+"&interval="+spotInterval+"&limit="+strconv.Itoa(limit)
 		body,_,err=a.client.GetJSON(ctx,url)
 	} else {
