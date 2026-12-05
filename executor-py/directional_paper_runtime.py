@@ -270,6 +270,7 @@ class PaperDirectionalRuntime:
             }
             report = self.reconcile()
             self._persist("RUNTIME_RECOVERED", report)
+            self._halted = not report["ready"]
             return report
 
     def reconcile(self) -> dict:
