@@ -293,3 +293,47 @@ def test_spot_long_does_not_fail_over_after_selected_venue_submission():
     assert len(results) == 1
     assert len(first_executor.calls) == 1
     assert not second_executor.calls
+
+
+def test_spot_preflight_rejection_does_not_fall_back_to_another_venue():
+    runner, *_ = _runner(_signal())
+    selected_executor = FakeExecutor()
+    other_executor = FakeExecutor()
+
+    class AcceptedOptimizer(FakeOptimizer):
+        def plan(self, symbol, side, quantity, entry_reference):
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=True, side=side, order_type="MARKET",
+                    limit_price=None, reason="shared_snapshot_accepted",
+                ),
+                spread_pct=0.01, estimated_slippage_pct=0.01,
+                available_depth_quote_usdt=1000,
+            )
+
+    class RejectedPreflight:
+        def plan(self, symbol, side, quantity, entry_reference):
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=False, side=side, reason="live_price_moved",
+                )
+            )
+
+    runner.spot_candidates = (
+        {
+            "market_data_provider": FakeMarketProvider(_signal()),
+            "exchange_name": "okx", "market_type": "spot",
+            "execution_optimizer": AcceptedOptimizer(),
+            "execution_preflight_optimizer": RejectedPreflight(),
+            "order_executor": selected_executor,
+        },
+        {
+            "market_data_provider": FakeMarketProvider(_signal()),
+            "exchange_name": "mexc", "market_type": "spot",
+            "execution_optimizer": AcceptedOptimizer(),
+            "order_executor": other_executor,
+        },
+    )
+    assert runner.scan_once() == []
+    assert not selected_executor.calls
+    assert not other_executor.calls
