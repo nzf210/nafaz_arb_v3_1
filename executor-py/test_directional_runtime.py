@@ -310,6 +310,7 @@ def test_build_directional_runtime_auto_futures_uses_two_linear_contract_venues(
 
     config = _runtime_config()
     config["exchanges"]["futures_short"] = "auto"
+    config["risk"]["balance_params"]["okx:linear_perpetual"] = {"type": "swap"}
     runtime = build_directional_runtime(
         config, FakeDB(), object(),
         {"okx": FakeClient(), "mexc": FakeClient()},
