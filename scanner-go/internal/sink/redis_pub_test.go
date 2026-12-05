@@ -3,6 +3,8 @@ package sink
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"fmt"
 	"testing"
 	"sync"
 	"time"
@@ -185,4 +187,32 @@ func TestMemoryKVStoreSetNXTTLIsAtomicAndExpires(t *testing.T) {
 	fakeNow = fakeNow.Add(61 * time.Second)
 	ok, err := mem.SetNXTTL(context.Background(), "candidate:one", "payload-2", time.Minute)
 	if err != nil || !ok { t.Fatalf("expired key should be claimable again, ok=%v err=%v", ok, err) }
+}
+
+func TestRESPClientSetNXTTLIntegration(t *testing.T) {
+	addr := os.Getenv("TEST_REDIS_ADDR")
+	if addr == "" { t.Skip("TEST_REDIS_ADDR is not configured") }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := NewRESPClient(addr, 2*time.Second)
+	key := fmt.Sprintf("test:directional:setnx:%d", time.Now().UnixNano())
+	defer client.Del(context.Background(), key)
+
+	const workers = 32
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := client.SetNXTTL(ctx, key, "claimed", time.Minute)
+			if err != nil { t.Errorf("Redis SET NX PX failed: %v", err); return }
+			if ok { mu.Lock(); wins++; mu.Unlock() }
+		}()
+	}
+	wg.Wait()
+	if wins != 1 { t.Fatalf("Redis atomic claim expected one winner, got %d", wins) }
+	value, err := client.Get(ctx, key)
+	if err != nil || value != "claimed" { t.Fatalf("Redis candidate key mismatch value=%q err=%v", value, err) }
 }
