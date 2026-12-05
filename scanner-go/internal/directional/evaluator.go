@@ -16,7 +16,6 @@ type Evaluator struct { Config Config }
 func (cfg Config) Validate() error {
 	if cfg.EMAFastPeriod < 2 || cfg.EMASlowPeriod <= cfg.EMAFastPeriod ||
 		cfg.StructureLookback < 2 || cfg.VolumeLookback < 2 ||
-		!finitePositive(cfg.MinimumVolumeRatio) ||
 		cfg.MaxSnapshotStaleness <= 0 || cfg.CandidateTTL <= 0 ||
 		cfg.MaxCandleStaleness < 0 ||
 		!finitePositive(cfg.MaxCandleGapIntervals) || cfg.MaxCandleGapIntervals < 1 {
