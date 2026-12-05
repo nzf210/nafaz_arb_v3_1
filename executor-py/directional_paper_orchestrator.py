@@ -339,11 +339,13 @@ class PaperDirectionalOrchestrator:
                     PositionState.EMERGENCY_EXIT.value,
                 ):
                     raise ValueError(f"unexpected recoverable lifecycle state: {status}")
-                if status not in protected_states and status not in (
-                    PositionState.EXIT_PENDING.value,
-                    PositionState.EMERGENCY_EXIT.value,
-                ):
-                    raise ValueError("open exposure is not in a protected state")
+                # EXIT_PENDING and EMERGENCY_EXIT are not proof that exposure
+                # is safe after a process restart. The broker may have lost the
+                # exit request or the exit may have failed before a durable fill.
+                # Recovery therefore never resumes with an open, unprotected
+                # exposure; an operator must reconcile it explicitly.
+                if status not in protected_states:
+                    raise ValueError("open exposure is not in a verified protected state")
             except Exception as exc:
                 issues.append({
                     "type": "POSITION_RECOVERY_MISMATCH",
