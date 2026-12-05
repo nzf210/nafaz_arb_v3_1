@@ -71,7 +71,7 @@ class DirectionalRunner:
         symbol_routes: Mapping[str, Mapping[DirectionalAction, str]] = None,
         spot_candidates: Sequence[Mapping[str, Any]] = None,
         futures_candidates: Sequence[Mapping[str, Any]] = None,
-        universe_mode: str = "configured",
+        universe_mode: str = "hedge_shared",
     ):
         self.symbols = tuple(dict.fromkeys(str(s).strip() for s in symbols if str(s).strip()))
         self.universe_mode = str(universe_mode).strip().lower()
