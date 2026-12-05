@@ -36,7 +36,7 @@ func NewAdapter(cfg domain.ExchangeConfig) (adapter.ExchangeAdapter, error) {
 	}
 	return &Adapter{
 		cfg:       cfg,
-		client:    resilience.NewClientFromExchangeConfig(cfg),
+		client:    resilience.NewClientFromExchangeConfig(cfg, "okx"),
 		ctValByID: make(map[string]float64),
 		volCache:  make(map[string]cachedVol),
 	}, nil
