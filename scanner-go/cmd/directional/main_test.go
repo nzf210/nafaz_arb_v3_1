@@ -85,7 +85,7 @@ func TestScanOnceRejectsMalformedAndOversizedPool(t *testing.T) {
 	if err := scanOnce(ctx, store, evaluator, now); err == nil || !strings.Contains(err.Error(), "decode opportunity pool") {
 		t.Fatalf("expected malformed payload rejection, got %v", err)
 	}
-	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, strings.Repeat("x", maxPoolPayloadBytes+1), time.Minute); err != nil { t.Fatal(err) }
+	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, strings.Repeat("x", directional.MaxOpportunityPoolBytes+1), time.Minute); err != nil { t.Fatal(err) }
 	if err := scanOnce(ctx, store, evaluator, now); err == nil || !strings.Contains(err.Error(), "safety limit") {
 		t.Fatalf("expected oversized payload rejection, got %v", err)
 	}
