@@ -78,8 +78,8 @@ def test_raw_replay_accepts_explicit_funding_series_for_futures():
     funding = {row[0]: 0.01 for row in _rows(150, 900_000)}
     signals, bars = build_raw_candle_replay(
         "BTC/USDT:USDT", "linear_perpetual",
-        _rows(80, 14_400_000), _rows(120, 3_600_000),
-        _rows(150, 900_000), _config(),
+        _rows(15, 14_400_000), _rows(60, 3_600_000),
+        _rows(220, 900_000), _config(),
         RegimeThresholds(10, 15, 25, 10),
         funding_rate_pct_by_15m_timestamp=funding,
     )
