@@ -228,7 +228,7 @@ func eligibleSharedMarkets(snapshot sharedMarketRegistrySnapshot) []sharedMarket
 func hedgeSelectedSharedMarkets(snapshot sharedMarketRegistrySnapshot, match engine.MatchResult) []sharedMarketDescriptor {
 	selectedBases := make(map[string]struct{}, len(match.MatchedBaseAssets))
 	for _, base := range match.MatchedBaseAssets {
-		if base = strings.TrimSpace(base); base != "" {
+		if base != "" {
 			selectedBases[base] = struct{}{}
 		}
 	}
