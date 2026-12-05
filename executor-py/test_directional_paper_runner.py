@@ -279,6 +279,7 @@ def test_paper_directional_runner_routes_futures_short_to_paper_perpetual_adapte
         }},
         spot_candidates=(spot_component, spot_other),
         futures_candidates=(futures_component, futures_other),
+        universe_mode="configured",
     )
 
     results = runner.scan_once()
