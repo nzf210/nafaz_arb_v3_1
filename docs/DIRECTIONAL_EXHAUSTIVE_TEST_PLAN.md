@@ -325,7 +325,7 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-001 | Market discovery refresh cadence | Registry refreshes every 15 minutes; active/delisted markets are reflected |
 | SHARED-002 | OHLCV producer cadence | 4H/1H/15M/5M snapshots refresh every 60 seconds |
 | SHARED-003 | Hedge route orderbook freshness | Existing Hedge fast polling and 2.5-second freshness contract are unchanged |
-| SHARED-004 | Additional Directional common-market orderbooks | Same Hedge scanner adapters refresh non-Hedge common markets every 10 seconds |
+| SHARED-004 | Additional Directional orderbooks | Same Hedge scanner adapters refresh Hedge-selected assets not already covered by Hedge streams every 10 seconds |
 | SHARED-005 | Redis orderbook publication | Shared books publish every 5 seconds with 15-second TTL and timestamp checks |
 | SHARED-006 | Spot eligibility | A Spot pair is eligible only when active on at least two configured, connected CEXs |
 | SHARED-007 | Futures eligibility | A linear USDT-settled Futures contract is eligible only when active on at least two CEXs; Spot availability cannot satisfy Futures eligibility |
@@ -340,6 +340,7 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-016 | Automatic Futures routing | At least two active linear USDT Futures venues, explicit per-venue balance params, and same signal-candle timestamp are required |
 | SHARED-017 | Redis outage or expired TTL | Missing shared data blocks new entries; no direct market-data collector fallback is started |
 | SHARED-018 | Container startup | Default Compose starts the shared Hedge scanner and analysis-only Directional scanner; Directional order entry remains disabled by default |
+| SHARED-019 | Hedge selection becomes empty | Active Directional OHLCV pool is deleted immediately; stale selected assets are not reused until TTL |
 
 The shared market-data source and base-asset selection authority is the
 Hedge scanner. Directional consumes Redis snapshots only for bases in Hedge's
