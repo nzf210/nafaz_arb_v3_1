@@ -26,6 +26,7 @@ func candleSeries(start int64, count int, interval time.Duration, base, step flo
 
 func poolFixture(now time.Time) directional.Opportunity {
 	return directional.Opportunity{
+		SchemaVersion: directional.SchemaVersion,
 		OpportunityID: "opp-enterprise-1", Exchange: "okx", Symbol: "BTC/USDT",
 		MarketType: "spot", HedgeStatus: "rejected", HedgeReason: "spread_below_minimum",
 		MarketData: directional.MarketData{
