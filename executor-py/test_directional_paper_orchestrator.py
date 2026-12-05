@@ -392,7 +392,7 @@ def _open_recovery_fixture(tmp_path, position_id="fault-injection-position"):
     return runtime, store, risk, redis, orchestrator, result
 
 
-def test_fault_injection_entry_fill_before_position_quantity_persisted_halts_on_restart(tmp_path):
+def test_fault_injection_entry_fill_before_protection_state_persisted_halts_on_restart(tmp_path):
     runtime2 = PaperDirectionalRuntime(
         str(tmp_path / "entry-crash.sqlite3"), {"BTC/USDT": 100.0}
     )
@@ -441,7 +441,10 @@ def test_fault_injection_entry_fill_before_position_quantity_persisted_halts_on_
     report = restarted.recover()
     assert report["ready"] is False
     assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
-    assert any("does not match DB quantity" in item["reason"] for item in report["issues"])
+    assert any(
+        "not in a verified protected state" in item["reason"]
+        for item in report["issues"]
+    )
 
 
 def test_fault_injection_entry_fill_but_order_record_missing_emergency_closes(tmp_path):
