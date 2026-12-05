@@ -14,7 +14,7 @@ timeframes:
 exchanges:
   # auto compares connected CEX clients listing every configured active cash-spot pair.
   spot_long: auto
-  futures_short: null
+  futures_short: auto
 
 indicators:
   ema_fast_period: null
