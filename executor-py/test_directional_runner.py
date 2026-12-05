@@ -337,3 +337,100 @@ def test_spot_preflight_rejection_does_not_fall_back_to_another_venue():
     assert runner.scan_once() == []
     assert not selected_executor.calls
     assert not other_executor.calls
+
+
+def test_futures_short_selects_best_eligible_venue_by_net_execution_cost():
+    runner, *_ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
+
+    class MeasuredOptimizer(FakeOptimizer):
+        def __init__(self, spread, slippage, depth, execution_price):
+            super().__init__(True)
+            self.spread = spread
+            self.slippage = slippage
+            self.depth = depth
+            self.execution_price = execution_price
+
+        def plan(self, symbol, side, quantity, entry_reference):
+            self.calls.append((symbol, side, quantity))
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=True, side=side, order_type="MARKET",
+                    limit_price=None, reason="shared_snapshot_accepted",
+                ),
+                spread_pct=self.spread,
+                estimated_slippage_pct=self.slippage,
+                available_depth_quote_usdt=self.depth,
+                estimated_execution_price=self.execution_price,
+            )
+
+    class VenueCosts(FakeConstraintsProvider):
+        def constraints(self, exchange, symbol, market_type, entry_price):
+            fee = {"okx": 0.30, "mexc": 0.10}[exchange]
+            return DirectionalMarketConstraints(fee, 1, 0.001, 0.001, 5)
+
+    def component(exchange, spread, slippage, depth, execution_price):
+        executor = FakeExecutor()
+        return {
+            "market_data_provider": FakeMarketProvider(_signal(DirectionalAction.FUTURES_SHORT)),
+            "exchange_name": exchange,
+            "market_type": "linear_perpetual",
+            "execution_optimizer": MeasuredOptimizer(spread, slippage, depth, execution_price),
+            "order_executor": executor,
+            "symbol_routes": {"BTC/USDT": "BTC/USDT:USDT"},
+        }
+
+    okx = component("okx", 0.08, 0.03, 10000, 99.8)
+    mexc = component("mexc", 0.02, 0.01, 5000, 100.1)
+    runner.futures_candidates = (okx, mexc)
+    runner.constraints_provider = VenueCosts()
+
+    results = runner.scan_once()
+
+    assert len(results) == 1
+    assert len(mexc["order_executor"].calls) == 1
+    assert mexc["order_executor"].calls[0]["exchange"] == "mexc"
+    assert not okx["order_executor"].calls
+
+
+def test_futures_live_preflight_rejection_does_not_fail_over():
+    runner, *_ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
+
+    class AcceptedOptimizer(FakeOptimizer):
+        def plan(self, symbol, side, quantity, entry_reference):
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=True, side=side, order_type="MARKET",
+                    limit_price=None, reason="shared_snapshot_accepted",
+                ),
+                spread_pct=0.01, estimated_slippage_pct=0.01,
+                available_depth_quote_usdt=1000, estimated_execution_price=100.1,
+            )
+
+    class RejectedPreflight:
+        def plan(self, symbol, side, quantity, entry_reference):
+            return SimpleNamespace(
+                plan=SimpleNamespace(accepted=False, side=side, reason="live_book_stale")
+            )
+
+    selected_executor = FakeExecutor()
+    other_executor = FakeExecutor()
+    selected = {
+        "market_data_provider": FakeMarketProvider(_signal(DirectionalAction.FUTURES_SHORT)),
+        "exchange_name": "okx", "market_type": "linear_perpetual",
+        "execution_optimizer": AcceptedOptimizer(),
+        "execution_preflight_optimizer": RejectedPreflight(),
+        "order_executor": selected_executor,
+        "symbol_routes": {"BTC/USDT": "BTC/USDT:USDT"},
+    }
+    other = {
+        "market_data_provider": FakeMarketProvider(_signal(DirectionalAction.FUTURES_SHORT)),
+        "exchange_name": "mexc", "market_type": "linear_perpetual",
+        "execution_optimizer": AcceptedOptimizer(),
+        "order_executor": other_executor,
+        "symbol_routes": {"BTC/USDT": "BTC/USDT:USDT"},
+    }
+    runner.futures_candidates = (selected, other)
+
+    assert runner.scan_once() == []
+    assert not selected_executor.calls
+    assert not other_executor.calls
