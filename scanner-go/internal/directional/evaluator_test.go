@@ -110,3 +110,11 @@ func TestEMAUsesSMASeedLikePython(t *testing.T) {
 		t.Fatalf("expected SMA-seeded EMA 3, got %v", got)
 	}
 }
+
+func TestConfigRejectsCandidateTTLOutsidePythonContract(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CandidateTTL = 31 * time.Minute
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("candidate TTL above the Python consumer contract must be rejected")
+	}
+}
