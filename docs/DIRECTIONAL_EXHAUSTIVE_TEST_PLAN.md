@@ -330,7 +330,7 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-006 | Spot eligibility | A Spot pair is eligible only when active on at least two configured, connected CEXs |
 | SHARED-007 | Futures eligibility | A linear USDT-settled Futures contract is eligible only when active on at least two CEXs; Spot availability cannot satisfy Futures eligibility |
 | SHARED-008 | Symbol/contract mapping | Raw market ID, canonical symbol, market type, quote/settlement, and contract properties must agree |
-| SHARED-009 | Common-universe selection | Top 20 common assets per market type are ranked by aggregated venue volume, and every eligible venue for each selected asset is published |
+| SHARED-009 | Hedge-selected universe | Only bases in Hedge MatchResult.MatchedBaseAssets are published; Hedge profitability rejection does not remove them; all eligible venues/market types for selected bases are included |
 | SHARED-010 | One venue has stale/missing orderbook or OHLCV | That venue is rejected; fewer than two execution-ready venues means no new entry |
 | SHARED-011 | Different venue signal-candle timestamps | Do not combine venues with mismatched signal candles; no entry |
 | SHARED-012 | Shared Redis schema, malformed JSON, wrong symbol/venue/type | Consumer rejects the snapshot and fails closed |
@@ -341,8 +341,10 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-017 | Redis outage or expired TTL | Missing shared data blocks new entries; no direct market-data collector fallback is started |
 | SHARED-018 | Container startup | Default Compose starts the shared Hedge scanner and analysis-only Directional scanner; Directional order entry remains disabled by default |
 
-The shared market-data source is the Hedge scanner only. Directional consumes
-its Redis snapshots but does not consume Hedge arbitrage signals, route
-decisions, or strategy-specific rejection outcomes. Live CCXT access remains
+The shared market-data source and base-asset selection authority is the
+Hedge scanner. Directional consumes Redis snapshots only for bases in Hedge's
+route-matcher MatchedBaseAssets set; this structural selection is independent
+of profitability. Directional does not consume Hedge arbitrage signals or
+strategy-specific profitability rejection outcomes. Live CCXT access remains
 limited to the selected venue's final pre-order validation and account/order/
 position/protection operations that require live exchange state.
