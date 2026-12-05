@@ -333,3 +333,18 @@ class PaperDirectionalProtectionAdapter:
         if order.symbol != symbol:
             raise ValueError("paper stop symbol mismatch")
         return order
+
+    def cancel_stop_order(self, order_id: str, symbol: str) -> bool:
+        order = self.broker.get_stop(order_id)
+        if order.symbol != symbol:
+            return False
+        if order.status.lower() == "closed":
+            return True
+        self.broker._stops[order_id] = NormalizedProtectiveOrder(
+            order_id=order.order_id, symbol=order.symbol,
+            order_type=order.order_type, side=order.side,
+            quantity=order.quantity, trigger_price=order.trigger_price,
+            reduce_only=order.reduce_only, status="canceled",
+            filled_quantity=order.filled_quantity, average_price=order.average_price,
+        )
+        return True
