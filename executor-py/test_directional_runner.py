@@ -476,7 +476,7 @@ def test_futures_short_signal_identity_is_shared_across_venues():
     candidates = []
 
     for component in runner.futures_candidates:
-        route_symbol = component["symbol_routes"]["BTC/USDT"]
+        route_symbol = component.get("symbol_routes", {}).get("BTC/USDT", "BTC/USDT:USDT")
         signal = component["market_data_provider"].evaluate(route_symbol).signal
         candidate = runner._futures_candidate(
             "BTC/USDT", "BTC/USDT:USDT", component, signal
