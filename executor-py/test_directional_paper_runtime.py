@@ -14,7 +14,7 @@ def test_paper_runtime_restores_entry_stop_and_spot_inventory_after_restart(tmp_
         database, {"BTC/USDT": 100},
         initial_spot_balances={"BTC/USDT": 2.0},
     )
-    baseline = runtime.order_adapter("spot").fetch_spot_base_balance("BTC/USDT")
+    baseline = runtime.capture_spot_baseline("BTC/USDT")
     entry = runtime.submit_entry(
         "spot", "BTC/USDT", "buy", 0.25, _plan(), "durable-entry-1"
     )
@@ -30,18 +30,14 @@ def test_paper_runtime_restores_entry_stop_and_spot_inventory_after_restart(tmp_
     )
     assert duplicate.order_id == entry.order_id
     assert restarted.broker.spot_balance("BTC/USDT") == pytest.approx(2.25)
-    assert restarted.protection_adapter("spot").fetch_stop_order(
-        stop.order_id, "BTC/USDT"
-    ).status == "open"
+    assert restarted.fetch_stop(stop.order_id, "BTC/USDT").status == "open"
 
     triggered = restarted.process_bar("BTC/USDT", 95, 96, 89, 91)
     assert [item.order_id for item in triggered] == [stop.order_id]
 
     after_stop_restart = PaperDirectionalRuntime(database)
-    assert after_stop_restart.broker.spot_balance("BTC/USDT") == pytest.approx(baseline)
-    assert after_stop_restart.protection_adapter("spot").fetch_stop_order(
-        stop.order_id, "BTC/USDT"
-    ).status == "closed"
+    assert after_stop_restart.spot_balance("BTC/USDT") == pytest.approx(baseline)
+    assert after_stop_restart.fetch_stop(stop.order_id, "BTC/USDT").status == "closed"
     assert after_stop_restart.reconcile()["ready"] is True
 
 
@@ -58,7 +54,7 @@ def test_paper_runtime_recovers_futures_short_and_persists_stop_execution(tmp_pa
     )
 
     restarted = PaperDirectionalRuntime(database)
-    assert restarted.broker.short_quantity("BTC/USDT:USDT") == pytest.approx(0.4)
+    assert restarted.short_quantity("BTC/USDT:USDT") == pytest.approx(0.4)
     assert restarted.reconcile()["ready"] is True
     triggered = restarted.process_bar(
         "BTC/USDT:USDT", 111, 112, 105, 108
@@ -67,10 +63,8 @@ def test_paper_runtime_recovers_futures_short_and_persists_stop_execution(tmp_pa
     assert restarted.broker.short_quantity("BTC/USDT:USDT") == 0
 
     final_runtime = PaperDirectionalRuntime(database)
-    assert final_runtime.broker.short_quantity("BTC/USDT:USDT") == 0
-    assert final_runtime.protection_adapter("linear_perpetual").fetch_stop_order(
-        stop.order_id, "BTC/USDT:USDT"
-    ).status == "closed"
+    assert final_runtime.short_quantity("BTC/USDT:USDT") == 0
+    assert final_runtime.fetch_stop(stop.order_id, "BTC/USDT:USDT").status == "closed"
     assert final_runtime.reconcile()["ready"] is True
     assert any(
         event["event_type"] == "BAR_PROCESSED"
@@ -82,7 +76,7 @@ def test_paper_runtime_recovers_futures_short_and_persists_stop_execution(tmp_pa
 def test_paper_runtime_fails_closed_when_persisted_stop_exceeds_exposure(tmp_path):
     database = str(tmp_path / "invalid-paper.sqlite3")
     runtime = PaperDirectionalRuntime(database, {"BTC/USDT": 100})
-    runtime.order_adapter("spot").fetch_spot_base_balance("BTC/USDT")
+    runtime.capture_spot_baseline("BTC/USDT")
     runtime.submit_entry(
         "spot", "BTC/USDT", "buy", 0.1, _plan(), "entry-small"
     )
