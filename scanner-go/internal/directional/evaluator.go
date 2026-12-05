@@ -13,15 +13,21 @@ import (
 // authoritative strategy validator for ADX, confirmed swings, stops and targets.
 type Evaluator struct { Config Config }
 
-func (e Evaluator) Evaluate(op Opportunity, now time.Time) (*Candidate, string) {
-	cfg := e.Config
+func (cfg Config) Validate() error {
 	if cfg.EMAFastPeriod < 2 || cfg.EMASlowPeriod <= cfg.EMAFastPeriod ||
 		cfg.StructureLookback < 2 || cfg.VolumeLookback < 2 ||
 		!finitePositive(cfg.MinimumVolumeRatio) ||
 		cfg.MaxSnapshotStaleness <= 0 || cfg.CandidateTTL <= 0 ||
+		cfg.MaxCandleStaleness < 0 ||
 		!finitePositive(cfg.MaxCandleGapIntervals) || cfg.MaxCandleGapIntervals < 1 {
-		return nil, "invalid_directional_scanner_config"
+		return errors.New("invalid directional scanner configuration")
 	}
+	return nil
+}
+
+func (e Evaluator) Evaluate(op Opportunity, now time.Time) (*Candidate, string) {
+	cfg := e.Config
+	if cfg.Validate() != nil { return nil, "invalid_directional_scanner_config" }
 	if op.SchemaVersion != SchemaVersion { return nil, "opportunity_schema_version_unsupported" }
 	if now.IsZero() || strings.TrimSpace(op.OpportunityID) == "" ||
 		strings.TrimSpace(op.Exchange) == "" || strings.TrimSpace(op.Symbol) == "" {
