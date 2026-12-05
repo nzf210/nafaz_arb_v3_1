@@ -10,9 +10,9 @@ profitability checks reject it or Hedge publishes no arbitrage signal.
 For every Hedge-selected base asset, the shared producer publishes available
 Directional-eligible Spot and linear USDT Futures market snapshots across all
 eligible venues. Directional still applies its own strategy rules and current
-multi-venue, data-freshness, account-route, balance, and risk checks. A
-configured symbol list remains available with `universe_mode: configured` as
-an explicit override for controlled campaigns.
+multi-venue, data-freshness, account-route, balance, and risk checks. Static symbol lists and manually configured per-symbol routes are disabled;
+the runtime must use `universe_mode: hedge_shared` and derive its symbols and
+routes from the active Hedge pool.
 
 The producer must not add assets through an independent top-volume ranking.
 When Hedge's route matcher removes a base asset, the active Directional pool
