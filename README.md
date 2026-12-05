@@ -355,22 +355,51 @@ podman compose up --build -d
 podman compose exec executor python main.py --preflight
 ```
 
-## Directional Trading v1 (separate runtime)
+## Directional Trading v1 — shared market-data source
 
-Directional runs in `executor-py` and obtains its own market data through CCXT.
-It does **not** consume the Go arbitrage scanner's Redis channel. The default
-Compose stack therefore contains only the Directional executor, Redis, and
-PostgreSQL. The Go scanner is opt-in and reserved for the Hedge/arbitrage stack:
+Directional consumes **market-data snapshots produced by the existing Hedge Go
+scanner**. This is data-source reuse only: Directional does not consume Hedge
+arbitrage signals, route decisions, or strategy-specific rejection outcomes,
+and it does not add arbitrage behavior to the Directional runtime.
 
-```bash
-# Directional stack (default; scanner is not started)
+The default Compose stack starts:
+
+- \`scanner\`: Hedge scanner and shared market-data producer.
+- \`directional-scanner\`: analysis-only Go Directional scanner.
+- \`executor\`: Python Directional runtime (Directional entries remain disabled
+  by default).
+- \`redis\` and \`postgres\`.
+
+Start the development stack with:
+
+\`\`\`bash
 podman compose up -d --build
+\`\`\`
 
-# Hedge/arbitrage stack (explicitly opt into scanner)
-podman compose --profile hedge up -d --build
-```
+### Shared data cadence
 
-Do not enable the Hedge scanner in the Directional stack: it polls exchange
-markets and publishes arbitrage signals that Directional-only mode does not
-consume. Keep the two trading modes isolated by their own environment and
-exchange account configuration.
+| Data | Cadence |
+|---|---:|
+| Market discovery / registry | 15 minutes |
+| Closed OHLCV snapshots (4H/1H/15M/5M) | 60 seconds |
+| Additional common-market orderbooks for Directional | 10 seconds |
+| Shared Redis orderbook publication | 5 seconds; 15-second TTL |
+| Directional Python evaluation | 60 seconds configured |
+
+The Hedge scanner's existing fast orderbook polling remains unchanged to
+preserve Hedge's own freshness requirements. For additional common markets,
+the same scanner process reuses its adapters and in-memory StateStore; there is
+no separate Directional market-data collector.
+
+Spot and linear USDT Futures eligibility are evaluated independently. A
+market must be active on at least two connected CEXs of the same market type.
+The producer selects a bounded common universe and publishes every eligible
+venue for each selected asset. Directional ranks venues using these shared
+orderbooks and 5M candles, then refreshes live data from the selected CEX as a
+final pre-order check. If fewer than two venues have fresh, valid data, the
+entry is rejected.
+
+Directional remains independent at the strategy and execution layers. It
+does not read or execute Hedge arbitrage signals. Keep Directional disabled
+until the dedicated sandbox runbook, exchange account configuration, and
+risk controls have been reviewed.
