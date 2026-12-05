@@ -232,7 +232,11 @@ def test_production_exit_manager_runs_tp1_against_isolated_paper_adapters(tmp_pa
             return True
 
     class Risk:
+        def __init__(self):
+            self.released = []
+
         def release_position(self, position_id):
+            self.released.append(position_id)
             return True
 
     class Redis:
@@ -298,3 +302,15 @@ def test_production_exit_manager_runs_tp1_against_isolated_paper_adapters(tmp_pa
     assert replacement.quantity == pytest.approx(0.5)
     assert len(store.pnl_events) == 1
     assert store.position["pnl_status"] == "INCOMPLETE"
+
+    runtime.update_mark_price("BTC/USDT", 116.0)
+    final_exit = manager.process_update(
+        "paper-position-1", 116.0, MarketRegime.BULLISH_STRONG,
+        2.0, 104.0, 118.0,
+    )
+    assert final_exit.status == PositionState.CLOSED.value
+    assert store.position["status"] == PositionState.CLOSED.value
+    assert store.position["quantity"] == pytest.approx(0.0)
+    assert store.position["exchange_stop_order_id"] is None
+    assert runtime.spot_balance("BTC/USDT") == pytest.approx(0.0)
+    assert manager.risk_manager.released == ["paper-position-1"]
