@@ -21,3 +21,12 @@ The producer must not add assets through an independent top-volume ranking.
 When Hedge's route matcher removes a base asset, the active Directional pool
 must stop exposing it; when Hedge selects no eligible assets, the active pool
 is cleared rather than left to expire on TTL.
+
+The active Redis universe is published as one versioned
+`directional.universe.v1` snapshot. Its `assets` object groups market
+records by base asset while retaining every exchange, symbol, and market type
+record independently. The Go Directional scanner and Python engine consume
+this same envelope; the Go scanner flattens its market records only for
+strategy evaluation. A single Redis SET with TTL publishes the completed
+snapshot atomically. Venue-specific per-market snapshot keys remain lookup
+data for execution preflight, not an alternative universe source.
