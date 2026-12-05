@@ -108,3 +108,69 @@ def test_walk_forward_requires_folds():
             symbol="BTC/USDT", market_type="spot",
             candles_4h=[], candles_1h=[], candles_15m=[], folds=[],
         )
+
+
+
+def test_parameter_sensitivity_runs_each_frozen_variant_on_same_fold(monkeypatch):
+    calls = []
+
+    class FakeBacktester:
+        def __init__(self, config):
+            self.config = config
+
+        def run(self, signals, bars_by_symbol):
+            calls.append(self.config.risk_pct)
+            return SimpleNamespace(total_trades=0)
+
+    monkeypatch.setattr(walk_forward, "DirectionalBacktester", FakeBacktester)
+    monkeypatch.setattr(
+        walk_forward, "build_raw_candle_replay",
+        lambda **_kwargs: ([], []),
+    )
+    fold = _fold()
+    variants = [
+        walk_forward.ParameterSensitivityVariant(
+            "baseline", _market_config(),
+            RegimeThresholds(10, 15, 25, 10), _backtest_config(),
+        ),
+        walk_forward.ParameterSensitivityVariant(
+            "lower-risk", _market_config(),
+            RegimeThresholds(10, 15, 25, 10),
+            _backtest_config_with_risk(0.005),
+        ),
+    ]
+
+    results = walk_forward.run_parameter_sensitivity(
+        symbol="BTC/USDT", market_type="spot",
+        candles_4h=[[1, 1, 1, 1, 1, 1]],
+        candles_1h=[[1, 1, 1, 1, 1, 1]],
+        candles_15m=[[1, 1, 1, 1, 1, 1]],
+        folds=[fold], variants=variants,
+    )
+
+    assert [item.variant_id for item in results] == ["baseline", "lower-risk"]
+    assert len(results[0].fold_results) == len(results[1].fold_results) == 1
+    assert calls == [0.01, 0.005]
+
+
+def _backtest_config_with_risk(risk_pct):
+    return BacktestConfig(
+        initial_equity_usdt=1000, risk_pct=risk_pct, max_trade_risk_usdt=10,
+        max_daily_loss_usdt=10, fee_pct_per_side=0.1,
+        slippage_pct_per_side=0.05, quantity_step=0.001,
+        minimum_quantity=0.001, minimum_notional_usdt=5,
+        trailing_buffer_atr=0.5, funding_buffer_pct=0,
+    )
+
+
+def test_parameter_sensitivity_rejects_duplicate_variant_ids():
+    variant = walk_forward.ParameterSensitivityVariant(
+        "same", _market_config(), RegimeThresholds(10, 15, 25, 10),
+        _backtest_config(),
+    )
+    with pytest.raises(ValueError, match="IDs must be unique"):
+        walk_forward.run_parameter_sensitivity(
+            symbol="BTC/USDT", market_type="spot",
+            candles_4h=[], candles_1h=[], candles_15m=[],
+            folds=[_fold()], variants=[variant, variant],
+        )
