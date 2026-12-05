@@ -3,6 +3,7 @@
 All timestamps are candle-open UTC milliseconds. A decision is made only after
 its 15m candle closes; higher-timeframe inputs are filtered by close time.
 """
+import math
 from typing import Mapping, Optional, Sequence
 
 from directional_backtest import BacktestBar, BacktestSignal
@@ -13,7 +14,7 @@ from directional_indicators import (
 )
 from directional_market_data import DirectionalMarketDataConfig
 from directional_regime import (
-    DirectionalAction, MarketRegime, RegimeThresholds,
+    DirectionalAction, RegimeThresholds,
     action_for_regime, classify_market_regime,
 )
 
@@ -32,7 +33,7 @@ def _validate_ohlcv(rows: Sequence[Sequence[float]], timeframe: str):
             raise ValueError(f"{timeframe} OHLCV row must contain timestamp and OHLCV")
         timestamp, open_, high, low, close, volume = (float(value) for value in row[:6])
         if (
-            not all(__import__("math").isfinite(value) for value in
+            not all(math.isfinite(value) for value in
                     (timestamp, open_, high, low, close, volume))
             or timestamp <= 0 or int(timestamp) != timestamp
             or int(timestamp) % interval != 0
@@ -58,6 +59,7 @@ def build_raw_candle_replay(
     *,
     contract_multiplier: float = 1.0,
     funding_rate_pct_by_15m_timestamp: Optional[Mapping[int, float]] = None,
+    cost_per_unit_provider=None,
 ):
     """Return (BacktestSignal list, BacktestBar list) using the live signal evaluator.
 
@@ -65,8 +67,6 @@ def build_raw_candle_replay(
     keyed by 15m candle-open timestamp. Missing keys mean no funding event in
     that bar; they are not an inferred funding-rate estimate.
     """
-    import math
-
     if not str(symbol).strip():
         raise ValueError("symbol is required")
     if market_type not in ("spot", "linear_perpetual"):
@@ -156,7 +156,11 @@ def build_raw_candle_replay(
                 atr_1h=float(atr_1h),
                 stop_buffer_atr=cfg.stop_buffer_atr,
                 structural_targets_1h=targets,
-                cost_per_unit_usdt=cfg.cost_per_unit_usdt,
+                cost_per_unit_usdt=(
+                    cost_per_unit_provider(symbol, close_15m)
+                    if cost_per_unit_provider is not None
+                    else cfg.cost_per_unit_usdt
+                ),
                 minimum_net_reward_risk=cfg.minimum_net_reward_risk,
                 signal_timestamp_ms=int(c15[-1][0]),
             )
