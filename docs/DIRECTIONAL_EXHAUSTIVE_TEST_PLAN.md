@@ -327,7 +327,7 @@ DGO-001 through DGO-009 have unit/contract coverage added in the Directional bra
 | SHARED-003 | Hedge route orderbook freshness | Existing Hedge fast polling and 2.5-second freshness contract are unchanged |
 | SHARED-004 | Additional Directional common-market orderbooks | Same Hedge scanner adapters refresh non-Hedge common markets every 10 seconds |
 | SHARED-005 | Redis orderbook publication | Shared books publish every 5 seconds with 15-second TTL and timestamp checks |
-| SHARED-006 | Spot eligibility | A Spot pair is eligible only when active on at least two healthy CEXs |
+| SHARED-006 | Spot eligibility | A Spot pair is eligible only when active on at least two configured, connected CEXs |
 | SHARED-007 | Futures eligibility | A linear USDT-settled Futures contract is eligible only when active on at least two CEXs; Spot availability cannot satisfy Futures eligibility |
 | SHARED-008 | Symbol/contract mapping | Raw market ID, canonical symbol, market type, quote/settlement, and contract properties must agree |
 | SHARED-009 | Common-universe selection | Top 20 common assets per market type are ranked by aggregated venue volume, and every eligible venue for each selected asset is published |
