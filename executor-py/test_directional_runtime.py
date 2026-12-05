@@ -90,11 +90,9 @@ def test_build_directional_runtime_rejects_disabled_config():
 def _runtime_config():
     return {
         "enabled": True,
-        "universe_mode": "configured",
-        "symbols": ["BTC/USDT"],
-        "symbol_routes": {"BTC/USDT": {
-            "spot_long": "BTC/USDT", "futures_short": "BTC/USDT:USDT"
-        }},
+        "universe_mode": "hedge_shared",
+        "symbols": [],
+        "symbol_routes": {},
         "timeframes": {"regime": "4h", "structure": "1h", "entry": "15m", "execution": "5m"},
         "exchanges": {"spot_long": "auto", "futures_short": "auto"},
         "indicators": {
