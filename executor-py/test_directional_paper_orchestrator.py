@@ -280,7 +280,7 @@ def test_recovery_restores_broker_and_validates_protected_position(tmp_path):
     )
     report = restarted.recover()
 
-    assert report["ready"] is True
+    assert report["ready"] is True, report
     assert report["action"] == "RESUME"
     assert report["open_positions_checked"] == 1
     assert restarted_runtime.spot_balance("BTC/USDT") == pytest.approx(0.5)
