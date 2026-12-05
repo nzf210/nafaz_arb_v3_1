@@ -207,15 +207,15 @@ func NewRESPClientWithOptions(options RESPClientOptions) *RESPClient {
 
 func encodeRESPCommand(args ...string) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("*%d\\r\\n", len(args)))
-	for _, arg := range args { sb.WriteString(fmt.Sprintf("$%d\\r\\n%s\\r\\n", len(arg), arg)) }
+	sb.WriteString(fmt.Sprintf("*%d\r\n", len(args)))
+	for _, arg := range args { sb.WriteString(fmt.Sprintf("$%d\r\n%s\r\n", len(arg), arg)) }
 	return sb.String()
 }
 
 func readRESPResponse(reader *bufio.Reader) (string, int64, bool, error) {
-	line, err := reader.ReadString('\\n')
+	line, err := reader.ReadString('\n')
 	if err != nil { return "", 0, false, err }
-	line = strings.TrimSuffix(strings.TrimSuffix(line, "\\n"), "\\r")
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 	if len(line) == 0 { return "", 0, false, errors.New("empty RESP response") }
 	switch line[0] {
 	case '+': return line[1:], 0, false, nil
