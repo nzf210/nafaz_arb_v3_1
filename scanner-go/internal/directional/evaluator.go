@@ -66,6 +66,7 @@ func (e Evaluator) Evaluate(op Opportunity, now time.Time) (*Candidate, string) 
 	return &Candidate{
 		SchemaVersion: SchemaVersion, Stage: "market_screen",
 		RequiresPythonValidation: true,
+		ScreeningEMAFastPeriod: cfg.EMAFastPeriod, ScreeningEMASlowPeriod: cfg.EMASlowPeriod,
 		CandidateID: candidateID, OpportunityID: op.OpportunityID,
 		Exchange: op.Exchange, Symbol: op.Symbol, MarketType: op.MarketType,
 		Action: action, Regime: regime,
