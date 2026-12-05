@@ -55,3 +55,41 @@ def test_raw_cli_requires_funding_csv_for_perpetual():
     ]
     with pytest.raises(ValueError, match="--funding-csv is required"):
         cli.main(args)
+
+
+def test_raw_cli_writes_machine_readable_report(tmp_path, monkeypatch):
+    import json
+
+    for filename in ("4h.csv", "1h.csv", "15m.csv"):
+        (tmp_path / filename).write_text("fixture", encoding="utf-8")
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(cli, "_read_ohlcv_csv", lambda _path: [
+        [1_728_000_000_000, 100.0, 101.0, 99.0, 100.5, 10.0]
+    ])
+    monkeypatch.setattr(cli, "build_raw_candle_replay", lambda **_kwargs: ([], []))
+
+    args = [
+        "--symbol", "BTC/USDT", "--market-type", "spot",
+        "--ohlcv-4h", str(tmp_path / "4h.csv"),
+        "--ohlcv-1h", str(tmp_path / "1h.csv"),
+        "--ohlcv-15m", str(tmp_path / "15m.csv"),
+        "--ema-fast-period", "5", "--ema-slow-period", "10",
+        "--adx-period", "3", "--atr-period", "3", "--slope-lookback", "2",
+        "--volume-lookback", "3", "--minimum-volume-ratio-15m", "1",
+        "--stop-buffer-atr", "0.5", "--cost-per-unit-usdt", "0.1",
+        "--minimum-net-reward-risk", "0.1",
+        "--adx-sideways-max", "10", "--adx-weak-min", "15",
+        "--adx-strong-min", "25", "--atr-pct-extreme-min", "10",
+        "--initial-equity-usdt", "1000", "--risk-pct", "0.01",
+        "--max-trade-risk-usdt", "10", "--max-daily-loss-usdt", "10",
+        "--fee-pct-per-side", "0.1", "--slippage-pct-per-side", "0.05",
+        "--funding-buffer-pct", "0", "--quantity-step", "0.001",
+        "--minimum-quantity", "0.001", "--minimum-notional-usdt", "5",
+        "--trailing-buffer-atr", "0.5", "--output", str(output),
+    ]
+
+    assert cli.main(args) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["mode"] == "raw_ohlcv_production_evaluator_replay"
+    assert report["generated_signal_count"] == 0
+    assert report["input_bar_counts"] == {"4h": 1, "1h": 1, "15m": 1}
