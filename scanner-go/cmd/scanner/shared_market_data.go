@@ -309,8 +309,8 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engine.MatchResult) {
 	nowMs := time.Now().UnixMilli()
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
-	selected := selectedSharedMarketKeys(registrySnapshot)
-	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
+	hegeSelectedMarkets := hedgeSelectedSharedMarkets(registrySnapshot, matchRes)
+	hegeSelected := make(map[string]map[domain.CanonSymbol]bool)
 	for exchange, markets := range matchRes.PollingTargets {
 		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
 		for _, market := range markets {
@@ -321,11 +321,8 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 	for exchange := range r.Adapters {
 		sems[exchange] = make(chan struct{}, 4)
 	}
-	for _, market := range eligibleSharedMarkets(registrySnapshot) {
+	for _, market := range hedgeSelectedMarkets {
 		key := market.Exchange + ":" + string(market.CanonSymbol)
-		if !selected[key] {
-			continue
-		}
 		if r.isBookStreamed(market.Exchange, market.CanonSymbol) {
 			continue
 		}
