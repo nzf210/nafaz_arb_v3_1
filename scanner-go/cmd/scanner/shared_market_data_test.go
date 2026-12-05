@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"nafaz_arb/internal/adapter"
 	"nafaz_arb/internal/domain"
 	"nafaz_arb/internal/engine"
 	"nafaz_arb/internal/sink"
@@ -130,4 +129,3 @@ func TestSharedMarketPublisherWritesFreshOrderbooksAndRegistry(t *testing.T) {
 	}
 }
 
-var _ adapter.ExchangeAdapter
