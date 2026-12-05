@@ -12,6 +12,25 @@ import (
 	"nafaz_arb/internal/sink"
 )
 
+func TestClearDirectionalOpportunityPoolRemovesStaleUniverse(t *testing.T) {
+	ctx := context.Background()
+	kv := sink.NewMemoryKVStore()
+	if err := kv.SetTTL(ctx, "directional:opportunities:active", "[]", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	runner := &Runner{OpportunityStore: kv}
+	nowMs := time.Now().UnixMilli()
+	if !runner.clearDirectionalOpportunityPool(ctx, nowMs, "test clear", map[string]any{"test": true}) {
+		t.Fatal("expected active Directional pool to clear")
+	}
+	if _, err := kv.Get(ctx, "directional:opportunities:active"); err == nil {
+		t.Fatal("stale active Directional pool must be deleted")
+	}
+	if runner.lastPoolPublishMs != nowMs {
+		t.Fatalf("last pool publish timestamp = %d, want %d", runner.lastPoolPublishMs, nowMs)
+	}
+}
+
 func TestScannerEndToEndDryRunPipeline(t *testing.T) {
 	nowMs := time.Now().UnixMilli()
 
