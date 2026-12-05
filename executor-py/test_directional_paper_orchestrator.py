@@ -14,6 +14,7 @@ class Store:
         self.pnl_events = []
         self.fail_stop_order = False
         self.fail_entry_order = False
+        self.budget_reservations = {}
 
     def create_directional_position(self, position):
         if self.position is not None:
@@ -45,6 +46,12 @@ class Store:
     def update_directional_order_status(self, order_id, status):
         return True
 
+    def directional_active_budget_reservations(self):
+        return {
+            "reservations": dict(self.budget_reservations),
+            "incomplete_position_ids": [],
+        }
+
     def record_directional_pnl_event(self, **event):
         self.pnl_events.append(event)
         return True
@@ -54,13 +61,22 @@ class Risk:
     def __init__(self):
         self.reserved = []
         self.released = []
+        self.db_store = None
 
     def reserve_position(self, **kwargs):
         self.reserved.append(kwargs)
+        if self.db_store is not None:
+            self.db_store.budget_reservations[kwargs["position_id"]] = {
+                "risk_group_id": kwargs["risk_group_id"],
+                "risk_amount_usdt": kwargs["risk_amount_usdt"],
+                "notional_usdt": kwargs["notional_usdt"],
+            }
         return True
 
     def release_position(self, position_id):
         self.released.append(position_id)
+        if self.db_store is not None:
+            self.db_store.budget_reservations.pop(position_id, None)
         return True
 
 
@@ -516,3 +532,29 @@ def test_fault_injection_failed_emergency_exit_never_resumes_unprotected_after_r
         for item in report["issues"]
     )
     assert restarted.runtime.spot_balance("BTC/USDT") == pytest.approx(0.5)
+
+
+
+def test_fault_injection_orphaned_risk_reservation_halts_after_restart(tmp_path):
+    runtime = PaperDirectionalRuntime(
+        str(tmp_path / "orphan-risk.sqlite3"), {"BTC/USDT": 100.0}
+    )
+    store, risk, redis = Store(), Risk(), Redis()
+    store.budget_reservations["orphan-position"] = {
+        "risk_group_id": "orphan-position",
+        "risk_amount_usdt": 2.0,
+        "notional_usdt": 50.0,
+    }
+    restarted = PaperDirectionalOrchestrator(
+        PaperDirectionalRuntime(str(tmp_path / "orphan-risk.sqlite3")),
+        store, risk, redis, "spot",
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+    )
+    report = restarted.recover()
+    assert report["ready"] is False
+    assert report["action"] == "HALT_FOR_MANUAL_RECONCILIATION"
+    assert any(
+        item["type"] == "ORPHAN_RISK_RESERVATION"
+        and item["position_id"] == "orphan-position"
+        for item in report["issues"]
+    )
