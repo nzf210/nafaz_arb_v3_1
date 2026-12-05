@@ -7,7 +7,6 @@ risk-snapshot, constraints, and execution-plan providers.
 """
 from dataclasses import dataclass
 import hashlib
-import math
 from typing import Any, Mapping, Sequence
 
 from directional_regime import DirectionalAction
