@@ -425,7 +425,7 @@ podman compose up -d --build
 |---|---:|
 | Market discovery / registry | 15 minutes |
 | Closed OHLCV snapshots (4H/1H/15M/5M) | 60 seconds |
-| Additional common-market orderbooks for Directional | 10 seconds |
+| Additional orderbooks for Hedge-selected Directional assets | 10 seconds |
 | Shared Redis orderbook publication | 5 seconds; 15-second TTL |
 | Directional Python evaluation | 60 seconds configured |
 
