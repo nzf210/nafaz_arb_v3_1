@@ -29,10 +29,15 @@ receive production exchange clients. Its own SQLite ledger persists broker
 snapshots and runtime events and can recover state after process restart.
 `reconcile()` checks persisted orders and aggregate open-stop coverage against
 simulated exposure. This is paper-state reconciliation only; it does not
-validate real venue balances or exchange-side orders. The runtime does not yet integrate the production signal runner, position
-monitor, or exit manager, nor does it maintain the production PostgreSQL
-position/risk records. Its partial-exit and close methods are broker-level
-simulation primitives, not a complete strategy lifecycle. It does not model
+validate real venue balances or exchange-side orders. The SQLite ledger is a
+single-process/single-writer test ledger; it is not a multi-process coordination
+or production persistence replacement. The runtime does not automatically construct or orchestrate the production
+signal runner, position monitor, or exit manager, nor does it maintain the
+production PostgreSQL position/risk records. An integration test exercises the
+production Directional exit manager against the paper adapters for TP1 partial
+reduction and stop cancel/re-protection, but that is not yet an end-to-end
+strategy runtime or campaign. Its partial-exit and close methods remain
+broker-level simulation primitives. It does not model
 venue-specific fees, funding settlement schedules, queue priority, latency,
 market impact, exchange precision, liquidation, or every partial-fill/cancel
 race.
