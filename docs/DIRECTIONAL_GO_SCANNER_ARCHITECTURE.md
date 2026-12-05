@@ -96,8 +96,8 @@ Hedge route-selection metadata and eligible venue count/names. Every record
 in the active pool must belong to a base asset in Hedge's current
 `MatchedBaseAssets` set. Hedge funding/basis profitability rejection is never
 a Directional exclusion reason. Python follows this active Hedge-selected pool
-in `hedge_shared` mode; `configured` remains an explicit override for
-controlled campaigns.
+in mandatory `hedge_shared` mode. Static `configured` universes and
+per-symbol route overrides are rejected by the enabled runtime.
 
 ## Cadence and bounded load
 
