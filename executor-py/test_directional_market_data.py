@@ -2,7 +2,8 @@ import pytest
 
 from directional_market_data import (
     CCXTDirectionalMarketDataProvider, DirectionalMarketDataConfig,
-    RedisDirectionalMarketDataProvider, _RedisSnapshotExchange,
+    RedisDirectionalMarketDataProvider, RedisDirectionalExecutionMarketData,
+    _RedisSnapshotExchange,
 )
 from directional_regime import RegimeThresholds
 
@@ -220,3 +221,108 @@ def test_redis_directional_provider_rejects_go_python_screening_ema_mismatch():
     result = provider.evaluate("BTC/USDT")
     assert result.signal is None
     assert result.reason == "go_directional_candidate_screening_config_mismatch"
+
+
+def test_redis_directional_execution_market_data_reads_fresh_shared_scanner_book():
+    import json
+
+    class FakeRedis:
+        def get(self, key):
+            assert key == "directional:market:book:okx:BTC/USDT"
+            return json.dumps({
+                "schema_version": "directional.market_book.v1",
+                "exchange": "okx",
+                "symbol": "BTC/USDT",
+                "market_type": "spot",
+                "timestamp_ms": 100_000,
+                "eligible_venue_count": 2,
+                "eligible_exchanges": ["mexc", "okx"],
+                "bids": [{"price": 100.0, "quantity": 2.0}],
+                "asks": [{"price": 100.2, "quantity": 3.0}],
+            })
+
+    adapter = RedisDirectionalExecutionMarketData(
+        object(), FakeRedis(), "okx", "spot", clock_ms=lambda: 105_000,
+    )
+    book = adapter.fetch_order_book("BTC/USDT", 10)
+    assert book["timestamp"] == 100_000
+    assert book["bids"] == [[100.0, 2.0]]
+    assert book["asks"] == [[100.2, 3.0]]
+
+
+def test_redis_directional_execution_market_data_fails_closed_on_stale_or_single_venue_book():
+    import json
+
+    payload = {
+        "schema_version": "directional.market_book.v1",
+        "exchange": "okx", "symbol": "BTC/USDT", "market_type": "spot",
+        "timestamp_ms": 100_000, "eligible_venue_count": 1,
+        "eligible_exchanges": ["okx"],
+        "bids": [{"price": 100.0, "quantity": 2.0}],
+        "asks": [{"price": 100.2, "quantity": 3.0}],
+    }
+
+    class FakeRedis:
+        def get(self, key):
+            return json.dumps(payload)
+
+    adapter = RedisDirectionalExecutionMarketData(
+        object(), FakeRedis(), "okx", "spot", clock_ms=lambda: 100_001,
+    )
+    with pytest.raises(ValueError, match="cross-venue eligible"):
+        adapter.fetch_order_book("BTC/USDT")
+
+    payload["eligible_venue_count"] = 2
+    payload["eligible_exchanges"] = ["okx", "mexc"]
+    stale_adapter = RedisDirectionalExecutionMarketData(
+        object(), FakeRedis(), "okx", "spot", clock_ms=lambda: 120_001,
+    )
+    with pytest.raises(ValueError, match="stale"):
+        stale_adapter.fetch_order_book("BTC/USDT")
+
+
+def test_redis_directional_provider_rejects_market_without_two_venues():
+    import json
+
+    now_ms = 1_000_000
+    candidate = {
+        "schema_version": "directional.v1",
+        "stage": "market_screen",
+        "requires_python_validation": True,
+        "screening_ema_fast_period": 5,
+        "screening_ema_slow_period": 10,
+        "exchange": "okx",
+        "symbol": "BTC/USDT",
+        "market_type": "spot",
+        "opportunity_id": "fixture",
+        "generated_at_ms": now_ms - 100,
+        "expires_at_ms": now_ms + 60_000,
+        "signal_timestamp_ms": now_ms - 1_000,
+    }
+    snapshot = {
+        "schema_version": "directional.v1",
+        "exchange": "okx",
+        "symbol": "BTC/USDT",
+        "market_type": "spot",
+        "opportunity_id": "fixture",
+        "eligible_venue_count": 1,
+        "eligible_exchanges": ["okx"],
+        "market_data": {"candles": {"15m": []}},
+    }
+
+    class FakeRedis:
+        def get(self, key):
+            if key == "directional:candidate:latest:okx:BTC/USDT":
+                return json.dumps(candidate)
+            if key == "directional:opportunity:okx:BTC/USDT":
+                return json.dumps(snapshot)
+            raise AssertionError(key)
+
+    provider = RedisDirectionalMarketDataProvider(
+        FakeExchange(), FakeRedis(), "okx", "spot",
+        RegimeThresholds(10, 15, 25, 10), _config(),
+        clock_ms=lambda: now_ms,
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is None
+    assert result.reason == "directional_market_not_available_on_two_eligible_cexs"
