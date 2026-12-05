@@ -92,6 +92,42 @@ class SQLitePaperLedger:
             } for row in rows)
 
 
+class _PersistentPaperProtectionAdapter:
+    """Persist every protective-stop mutation through the owning runtime."""
+
+    def __init__(self, runtime, market_type: str):
+        self._runtime = runtime
+        self.market_type = market_type
+        self.broker = runtime.broker
+        self._adapter = PaperDirectionalProtectionAdapter(self.broker, market_type)
+
+    def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
+        with self._runtime._lock:
+            self._runtime._ensure_ready()
+            order = self._adapter.place_stop_market(
+                symbol, side, quantity, trigger_price, reduce_only, client_order_id,
+            )
+            self._runtime._persist("PROTECTIVE_STOP_PLACED", {
+                "market_type": self.market_type, "order_id": order.order_id,
+                "symbol": symbol, "side": side, "quantity": quantity,
+                "trigger_price": trigger_price,
+            })
+            return order
+
+    def fetch_stop_order(self, order_id: str, symbol: str):
+        return self._adapter.fetch_stop_order(order_id, symbol)
+
+    def cancel_stop_order(self, order_id: str, symbol: str) -> bool:
+        with self._runtime._lock:
+            self._runtime._ensure_ready()
+            canceled = self._adapter.cancel_stop_order(order_id, symbol)
+            if canceled:
+                self._runtime._persist("PROTECTIVE_STOP_CANCELED", {
+                    "market_type": self.market_type, "order_id": order_id,
+                    "symbol": symbol,
+                })
+            return canceled
+
 class PaperDirectionalRuntime:
     """Persistent paper-only broker lifecycle; never accepts exchange clients."""
 
@@ -188,12 +224,11 @@ class PaperDirectionalRuntime:
         except KeyError as exc:
             raise ValueError("unsupported paper market type") from exc
 
-    def protection_adapter(self, market_type: str) -> PaperDirectionalProtectionAdapter:
+    def protection_adapter(self, market_type: str):
         self._ensure_ready()
-        try:
-            return self._protection[market_type]
-        except KeyError as exc:
-            raise ValueError("unsupported paper market type") from exc
+        if market_type not in self._protection:
+            raise ValueError("unsupported paper market type")
+        return _PersistentPaperProtectionAdapter(self, market_type)
 
     def capture_spot_baseline(self, symbol: str) -> float:
         with self._lock:
