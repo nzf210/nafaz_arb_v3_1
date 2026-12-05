@@ -32,6 +32,8 @@ type Opportunity struct {
 	MarketType    string     `json:"market_type"`
 	HedgeStatus   string     `json:"hedge_status,omitempty"`
 	HedgeReason   string     `json:"hedge_reason,omitempty"`
+	EligibleVenueCount int `json:"eligible_venue_count"`
+	EligibleExchanges []string `json:"eligible_exchanges"`
 	MarketData    MarketData `json:"market_data"`
 }
 
