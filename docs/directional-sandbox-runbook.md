@@ -84,14 +84,66 @@ This runbook does not authorize production orders or VPS deployment. Production
 activation requires a separate release decision after out-of-sample backtest,
 sandbox acceptance, fault testing, and an owner-reviewed rollback plan.
 
-## Container composition
+## Shared scanner and Directional data flow
 
-The default `compose.yaml` is the Directional stack: `executor`, `redis`,
-and `postgres`. The Go `scanner` service is assigned to the opt-in Compose
-profile `hedge` and is not started by the default `podman compose up`.
+The Hedge Go scanner is the single shared market-data producer for Hedge and
+Directional. Directional consumes its Redis market snapshots; it does not
+consume Hedge arbitrage signals, route decisions, or rejection outcomes.
 
-- Directional: `podman compose up -d --build`
-- Hedge/arbitrage: `podman compose --profile hedge up -d --build`
+The default Compose stack starts both Go processes:
 
-The Directional executor obtains candles, tickers, and order books directly
-through its CCXT clients. It does not read `core:signals` from the scanner.
+- \`scanner\`: Hedge scanner and shared market-data producer.
+- \`directional-scanner\`: analysis-only Go Directional candidate scanner.
+- \`executor\`: Python runtime, which remains disabled for Directional entries
+  unless the separately reviewed Directional configuration and sandbox gates
+  are explicitly enabled.
+- \`redis\` and \`postgres\`: shared infrastructure.
+
+Start the stack with:
+
+- \`podman compose up -d --build\`
+
+### Shared market-data cadence
+
+| Data | Cadence / freshness |
+|---|---|
+| Market discovery and registry | 15 minutes |
+| Closed OHLCV snapshots (4H/1H/15M/5M) | 60 seconds |
+| Hedge route orderbooks | Existing Hedge polling cadence; preserve its 2.5-second freshness requirement |
+| Additional common-market orderbooks for Directional | Poll every 10 seconds |
+| Redis shared orderbook publication | Every 5 seconds; 15-second TTL and timestamp freshness validation |
+| Directional Python scan loop | 60 seconds configured; candidate polling can run sooner |
+
+The shared universe is built from active market descriptors across healthy,
+connected CEXs. Spot and linear USDT Futures are evaluated independently.
+An asset is published as Directional-eligible only when the same market type
+is active on at least two CEXs. The publisher selects a bounded top-20 common
+asset universe per market type by aggregated reported 24-hour volume, then
+publishes the records for every eligible venue for each selected asset.
+
+The Hedge scanner's existing fast orderbook polling is not slowed down. For
+additional Directional-eligible markets outside the Hedge route matrix, the
+same scanner process uses its existing exchange adapters and StateStore to
+refresh orderbooks at a bounded 10-second cadence. It publishes the shared
+orderbook, best bid/ask, and mid-price snapshots to Redis; no separate
+Directional market-data collector process is introduced.
+
+### Directional consumption and execution
+
+- The Go Directional scanner reads the shared OHLCV opportunity pool and
+  produces analysis-only candidates.
+- Python reads the exact Redis OHLCV snapshot and verifies the candidate,
+  schema, timestamps, and minimum two-CEX eligibility.
+- Venue comparison uses the Hedge scanner's Redis orderbook and 5M candle
+  snapshots. It compares spread, estimated slippage, depth, and exchange fee
+  inputs from the configured market constraints.
+- After one venue is selected, a live CCXT preflight refreshes that selected
+  venue's 5M candles and orderbook immediately before order submission. If the
+  live check fails, the entry is rejected; it does not fall back to another
+  venue for that attempt.
+- Open-position monitoring and account/order/protection operations continue
+  to use the exchange clients directly where live account state is required.
+
+Do not use an expired Redis snapshot as an execution price. A missing, stale,
+ineligible, or inconsistent snapshot fails closed. This runbook does not
+authorize production orders, production credentials, VPS deployment, or merge.
