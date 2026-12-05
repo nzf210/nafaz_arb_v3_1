@@ -181,7 +181,6 @@ class PaperDirectionalOrchestrator:
         updates = {
             "quantity": filled,
             "entry_price": float(entry_price),
-            "status": PositionState.POSITION_OPEN.value,
             "protection_status": "PENDING",
         }
         if not self.db_store.update_directional_position(position_id, updates):
