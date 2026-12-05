@@ -6,7 +6,7 @@
 
 - The caller supplies a validated position payload, quantity, accepted execution plan, risk budget, and deterministic position/client-order identifiers. Signal evaluation, venue selection, market constraints, and sizing remain upstream responsibilities.
 - The orchestrator persists the position, reserves risk, submits the simulated entry, records the order, and requires verified protective-stop placement before returning a protected position.
-- `process_exit_update` delegates TP1, TP2, stop, and trailing decisions to the existing `DirectionalExitManager`, injected with adapters owned by the paper runtime.
+- `process_exit_update` delegates TP1, TP2, and trailing decisions to the existing `DirectionalExitManager`; `process_bar` simulates OHLC stop fills and reconciles their order, PnL status, position closure, and risk release.
 - The constructor validates adapter ownership against the supplied paper broker and refuses non-paper exchange identities or mismatched market types.
 
 ## Usage contract
