@@ -189,6 +189,8 @@ func TestDynamicDiscoveryMatchingDelistingAndFaultIsolation(t *testing.T) {
 		c.Enabled = true
 		c.BaseURL = url
 		c.MaxRetries = 0
+		c.MarketDiscovery.Allowlist = nil
+		c.SymbolAllowlist = nil
 		c.MarketDiscovery.Blocklist = []string{"BLOCKED"}
 		exchangesCfg.Exchanges[name] = c
 	}

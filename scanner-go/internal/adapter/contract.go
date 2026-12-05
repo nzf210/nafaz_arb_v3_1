@@ -34,6 +34,17 @@ type OHLCVProvider interface {
 	FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error)
 }
 
+// OrderBookStreamEvent carries a complete snapshot from an optional public feed.
+// ExchangeAdapter remains REST-compatible for adapters without streaming support.
+type OrderBookStreamEvent struct {
+	Snapshot *domain.OrderBookSnapshot
+	Err      error
+}
+
+type OrderBookStreamer interface {
+	StreamOrderBooks(ctx context.Context, markets []domain.MarketDescriptor) <-chan OrderBookStreamEvent
+}
+
 type Factory func(cfg domain.ExchangeConfig) (ExchangeAdapter, error)
 
 type Registry struct {

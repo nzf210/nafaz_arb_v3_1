@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"sort"
-	"strings"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -18,8 +18,8 @@ import (
 	"nafaz_arb/internal/adapter/bybit"
 	"nafaz_arb/internal/adapter/mexc"
 	"nafaz_arb/internal/adapter/okx"
-	"nafaz_arb/internal/domain"
 	"nafaz_arb/internal/directional"
+	"nafaz_arb/internal/domain"
 	"nafaz_arb/internal/engine"
 	"nafaz_arb/internal/sink"
 )
@@ -45,11 +45,15 @@ func logJSON(level, msg string, fields map[string]any) {
 func newRedisClientFromEnv(addr string, timeout time.Duration) (*sink.RESPClient, error) {
 	username := strings.TrimSpace(os.Getenv("REDIS_USERNAME"))
 	password := os.Getenv("REDIS_PASSWORD")
-	if username != "" && password == "" { return nil, fmt.Errorf("REDIS_USERNAME requires REDIS_PASSWORD") }
+	if username != "" && password == "" {
+		return nil, fmt.Errorf("REDIS_USERNAME requires REDIS_PASSWORD")
+	}
 	tlsEnabled := false
 	if raw := strings.TrimSpace(os.Getenv("REDIS_TLS")); raw != "" {
 		parsed, err := strconv.ParseBool(raw)
-		if err != nil { return nil, fmt.Errorf("invalid REDIS_TLS: %w", err) }
+		if err != nil {
+			return nil, fmt.Errorf("invalid REDIS_TLS: %w", err)
+		}
 		tlsEnabled = parsed
 	}
 	return sink.NewRESPClientWithOptions(sink.RESPClientOptions{
@@ -67,27 +71,32 @@ func BuildDefaultRegistry() *adapter.Registry {
 }
 
 type Runner struct {
-	ScannerCfg          *domain.ScannerConfig
-	ExchangesCfg        *domain.ExchangesConfig
-	Registry            *adapter.Registry
-	Adapters            map[string]adapter.ExchangeAdapter
-	MarketRegistry      *engine.MarketRegistry
-	Store               *engine.StateStore
-	Evaluator           *engine.MatrixEvaluator
-	Publisher           *sink.SignalPublisher
-	OpportunityStore    sink.KVStore
-	poolMu              sync.Mutex
-	poolPublishInFlight bool
-	lastPoolPublishMs   int64
-	lastSharedBookPublishMs int64
+	ScannerCfg                  *domain.ScannerConfig
+	ExchangesCfg                *domain.ExchangesConfig
+	Registry                    *adapter.Registry
+	Adapters                    map[string]adapter.ExchangeAdapter
+	MarketRegistry              *engine.MarketRegistry
+	Store                       *engine.StateStore
+	Evaluator                   *engine.MatrixEvaluator
+	Publisher                   *sink.SignalPublisher
+	OpportunityStore            sink.KVStore
+	poolMu                      sync.Mutex
+	poolPublishInFlight         bool
+	lastPoolPublishMs           int64
+	lastSharedBookPublishMs     int64
 	lastSharedRegistryPublishMs int64
-	lastDirectionalBookPollMs map[string]int64
-	pollMu              sync.Mutex
-	batchCursor         int
-	lastDiscoveryPollMs map[string]int64
-	lastFundingPollMs   map[string]int64
-	lastCollatPollMs    map[string]int64
-	inFlightTasks       map[string]struct{}
+	lastDirectionalBookPollMs   map[string]int64
+	streamMu                    sync.RWMutex
+	streamedBookMarkets         map[string]bool
+	orderBookStreamsEnabled     bool
+	orderBookStreamCancels      map[string]context.CancelFunc
+	orderBookStreamSymbols      map[string]string
+	pollMu                      sync.Mutex
+	batchCursor                 int
+	lastDiscoveryPollMs         map[string]int64
+	lastFundingPollMs           map[string]int64
+	lastCollatPollMs            map[string]int64
+	inFlightTasks               map[string]struct{}
 }
 
 func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesConfig, reg *adapter.Registry, kv sink.KVStore) (*Runner, error) {
@@ -118,17 +127,25 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 	if strings.TrimSpace(scannerCfg.Engine.RedisAddr) != "" {
 		var redisErr error
 		redisStore, redisErr = newRedisClientFromEnv(scannerCfg.Engine.RedisAddr, 2*time.Second)
-		if redisErr != nil { return nil, fmt.Errorf("initialize Redis transport: %w", redisErr) }
+		if redisErr != nil {
+			return nil, fmt.Errorf("initialize Redis transport: %w", redisErr)
+		}
 	}
 	opportunityStore := kv
 	if opportunityStore == nil {
-		if redisStore != nil { opportunityStore = redisStore } else { opportunityStore = sink.NewMemoryKVStore() }
+		if redisStore != nil {
+			opportunityStore = redisStore
+		} else {
+			opportunityStore = sink.NewMemoryKVStore()
+		}
 	}
 	if kv == nil {
 		if scannerCfg.Engine.DryRun {
 			kv = sink.NewMemoryKVStore()
 		} else {
-			if redisStore == nil { return nil, fmt.Errorf("Redis address is required outside dry-run mode") }
+			if redisStore == nil {
+				return nil, fmt.Errorf("Redis address is required outside dry-run mode")
+			}
 			kv = redisStore
 		}
 	}
@@ -137,20 +154,23 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 	_ = pub.ResetRejectionStats(context.Background())
 
 	return &Runner{
-		ScannerCfg:          scannerCfg,
-		ExchangesCfg:        exchangesCfg,
-		Registry:            reg,
-		Adapters:            adapters,
-		MarketRegistry:      marketReg,
-		Store:               store,
-		Evaluator:           engine.NewMatrixEvaluator(scannerCfg, store),
-		Publisher:           pub,
-		OpportunityStore:    opportunityStore,
-		lastDiscoveryPollMs: make(map[string]int64),
-		lastFundingPollMs:   make(map[string]int64),
-		lastCollatPollMs:    make(map[string]int64),
+		ScannerCfg:                scannerCfg,
+		ExchangesCfg:              exchangesCfg,
+		Registry:                  reg,
+		Adapters:                  adapters,
+		MarketRegistry:            marketReg,
+		Store:                     store,
+		Evaluator:                 engine.NewMatrixEvaluator(scannerCfg, store),
+		Publisher:                 pub,
+		OpportunityStore:          opportunityStore,
+		lastDiscoveryPollMs:       make(map[string]int64),
+		lastFundingPollMs:         make(map[string]int64),
+		lastCollatPollMs:          make(map[string]int64),
 		lastDirectionalBookPollMs: make(map[string]int64),
-		inFlightTasks:       make(map[string]struct{}),
+		streamedBookMarkets:       make(map[string]bool),
+		orderBookStreamCancels:    make(map[string]context.CancelFunc),
+		orderBookStreamSymbols:    make(map[string]string),
+		inFlightTasks:             make(map[string]struct{}),
 	}, nil
 }
 
@@ -257,6 +277,122 @@ func (r *Runner) MatchMarkets() engine.MatchResult {
 	return r.MarketRegistry.MatchUniverse(r.Store.AllExchanges(), r.ScannerCfg.RoutePolicies)
 }
 
+func streamMarketKey(exchange string, symbol domain.CanonSymbol) string {
+	return exchange + ":" + string(symbol)
+}
+
+func (r *Runner) StartOrderBookStreams(ctx context.Context) {
+	r.streamMu.Lock()
+	r.orderBookStreamsEnabled = true
+	r.streamMu.Unlock()
+	r.refreshOrderBookStreams(ctx)
+}
+
+func (r *Runner) refreshOrderBookStreams(ctx context.Context) {
+	matchRes := r.MatchMarkets()
+	for name, ad := range r.Adapters {
+		streamer, supportsStream := ad.(adapter.OrderBookStreamer)
+		if !supportsStream || strings.TrimSpace(r.ExchangesCfg.Exchanges[name].WSURL) == "" {
+			continue
+		}
+		markets := matchRes.PollingTargets[name]
+		sort.Slice(markets, func(i, j int) bool { return markets[i].CanonSymbol < markets[j].CanonSymbol })
+		fingerprintParts := make([]string, 0, len(markets))
+		for _, market := range markets {
+			fingerprintParts = append(fingerprintParts, fmt.Sprintf("%s:%.8f:%.8f", market.CanonSymbol, market.Volume24hUSDT, market.ContractMultiplier))
+		}
+		fingerprint := strings.Join(fingerprintParts, ",")
+		r.streamMu.Lock()
+		if r.orderBookStreamSymbols[name] == fingerprint {
+			r.streamMu.Unlock()
+			continue
+		}
+		if cancel := r.orderBookStreamCancels[name]; cancel != nil {
+			cancel()
+		}
+		for key := range r.streamedBookMarkets {
+			if strings.HasPrefix(key, name+":") {
+				delete(r.streamedBookMarkets, key)
+			}
+		}
+		delete(r.orderBookStreamCancels, name)
+		r.orderBookStreamSymbols[name] = fingerprint
+		if len(markets) == 0 {
+			r.streamMu.Unlock()
+			continue
+		}
+		streamCtx, cancel := context.WithCancel(ctx)
+		r.orderBookStreamCancels[name] = cancel
+		for _, market := range markets {
+			r.streamedBookMarkets[streamMarketKey(name, market.CanonSymbol)] = true
+		}
+		r.streamMu.Unlock()
+		events := streamer.StreamOrderBooks(streamCtx, markets)
+		logJSON("info", "orderbook websocket stream starting from hedge matcher", map[string]any{"exchange": name, "markets": len(markets)})
+		go r.consumeOrderBookStream(streamCtx, name, markets, events)
+	}
+}
+
+func (r *Runner) consumeOrderBookStream(ctx context.Context, exchange string, markets []domain.MarketDescriptor, events <-chan adapter.OrderBookStreamEvent) {
+	intervalUpdates := make(map[string]int64)
+	lastExchangeDelay := make(map[string]int64)
+	streamErrors := int64(0)
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event, ok := <-events:
+			if !ok {
+				if ctx.Err() != nil {
+					return
+				}
+				logJSON("error", "orderbook websocket stream stopped", map[string]any{"exchange": exchange})
+				return
+			}
+			if event.Err != nil {
+				streamErrors++
+				logJSON("warn", "orderbook websocket stream error; reconnecting", map[string]any{"exchange": exchange, "error": event.Err.Error(), "errors": streamErrors})
+				continue
+			}
+			if event.Snapshot == nil {
+				continue
+			}
+			r.Store.UpdateOrderBook(event.Snapshot)
+			symbol := string(event.Snapshot.CanonSymbol)
+			intervalUpdates[symbol]++
+			if event.Snapshot.ExchangeTimestampMs > 0 {
+				lastExchangeDelay[symbol] = event.Snapshot.TimestampMs - event.Snapshot.ExchangeTimestampMs
+			}
+		case <-ticker.C:
+			nowMs := time.Now().UnixMilli()
+			ages := make(map[string]int64, len(markets))
+			for _, market := range markets {
+				age := int64(-1)
+				if book, ok := r.Store.GetOrderBook(exchange, market.CanonSymbol); ok && book != nil {
+					age = nowMs - book.TimestampMs
+				}
+				ages[string(market.CanonSymbol)] = age
+			}
+			logJSON("info", "orderbook websocket feed health", map[string]any{
+				"exchange": exchange, "updates_last_60s": intervalUpdates,
+				"book_age_ms": ages, "receive_minus_exchange_ts_ms": lastExchangeDelay,
+				"stream_errors_last_60s": streamErrors,
+			})
+			intervalUpdates = make(map[string]int64)
+			lastExchangeDelay = make(map[string]int64)
+			streamErrors = 0
+		}
+	}
+}
+
+func (r *Runner) isBookStreamed(exchange string, symbol domain.CanonSymbol) bool {
+	r.streamMu.RLock()
+	defer r.streamMu.RUnlock()
+	return r.streamedBookMarkets[streamMarketKey(exchange, symbol)]
+}
+
 func (r *Runner) shouldPollCollateral(name string, intervalSec int, nowMs int64) bool {
 	if intervalSec <= 0 {
 		return true
@@ -293,6 +429,12 @@ func (r *Runner) shouldPollFunding(key string, sym domain.CanonSymbol, exName st
 
 func (r *Runner) PollOnce(ctx context.Context) {
 	r.DiscoverMarkets(ctx, false)
+	r.streamMu.RLock()
+	streamsEnabled := r.orderBookStreamsEnabled
+	r.streamMu.RUnlock()
+	if streamsEnabled {
+		r.refreshOrderBookStreams(ctx)
+	}
 	matchRes := r.MatchMarkets()
 
 	r.pollMu.Lock()
@@ -341,34 +483,44 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	}()
 
 	type target struct {
-		ad adapter.ExchangeAdapter
-		desc domain.MarketDescriptor
-		hedgeEligible bool
+		ad                 adapter.ExchangeAdapter
+		desc               domain.MarketDescriptor
+		hedgeEligible      bool
 		eligibleVenueCount int
-		eligibleExchanges []string
+		eligibleExchanges  []string
 	}
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
 	matchRes := r.MatchMarkets()
 	hedgeSelected := make(map[string]map[domain.CanonSymbol]bool)
 	for exchange, markets := range matchRes.PollingTargets {
 		hedgeSelected[exchange] = make(map[domain.CanonSymbol]bool)
-		for _, market := range markets { hedgeSelected[exchange][market.CanonSymbol] = true }
+		for _, market := range markets {
+			hedgeSelected[exchange][market.CanonSymbol] = true
+		}
 	}
 	var targets []target
 	for _, market := range eligibleSharedMarkets(registrySnapshot) {
 		ad := r.Adapters[market.Exchange]
-		if ad == nil { continue }
-		if _, ok := ad.(adapter.OHLCVProvider); !ok { continue }
+		if ad == nil {
+			continue
+		}
+		if _, ok := ad.(adapter.OHLCVProvider); !ok {
+			continue
+		}
 		targets = append(targets, target{
 			ad: ad, desc: market.MarketDescriptor,
-			hedgeEligible: hedgeSelected[market.Exchange][market.CanonSymbol],
+			hedgeEligible:      hedgeSelected[market.Exchange][market.CanonSymbol],
 			eligibleVenueCount: market.EligibleVenueCount,
-			eligibleExchanges: market.EligibleExchanges,
+			eligibleExchanges:  market.EligibleExchanges,
 		})
 	}
-	sort.Slice(targets, func(i,j int) bool {
-		if targets[i].desc.Volume24hUSDT != targets[j].desc.Volume24hUSDT { return targets[i].desc.Volume24hUSDT > targets[j].desc.Volume24hUSDT }
-		if targets[i].desc.Exchange != targets[j].desc.Exchange { return targets[i].desc.Exchange < targets[j].desc.Exchange }
+	sort.Slice(targets, func(i, j int) bool {
+		if targets[i].desc.Volume24hUSDT != targets[j].desc.Volume24hUSDT {
+			return targets[i].desc.Volume24hUSDT > targets[j].desc.Volume24hUSDT
+		}
+		if targets[i].desc.Exchange != targets[j].desc.Exchange {
+			return targets[i].desc.Exchange < targets[j].desc.Exchange
+		}
 		return targets[i].desc.CanonSymbol < targets[j].desc.CanonSymbol
 	})
 	// Select a bounded common universe per market type, then include every
@@ -382,7 +534,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		}
 	}
 	targets = selected
-	type result struct { opportunity directional.Opportunity }
+	type result struct{ opportunity directional.Opportunity }
 	results := make(chan result, len(targets))
 	sem := make(chan struct{}, 6)
 	var wg sync.WaitGroup
@@ -391,48 +543,63 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			select { case sem <- struct{}{}: case <-ctx.Done(): return }
-			defer func(){ <-sem }()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
 			provider := item.ad.(adapter.OHLCVProvider)
 			candles := make(map[string][]directional.Candle, 4)
-			for tf, limit := range map[string]int{"4h":80,"1h":30,"15m":30,"5m":30} {
+			for tf, limit := range map[string]int{"4h": 80, "1h": 30, "15m": 30, "5m": 30} {
 				rows, err := provider.FetchOHLCV(ctx, item.desc.CanonSymbol, tf, limit)
-				if err != nil || len(rows) == 0 { return }
+				if err != nil || len(rows) == 0 {
+					return
+				}
 				for _, row := range rows {
 					candles[tf] = append(candles[tf], directional.Candle{
-						TimestampMs:row.TimestampMs, Open:row.Open, High:row.High,
-						Low:row.Low, Close:row.Close, Volume:row.Volume, Closed:row.Closed,
+						TimestampMs: row.TimestampMs, Open: row.Open, High: row.High,
+						Low: row.Low, Close: row.Close, Volume: row.Volume, Closed: row.Closed,
 					})
 				}
 			}
 			status, reason := "not_selected", "not_selected_by_hedge_route_matrix"
-			if item.hedgeEligible { status, reason = "route_eligible", "selected_by_hedge_route_matrix" }
-			results <- result{opportunity:directional.Opportunity{
-				SchemaVersion:directional.SchemaVersion,
-				OpportunityID:item.desc.Exchange+":"+string(item.desc.CanonSymbol),
-				Exchange:item.desc.Exchange, Symbol:string(item.desc.CanonSymbol),
-				MarketType:string(item.desc.MarketType), HedgeStatus:status, HedgeReason:reason,
-				EligibleVenueCount:item.eligibleVenueCount,
-				EligibleExchanges:item.eligibleExchanges,
-				MarketData:directional.MarketData{SnapshotTimestampMs:time.Now().UnixMilli(),Candles:candles},
+			if item.hedgeEligible {
+				status, reason = "route_eligible", "selected_by_hedge_route_matrix"
+			}
+			results <- result{opportunity: directional.Opportunity{
+				SchemaVersion: directional.SchemaVersion,
+				OpportunityID: item.desc.Exchange + ":" + string(item.desc.CanonSymbol),
+				Exchange:      item.desc.Exchange, Symbol: string(item.desc.CanonSymbol),
+				MarketType: string(item.desc.MarketType), HedgeStatus: status, HedgeReason: reason,
+				EligibleVenueCount: item.eligibleVenueCount,
+				EligibleExchanges:  item.eligibleExchanges,
+				MarketData:         directional.MarketData{SnapshotTimestampMs: time.Now().UnixMilli(), Candles: candles},
 			}}
 		}()
 	}
 	wg.Wait()
 	close(results)
-	pool := make([]directional.Opportunity,0,len(targets))
-	for item := range results { pool = append(pool,item.opportunity) }
-	if len(pool)==0 {
+	pool := make([]directional.Opportunity, 0, len(targets))
+	for item := range results {
+		pool = append(pool, item.opportunity)
+	}
+	if len(pool) == 0 {
 		r.poolMu.Lock()
 		r.lastPoolPublishMs = nowMs
 		r.poolMu.Unlock()
 		return
 	}
-	raw,err := json.Marshal(pool)
-	if err != nil { logJSON("error","encode directional pool failed",map[string]any{"error":err.Error()}); return }
+	raw, err := json.Marshal(pool)
+	if err != nil {
+		logJSON("error", "encode directional pool failed", map[string]any{"error": err.Error()})
+		return
+	}
 	for _, opportunity := range pool {
 		snapshot, marshalErr := json.Marshal(opportunity)
-		if marshalErr != nil { continue }
+		if marshalErr != nil {
+			continue
+		}
 		key := "directional:opportunity:" + opportunity.Exchange + ":" + opportunity.Symbol
 		if err := r.OpportunityStore.SetTTL(ctx, key, string(snapshot), 2*time.Minute); err != nil {
 			logJSON("error", "publish directional opportunity snapshot failed", map[string]any{"key": key, "error": err.Error()})
@@ -503,7 +670,7 @@ func (r *Runner) scheduleExchangePoll(
 				wg.Done()
 				return
 			}
-			r.pollTargetDescriptor(ctx, wg, name, ad, d, exCfg.Polling, nowMs)
+			r.pollTargetDescriptor(ctx, wg, name, ad, d, exCfg.Polling, nowMs, r.isBookStreamed(name, d.CanonSymbol))
 		}(desc, taskKey)
 	}
 	_ = r.Publisher.UpdateExchangeHealth(ctx, name, "healthy", nowMs, totalMatched, 0)
@@ -517,12 +684,17 @@ func (r *Runner) pollTargetDescriptor(
 	desc domain.MarketDescriptor,
 	pollCfg domain.PollingConfig,
 	nowMs int64,
+	bookStreamed bool,
 ) {
 	switch desc.MarketType {
 	case domain.MarketTypeSpot:
+		if bookStreamed {
+			wg.Done()
+			return
+		}
 		r.pollSpotSymbol(ctx, wg, ad, desc.BaseAsset)
 	case domain.MarketTypeLinearPerp:
-		r.pollPerpSymbol(ctx, wg, exName, ad, desc.BaseAsset, pollCfg, nowMs)
+		r.pollPerpSymbol(ctx, wg, exName, ad, desc.BaseAsset, pollCfg, nowMs, bookStreamed)
 	default:
 		wg.Done()
 	}
@@ -547,14 +719,16 @@ func (r *Runner) pollSpotSymbol(ctx context.Context, wg *sync.WaitGroup, ad adap
 	}
 }
 
-func (r *Runner) pollPerpSymbol(ctx context.Context, wg *sync.WaitGroup, exName string, ad adapter.ExchangeAdapter, base string, pollCfg domain.PollingConfig, nowMs int64) {
+func (r *Runner) pollPerpSymbol(ctx context.Context, wg *sync.WaitGroup, exName string, ad adapter.ExchangeAdapter, base string, pollCfg domain.PollingConfig, nowMs int64, bookStreamed bool) {
 	defer wg.Done()
 	sym, err := domain.NewCanonSymbol(base, domain.MarketTypeLinearPerp)
 	if err != nil {
 		return
 	}
-	if book, err := ad.FetchOrderBook(ctx, sym); err == nil && book != nil {
-		r.Store.UpdateOrderBook(book)
+	if !bookStreamed {
+		if book, err := ad.FetchOrderBook(ctx, sym); err == nil && book != nil {
+			r.Store.UpdateOrderBook(book)
+		}
 	}
 	if r.shouldPollFunding(exName+":"+string(sym), sym, exName, pollCfg, nowMs) {
 		if fund, err := ad.FetchFundingRate(ctx, sym); err == nil && fund != nil {
@@ -609,7 +783,6 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
 	logJSON("info", "nafaz_arb v3.1 scanner started", map[string]any{
 		"dry_run":   scannerCfg.Engine.DryRun,
 		"exchanges": runner.Registry.Names(),
@@ -621,6 +794,8 @@ func main() {
 		logJSON("info", "single tick completed", map[string]any{"published_signals": pub})
 		return
 	}
+	runner.DiscoverMarkets(ctx, true)
+	runner.StartOrderBookStreams(ctx)
 
 	ticker := time.NewTicker(time.Duration(scannerCfg.Engine.TickIntervalMs) * time.Millisecond)
 	defer ticker.Stop()

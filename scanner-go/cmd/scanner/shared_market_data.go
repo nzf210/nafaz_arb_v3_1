@@ -11,18 +11,18 @@ import (
 )
 
 const (
-	directionalMarketRegistryKey = "directional:markets:registry:v1"
-	directionalMarketBookPrefix = "directional:market:book:"
-	directionalMarketPricePrefix = "directional:market:price:"
-	directionalMarketRegistrySchema = "directional.market_registry.v1"
-	directionalMarketBookSchema = "directional.market_book.v1"
-	directionalMinimumVenues = 2
-	directionalBookPublishInterval = 5 * time.Second
-	directionalBookPollInterval = 10 * time.Second
-	directionalBookMaxAge = 15 * time.Second
-	directionalBookTTL = 15 * time.Second
+	directionalMarketRegistryKey       = "directional:markets:registry:v1"
+	directionalMarketBookPrefix        = "directional:market:book:"
+	directionalMarketPricePrefix       = "directional:market:price:"
+	directionalMarketRegistrySchema    = "directional.market_registry.v1"
+	directionalMarketBookSchema        = "directional.market_book.v1"
+	directionalMinimumVenues           = 2
+	directionalBookPublishInterval     = 5 * time.Second
+	directionalBookPollInterval        = 10 * time.Second
+	directionalBookMaxAge              = 15 * time.Second
+	directionalBookTTL                 = 15 * time.Second
 	directionalRegistryRefreshInterval = 15 * time.Minute
-	directionalRegistryTTL = 20 * time.Minute
+	directionalRegistryTTL             = 20 * time.Minute
 )
 
 type sharedMarketDescriptor struct {
@@ -39,20 +39,20 @@ type sharedMarketRegistrySnapshot struct {
 }
 
 type sharedMarketBookSnapshot struct {
-	SchemaVersion string                   `json:"schema_version"`
-	Exchange      string                   `json:"exchange"`
-	Symbol        string                   `json:"symbol"`
-	MarketType    domain.MarketType         `json:"market_type"`
-	BaseAsset     string                   `json:"base_asset"`
-	QuoteAsset    string                   `json:"quote_asset"`
-	TimestampMs   int64                    `json:"timestamp_ms"`
-	BestBid       float64                  `json:"best_bid"`
-	BestAsk       float64                  `json:"best_ask"`
-	MidPrice      float64                  `json:"mid_price"`
-	Bids          []domain.OrderBookLevel `json:"bids"`
-	Asks          []domain.OrderBookLevel `json:"asks"`
-	EligibleVenueCount int                 `json:"eligible_venue_count"`
-	EligibleExchanges []string             `json:"eligible_exchanges"`
+	SchemaVersion      string                  `json:"schema_version"`
+	Exchange           string                  `json:"exchange"`
+	Symbol             string                  `json:"symbol"`
+	MarketType         domain.MarketType       `json:"market_type"`
+	BaseAsset          string                  `json:"base_asset"`
+	QuoteAsset         string                  `json:"quote_asset"`
+	TimestampMs        int64                   `json:"timestamp_ms"`
+	BestBid            float64                 `json:"best_bid"`
+	BestAsk            float64                 `json:"best_ask"`
+	MidPrice           float64                 `json:"mid_price"`
+	Bids               []domain.OrderBookLevel `json:"bids"`
+	Asks               []domain.OrderBookLevel `json:"asks"`
+	EligibleVenueCount int                     `json:"eligible_venue_count"`
+	EligibleExchanges  []string                `json:"eligible_exchanges"`
 }
 
 func marketEligibilityKey(desc domain.MarketDescriptor) string {
@@ -95,9 +95,9 @@ func buildSharedMarketRegistry(
 		}
 		sort.Strings(venues)
 		markets = append(markets, sharedMarketDescriptor{
-			MarketDescriptor: desc,
+			MarketDescriptor:   desc,
 			EligibleVenueCount: len(venues),
-			EligibleExchanges: venues,
+			EligibleExchanges:  venues,
 		})
 	}
 	sort.Slice(markets, func(i, j int) bool {
@@ -110,10 +110,10 @@ func buildSharedMarketRegistry(
 		return markets[i].Exchange < markets[j].Exchange
 	})
 	return sharedMarketRegistrySnapshot{
-		SchemaVersion: directionalMarketRegistrySchema,
-		GeneratedAtMs: nowMs,
+		SchemaVersion:       directionalMarketRegistrySchema,
+		GeneratedAtMs:       nowMs,
 		MinimumEligibleCEXs: directionalMinimumVenues,
-		Markets: markets,
+		Markets:             markets,
 	}
 }
 
@@ -165,20 +165,20 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 			continue
 		}
 		payload := sharedMarketBookSnapshot{
-			SchemaVersion: directionalMarketBookSchema,
-			Exchange: market.Exchange,
-			Symbol: string(market.CanonSymbol),
-			MarketType: market.MarketType,
-			BaseAsset: market.BaseAsset,
-			QuoteAsset: market.QuoteAsset,
-			TimestampMs: book.TimestampMs,
-			BestBid: bestBid,
-			BestAsk: bestAsk,
-			MidPrice: (bestBid + bestAsk) / 2,
-			Bids: book.Bids,
-			Asks: book.Asks,
+			SchemaVersion:      directionalMarketBookSchema,
+			Exchange:           market.Exchange,
+			Symbol:             string(market.CanonSymbol),
+			MarketType:         market.MarketType,
+			BaseAsset:          market.BaseAsset,
+			QuoteAsset:         market.QuoteAsset,
+			TimestampMs:        book.TimestampMs,
+			BestBid:            bestBid,
+			BestAsk:            bestAsk,
+			MidPrice:           (bestBid + bestAsk) / 2,
+			Bids:               book.Bids,
+			Asks:               book.Asks,
 			EligibleVenueCount: market.EligibleVenueCount,
-			EligibleExchanges: market.EligibleExchanges,
+			EligibleExchanges:  market.EligibleExchanges,
 		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
@@ -192,13 +192,13 @@ func (r *Runner) publishSharedMarketData(ctx context.Context) {
 		priceKey := directionalMarketPricePrefix + market.Exchange + ":" + string(market.CanonSymbol)
 		pricePayload, _ := json.Marshal(map[string]any{
 			"schema_version": directionalMarketBookSchema,
-			"exchange": market.Exchange,
-			"symbol": string(market.CanonSymbol),
-			"market_type": market.MarketType,
-			"timestamp_ms": book.TimestampMs,
-			"best_bid": bestBid,
-			"best_ask": bestAsk,
-			"mid_price": payload.MidPrice,
+			"exchange":       market.Exchange,
+			"symbol":         string(market.CanonSymbol),
+			"market_type":    market.MarketType,
+			"timestamp_ms":   book.TimestampMs,
+			"best_bid":       bestBid,
+			"best_ask":       bestAsk,
+			"mid_price":      payload.MidPrice,
 		})
 		_ = r.OpportunityStore.SetTTL(ctx, priceKey, string(pricePayload), directionalBookTTL)
 		published++
@@ -235,9 +235,9 @@ func (r *Runner) shouldPollDirectionalBook(key string, nowMs int64) bool {
 func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]bool {
 	type aggregate struct {
 		marketType domain.MarketType
-		baseAsset string
+		baseAsset  string
 		quoteAsset string
-		volume float64
+		volume     float64
 	}
 	aggregates := make(map[string]aggregate)
 	for _, market := range eligibleSharedMarkets(snapshot) {
@@ -284,8 +284,8 @@ func selectedSharedMarketKeys(snapshot sharedMarketRegistrySnapshot) map[string]
 }
 
 // scheduleDirectionalBookPoll reuses the Hedge scanner adapters and StateStore.
-// Hedge-selected markets keep their existing high-frequency polling; only other
-// common Directional markets are refreshed here, at a bounded 10-second cadence.
+// Streamed symbols are never overwritten with REST snapshots; only other common
+// Directional markets are refreshed here, at a bounded 10-second cadence.
 func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engine.MatchResult) {
 	nowMs := time.Now().UnixMilli()
 	registrySnapshot := buildSharedMarketRegistry(r.Store.AllExchanges(), r.MarketRegistry, nowMs)
@@ -304,6 +304,9 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 	for _, market := range eligibleSharedMarkets(registrySnapshot) {
 		key := market.Exchange + ":" + string(market.CanonSymbol)
 		if !selected[key] {
+			continue
+		}
+		if r.isBookStreamed(market.Exchange, market.CanonSymbol) {
 			continue
 		}
 		if hedgeSelected[market.Exchange][market.CanonSymbol] {

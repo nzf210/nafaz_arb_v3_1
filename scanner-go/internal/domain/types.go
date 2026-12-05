@@ -172,14 +172,15 @@ type OrderBookLevel struct {
 }
 
 type OrderBookSnapshot struct {
-	Exchange      string           `json:"exchange"`
-	CanonSymbol   CanonSymbol      `json:"canon_symbol"`
-	RawSymbol     string           `json:"raw_symbol"`
-	MarketType    MarketType       `json:"market_type"`
-	Bids          []OrderBookLevel `json:"bids"`
-	Asks          []OrderBookLevel `json:"asks"`
-	Volume24hUSDT float64          `json:"volume_24h_usdt"`
-	TimestampMs   int64            `json:"timestamp_ms"`
+	Exchange            string           `json:"exchange"`
+	CanonSymbol         CanonSymbol      `json:"canon_symbol"`
+	RawSymbol           string           `json:"raw_symbol"`
+	MarketType          MarketType       `json:"market_type"`
+	Bids                []OrderBookLevel `json:"bids"`
+	Asks                []OrderBookLevel `json:"asks"`
+	Volume24hUSDT       float64          `json:"volume_24h_usdt"`
+	TimestampMs         int64            `json:"timestamp_ms"`
+	ExchangeTimestampMs int64            `json:"exchange_timestamp_ms,omitempty"`
 }
 
 type FundingSnapshot struct {

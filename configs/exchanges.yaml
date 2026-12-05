@@ -2,7 +2,7 @@ exchanges:
   okx:
     enabled: true
     base_url: "https://www.okx.com"
-    ws_url: "wss://ws.okx.com:8443/ws/v5/public"
+    ws_url: "wss://ws.okx.com/ws/v5/public"
     spot_taker_fee: 0.0008
     perp_taker_fee: 0.0005
     rate_limit_rps: 15

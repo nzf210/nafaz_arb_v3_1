@@ -183,6 +183,15 @@ func TestLoadConfigs(t *testing.T) {
 			t.Fatalf("expected empty symbol_allowlist in exchanges.yaml for %q, got %v", name, exCfg.Exchanges[name].SymbolAllowlist)
 		}
 	}
+	if exCfg.Exchanges["okx"].WSURL != "wss://ws.okx.com/ws/v5/public" {
+		t.Fatalf("expected OKX public WS endpoint on standard TLS port, got %q", exCfg.Exchanges["okx"].WSURL)
+	}
+	if got := exCfg.Exchanges["okx"].EffectiveDiscoveryConfig().Allowlist; len(got) != 0 {
+		t.Fatalf("expected hedge scanner to determine the active market universe, got static allowlist %v", got)
+	}
+	if !exCfg.Exchanges["mexc"].Enabled {
+		t.Fatal("MEXC must remain available to the hedge matcher")
+	}
 }
 
 func TestMarketDescriptorAndDiscoveryFilter(t *testing.T) {
@@ -230,4 +239,3 @@ func TestMarketDescriptorAndDiscoveryFilter(t *testing.T) {
 		t.Fatal("expected blocklisted LUNA market to be rejected")
 	}
 }
-
