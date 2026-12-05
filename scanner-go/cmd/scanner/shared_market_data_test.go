@@ -40,6 +40,9 @@ func sharedTestRegistry() (*engine.MarketRegistry, []engine.ExchangeMeta) {
 		sharedTestDescriptor("okx", "BTC", domain.MarketTypeSpot),
 		sharedTestDescriptor("okx", "BTC", domain.MarketTypeLinearPerp),
 		sharedTestDescriptor("okx", "ETH", domain.MarketTypeSpot),
+		sharedTestDescriptor("okx", "ETH", domain.MarketTypeLinearPerp),
+		sharedTestDescriptor("okx", "SOL", domain.MarketTypeSpot),
+		sharedTestDescriptor("okx", "SOL", domain.MarketTypeLinearPerp),
 	}, now)
 	registry.UpdateExchangeMarkets("bybit", cfg, []domain.MarketDescriptor{
 		sharedTestDescriptor("bybit", "BTC", domain.MarketTypeSpot),
@@ -58,18 +61,29 @@ func TestDirectionalUniverseContainsOnlyHedgeSelectedAssets(t *testing.T) {
 	registry, exchanges := sharedTestRegistry()
 	snapshot := buildSharedMarketRegistry(exchanges, registry, time.Now().UnixMilli())
 
-	// BTC is selected by Hedge's route matcher; ETH is present in the exchange
-	// registry but is not in the Hedge-selected base-asset list.
+	// BTC and ETH are selected by Hedge; SOL exists in the market registry but
+	// is not selected. ETH has only one eligible venue, so it remains available
+	// for direction analysis while the Python execution path still blocks entry.
 	selected := hedgeSelectedSharedMarkets(snapshot, engine.MatchResult{
-		MatchedBaseAssets: []string{"BTC"},
+		MatchedBaseAssets: []string{"BTC", "ETH"},
 	})
-	if len(selected) != 4 {
-		t.Fatalf("expected all four eligible BTC venue/market records, got %d", len(selected))
+	if len(selected) != 6 {
+		t.Fatalf("expected four BTC and two single-venue ETH records, got %d", len(selected))
 	}
+	seenETH := 0
 	for _, market := range selected {
-		if market.BaseAsset != "BTC" {
+		if market.BaseAsset != "BTC" && market.BaseAsset != "ETH" {
 			t.Fatalf("Directional received non-Hedge-selected asset: %+v", market)
 		}
+		if market.BaseAsset == "ETH" {
+			seenETH++
+			if market.EligibleVenueCount != 1 {
+				t.Fatalf("ETH should remain a single-venue analysis asset: %+v", market)
+			}
+		}
+	}
+	if seenETH != 2 {
+		t.Fatalf("expected both ETH market types to remain in the analysis universe, got %d", seenETH)
 	}
 }
 
