@@ -328,15 +328,6 @@ class RedisDirectionalMarketDataProvider:
             snapshot = self.entry_provider.exchange._snapshot(symbol)
             if snapshot.get("market_type") != self.market_type:
                 return SignalEvaluation(None, "go_directional_snapshot_market_type_mismatch")
-            eligible_exchanges = snapshot.get("eligible_exchanges")
-            eligible_count = snapshot.get("eligible_venue_count")
-            if (
-                not isinstance(eligible_count, int) or isinstance(eligible_count, bool)
-                or eligible_count < 2 or not isinstance(eligible_exchanges, list)
-                or self.exchange_name not in eligible_exchanges
-                or len(set(str(name) for name in eligible_exchanges)) < 2
-            ):
-                return SignalEvaluation(None, "directional_market_not_available_on_two_eligible_cexs")
             if snapshot.get("opportunity_id") != candidate.get("opportunity_id"):
                 return SignalEvaluation(None, "go_directional_snapshot_opportunity_mismatch")
             candles_15m = snapshot.get("market_data", {}).get("candles", {}).get("15m", [])
@@ -413,15 +404,6 @@ class RedisDirectionalExecutionMarketData:
         age_ms = int(self.clock_ms()) - timestamp_ms
         if timestamp_ms <= 0 or age_ms < 0 or age_ms > self.max_orderbook_age_ms:
             raise ValueError("shared scanner orderbook is stale or from the future")
-        eligible = payload.get("eligible_exchanges")
-        count = payload.get("eligible_venue_count")
-        if (
-            not isinstance(count, int) or isinstance(count, bool) or count < 2
-            or not isinstance(eligible, list) or self.exchange_name not in eligible
-            or len(set(str(name) for name in eligible)) < 2
-        ):
-            raise ValueError("shared scanner orderbook is not cross-venue eligible")
-
         def levels(name):
             rows = payload.get(name)
             if not isinstance(rows, list) or not rows:
