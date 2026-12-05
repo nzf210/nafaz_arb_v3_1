@@ -629,9 +629,31 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 				"hedge_selected_base_assets": len(matchRes.MatchedBaseAssets)})
 		return
 	}
-	raw, err := json.Marshal(pool)
+	sort.Slice(pool, func(i, j int) bool {
+		if pool[i].Exchange != pool[j].Exchange { return pool[i].Exchange < pool[j].Exchange }
+		if pool[i].MarketType != pool[j].MarketType { return pool[i].MarketType < pool[j].MarketType }
+		return pool[i].Symbol < pool[j].Symbol
+	})
+	assets := make(map[string][]directional.Opportunity)
+	for _, opportunity := range pool {
+		base := opportunity.Symbol
+		if separator := strings.IndexByte(base, '/') ; separator >= 0 {
+			base = base[:separator]
+		}
+		if base == "" {
+			logJSON("error", "directional universe contains a market without a base asset", map[string]any{"symbol": opportunity.Symbol})
+			return
+		}
+		assets[base] = append(assets[base], opportunity)
+	}
+	universe := directional.UniverseSnapshot{
+		SchemaVersion: directional.UniverseSchemaVersion,
+		Version: nowMs, GeneratedAtMs: nowMs, Status: "ready",
+		MarketCount: len(pool), Assets: assets,
+	}
+	raw, err := json.Marshal(universe)
 	if err != nil {
-		logJSON("error", "encode directional pool failed", map[string]any{"error": err.Error()})
+		logJSON("error", "encode directional universe snapshot failed", map[string]any{"error": err.Error()})
 		return
 	}
 	if len(raw) > directional.MaxOpportunityPoolBytes {
@@ -659,8 +681,8 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	r.poolMu.Lock()
 	r.lastPoolPublishMs = time.Now().UnixMilli()
 	r.poolMu.Unlock()
-	logJSON("info", "directional opportunity pool refreshed", map[string]any{
-		"opportunities": len(pool), "hedge_selected_base_assets": len(matchRes.MatchedBaseAssets),
+	logJSON("info", "directional Hedge universe snapshot refreshed", map[string]any{
+		"markets": len(pool), "assets": len(assets), "version": nowMs, "hedge_selected_base_assets": len(matchRes.MatchedBaseAssets),
 	})
 }
 
