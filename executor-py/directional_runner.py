@@ -119,14 +119,8 @@ class DirectionalRunner:
             base, separator, quote = symbol.partition("/")
             if not separator or not base or not quote:
                 continue
-            eligible = opportunity.get("eligible_exchanges")
-            venue_count = opportunity.get("eligible_venue_count")
-            if (
-                isinstance(venue_count, bool) or not isinstance(venue_count, int)
-                or venue_count < 2 or not isinstance(eligible, list)
-                or len({str(name) for name in eligible}) < 2
-            ):
-                continue
+            # Hedge is the authority for venue eligibility. Do not repeat its
+            # minimum-venue check here; retain each selected market snapshot.
             base_symbol = f"{base}/{quote.split(':', 1)[0]}"
             market_type = str(opportunity.get("market_type") or "").lower()
             if market_type == "spot":
