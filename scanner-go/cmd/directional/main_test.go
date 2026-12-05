@@ -102,7 +102,7 @@ func TestScanOnceRejectsMalformedAndOversizedPool(t *testing.T) {
 	evaluator := directional.Evaluator{Config: directional.DefaultConfig()}
 
 	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, "{bad-json", time.Minute); err != nil { t.Fatal(err) }
-	if err := scanOnce(ctx, store, evaluator, now); err == nil || !strings.Contains(err.Error(), "decode opportunity pool") {
+	if err := scanOnce(ctx, store, evaluator, now); err == nil || !strings.Contains(err.Error(), "decode Hedge universe snapshot") {
 		t.Fatalf("expected malformed payload rejection, got %v", err)
 	}
 	if err := store.SetTTL(ctx, directional.OpportunityPoolKey, strings.Repeat("x", directional.MaxOpportunityPoolBytes+1), time.Minute); err != nil { t.Fatal(err) }
