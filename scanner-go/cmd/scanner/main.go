@@ -677,21 +677,31 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 			return
 		}
 		key := "directional:opportunity:" + opportunity.Exchange + ":" + opportunity.Symbol
-		if err := r.OpportunityStore.SetTTL(ctx, key, string(snapshot), 2*time.Minute); err != nil {
+		// Fresh 3s deadline per snapshot: the loop can exceed the outer pool
+		// budget, and a near-expired ctx makes the Redis dial fail closed.
+		keyCtx, keyCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := r.OpportunityStore.SetTTL(keyCtx, key, string(snapshot), 2*time.Minute)
+		keyCancel()
+		if err != nil {
 			logJSON("error", "publish directional opportunity snapshot failed", map[string]any{"key": key, "error": err.Error()})
 			r.clearDirectionalOpportunityPool(ctx, nowMs, "Directional universe cleared after per-market snapshot publication failure", map[string]any{"key": key})
 			return
 		}
 	}
-	if err := r.OpportunityStore.SetTTL(ctx, directional.OpportunityPoolKey, string(raw), 2*time.Minute); err != nil {
-		logJSON("error", "publish directional pool failed", map[string]any{"error": err.Error()})
-		// Best-effort removal prevents consumers from reusing the previous
-		// active universe. Python and Go consumers independently reject
-		// envelopes older than 90 seconds if Redis cannot complete this DEL.
-		r.clearDirectionalOpportunityPool(ctx, nowMs,
-			"Directional universe cleared after atomic snapshot publication failure",
-			map[string]any{"error": err.Error(), "payload_bytes": len(raw)})
-		return
+	{
+		poolSetCtx, poolSetCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := r.OpportunityStore.SetTTL(poolSetCtx, directional.OpportunityPoolKey, string(raw), 2*time.Minute)
+		poolSetCancel()
+		if err != nil {
+			logJSON("error", "publish directional pool failed", map[string]any{"error": err.Error()})
+			// Best-effort removal prevents consumers from reusing the previous
+			// active universe. Python and Go consumers independently reject
+			// envelopes older than 90 seconds if Redis cannot complete this DEL.
+			r.clearDirectionalOpportunityPool(ctx, nowMs,
+				"Directional universe cleared after atomic snapshot publication failure",
+				map[string]any{"error": err.Error(), "payload_bytes": len(raw)})
+			return
+		}
 	}
 	r.poolMu.Lock()
 	r.lastPoolPublishMs = time.Now().UnixMilli()
