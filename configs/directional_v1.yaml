@@ -2,6 +2,9 @@
 # Keep enabled=false until thresholds and exchange routes are calibrated and reviewed.
 enabled: false
 universe_mode: hedge_shared
+# Minimum venues that must agree on the same signal before entry. Set to 1 to
+# allow single-venue execution when only one CEX is reachable.
+min_venues: 2
 allow_same_exchange: false
 symbols: []
 symbol_routes: {}

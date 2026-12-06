@@ -343,12 +343,13 @@ class DirectionalRunner:
                     break
             if self._entries_halted():
                 break
-            if len(eligible) < 2:
+            min_venues = self.config.min_venues
+            if len(eligible) < min_venues:
                 self._count("spot_insufficient_venues")
-            if len(eligible) >= 2:
+            if len(eligible) >= min_venues:
                 newest_timestamp = max(int(item["signal"].signal_timestamp_ms) for item in eligible)
                 eligible = [item for item in eligible if int(item["signal"].signal_timestamp_ms) == newest_timestamp]
-                if len(eligible) < 2:
+                if len(eligible) < min_venues:
                     continue
                 execution_prices = [
                     float(getattr(item["execution"], "estimated_execution_price", 0.0) or item["signal"].entry_price)
@@ -402,7 +403,8 @@ class DirectionalRunner:
                     break
             if self._entries_halted():
                 break
-            if len(futures_eligible) < 2:
+            min_venues = self.config.min_venues
+            if len(futures_eligible) < min_venues:
                 self._count("futures_insufficient_venues")
                 continue
             newest_timestamp = max(
@@ -412,7 +414,7 @@ class DirectionalRunner:
                 item for item in futures_eligible
                 if int(item["signal"].signal_timestamp_ms) == newest_timestamp
             ]
-            if len(futures_eligible) < 2:
+            if len(futures_eligible) < min_venues:
                 continue
             selected = min(futures_eligible, key=lambda item: item["score"])
             execution_result = self._execute_futures_candidate(selected)

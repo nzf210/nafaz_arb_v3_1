@@ -55,6 +55,10 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if universe_mode != "hedge_shared":
         raise ValueError("universe_mode must be hedge_shared; configured symbol universes are disabled")
     config["universe_mode"] = "hedge_shared"
+    min_venues = config.get("min_venues", 2)
+    if isinstance(min_venues, bool) or not isinstance(min_venues, int) or min_venues < 1:
+        raise ValueError("min_venues must be an integer >= 1")
+    config["min_venues"] = min_venues
     symbols = config.get("symbols", [])
     if not isinstance(symbols, list) or any(not str(s).strip() for s in symbols):
         raise ValueError("symbols must be a list of non-empty symbols")

@@ -626,3 +626,47 @@ def test_hedge_shared_universe_rejects_market_under_wrong_asset_group():
 
     runner.redis = MismatchedRedis()
     assert runner._active_universe() == []
+
+
+def test_min_venues_defaults_to_two_for_cross_venue_confirmation():
+    assert DirectionalRunnerConfig(0.02, 2).min_venues == 2
+
+
+def test_min_venues_rejects_invalid_values():
+    for bad in (0, -1, 1.5, True, "1"):
+        with pytest.raises(ValueError):
+            DirectionalRunnerConfig(0.02, 2, min_venues=bad)
+
+
+def test_single_venue_config_executes_when_only_one_venue_agrees():
+    runner, spot_opt, _, spot_exec, _, _ = _runner(_signal())
+    runner.config = DirectionalRunnerConfig(0.02, 2, min_venues=1)
+    # Only one spot venue produces a candidate; the second never sees a signal.
+    runner.spot_candidates = (
+        runner.spot_candidates[0],
+        {
+            "market_data_provider": FakeMarketProvider(None),
+            "exchange_name": "zbybit", "market_type": "spot",
+            "execution_optimizer": FakeOptimizer(True),
+            "order_executor": FakeExecutor(),
+        },
+    )
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert spot_exec.calls and spot_exec.calls[0]["exchange"] == "okx"
+
+
+def test_two_venue_config_still_blocks_single_venue_signal():
+    runner, _, _, spot_exec, _, _ = _runner(_signal())
+    runner.config = DirectionalRunnerConfig(0.02, 2, min_venues=2)
+    runner.spot_candidates = (
+        runner.spot_candidates[0],
+        {
+            "market_data_provider": FakeMarketProvider(None),
+            "exchange_name": "zbybit", "market_type": "spot",
+            "execution_optimizer": FakeOptimizer(True),
+            "order_executor": FakeExecutor(),
+        },
+    )
+    assert runner.scan_once() == []
+    assert not spot_exec.calls

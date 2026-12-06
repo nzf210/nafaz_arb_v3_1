@@ -279,8 +279,12 @@ def build_directional_runtime(
             continue
         spot_candidates.append(component)
 
-    if len(spot_candidates) < 2:
-        raise RuntimeError("Spot LONG requires at least two connected CEXs with active USDT Spot markets and explicit balance parameters")
+    min_venues = int(cfg.get("min_venues", 2))
+    if len(spot_candidates) < min_venues:
+        raise RuntimeError(
+            f"Spot LONG requires at least {min_venues} connected CEX(s) with active "
+            "USDT Spot markets and explicit balance parameters"
+        )
     runner_components[DirectionalAction.SPOT_LONG] = spot_candidates[0]
 
     futures_candidates = []
@@ -317,8 +321,11 @@ def build_directional_runtime(
             market_data_providers.pop((exchange_name, "linear_perpetual"), None)
             protection_adapters.pop((exchange_name, "linear_perpetual"), None)
 
-    if len(futures_candidates) < 2:
-        raise RuntimeError("Futures SHORT requires at least two connected CEXs with active linear USDT contracts and explicit balance parameters")
+    if len(futures_candidates) < min_venues:
+        raise RuntimeError(
+            f"Futures SHORT requires at least {min_venues} connected CEX(s) with active "
+            "linear USDT contracts and explicit balance parameters"
+        )
     runner_components[DirectionalAction.FUTURES_SHORT] = futures_candidates[0]
 
     for base_symbol in configured_symbols:
@@ -386,6 +393,7 @@ def build_directional_runtime(
             risk_pct=float(risk_cfg["risk_pct"]),
             max_trade_risk_usdt=float(risk_cfg["max_trade_risk_usdt"]),
             futures_margin_buffer_pct=float(risk_cfg["futures_margin_buffer_pct"]),
+            min_venues=min_venues,
         ),
         components=runner_components,
         risk_snapshot_provider=risk_snapshot_provider,
