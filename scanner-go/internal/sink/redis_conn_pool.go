@@ -41,7 +41,7 @@ type respConn struct {
 	reader *bufio.Reader
 }
 
-const defaultRESPPoolSize = 8
+const defaultRESPPoolSize = 32
 
 func NewRESPClient(addr string, timeout time.Duration) *RESPClient {
 	return NewRESPClientWithOptions(RESPClientOptions{Addr: addr, Timeout: timeout})
