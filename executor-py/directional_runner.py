@@ -275,6 +275,7 @@ class DirectionalRunner:
             snapshot.portfolio_remaining_usdt,
         )
         if budget.trade_risk_usdt <= 0 or snapshot.remaining_allocation_usdt <= 0:
+            self._count("spot_rejected_budget")
             return None
         constraints = self.constraints_provider.constraints(
             exchange_name, route_symbol, "spot", signal.entry_price
@@ -291,11 +292,13 @@ class DirectionalRunner:
                 remaining_allocation_usdt=snapshot.remaining_allocation_usdt,
             )
         except PositionSizingRejected:
+            self._count("spot_rejected_sizing")
             return None
         execution = component["execution_optimizer"].plan(
             route_symbol, "BUY", size.quantity, signal.entry_price
         )
         if not execution.plan.accepted:
+            self._count("spot_rejected_execution_plan")
             return None
         timestamp = getattr(signal, "signal_timestamp_ms", None)
         if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
@@ -387,11 +390,13 @@ class DirectionalRunner:
                 remaining_allocation_usdt=allocation,
             )
         except PositionSizingRejected:
+            self._count("futures_rejected_sizing")
             return None
         execution = component["execution_optimizer"].plan(
             route_symbol, "SELL", size.quantity, signal.entry_price
         )
         if not execution.plan.accepted:
+            self._count("futures_rejected_execution_plan")
             return None
         timestamp = getattr(signal, "signal_timestamp_ms", None)
         if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
@@ -445,11 +450,22 @@ class DirectionalRunner:
             execution_plan=execution_plan, signal_id=signal_id,
         )
 
+    def _count(self, field: str, delta: int = 1) -> None:
+        """Best-effort scan diagnostics; never let metrics break trading."""
+        try:
+            self.redis.hincrby("directional:executor:metrics", field, delta)
+        except Exception:
+            pass
+
     def scan_once(self) -> List[Any]:
         if self._entries_halted():
+            self._count("halted")
             return []
         results = []
-        for symbol, routes in self._active_universe():
+        universe = self._active_universe()
+        self._count("scans")
+        self._count("universe_symbols", len(universe))
+        for symbol, routes in universe:
             spot_symbol = routes.get(DirectionalAction.SPOT_LONG, symbol)
             components = self.spot_candidates or (self.components[DirectionalAction.SPOT_LONG],)
             eligible = []
@@ -471,6 +487,8 @@ class DirectionalRunner:
                     break
             if self._entries_halted():
                 break
+            if len(eligible) < 2:
+                self._count("spot_insufficient_venues")
             if len(eligible) >= 2:
                 newest_timestamp = max(int(item["signal"].signal_timestamp_ms) for item in eligible)
                 eligible = [item for item in eligible if int(item["signal"].signal_timestamp_ms) == newest_timestamp]
@@ -526,6 +544,7 @@ class DirectionalRunner:
             if self._entries_halted():
                 break
             if len(futures_eligible) < 2:
+                self._count("futures_insufficient_venues")
                 continue
             newest_timestamp = max(
                 int(item["signal"].signal_timestamp_ms) for item in futures_eligible
