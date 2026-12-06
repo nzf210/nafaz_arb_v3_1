@@ -254,6 +254,23 @@ def test_canary_min_lot_missing_credentials_and_okx_posside_fallback():
     assert "Funding Gross &lt;= 0</b> (<code>negative_gross</code>): <b>750</b> kali (75.0%)" in metrics_txt
     assert metrics_txt.index("negative_gross") < metrics_txt.index("low_volume")
 
+    # 6. Directional direction summary appears when directional metrics are present
+    directional_txt = format_rejection_metrics({
+        "opportunities_seen": 1000,
+        "rejected:spot_long_requires_spot_market": 400,
+        "rejected:futures_short_requires_linear_perpetual_market": 500,
+        "candidates_written": 100,
+    })
+    assert "Ringkasan Arah Directional" in directional_txt
+    assert "Arah NAIK (butuh spot, tidak tersedia)</b>: <code>400</code>" in directional_txt
+    assert "Arah TURUN (butuh perpetual, tidak tersedia)</b>: <code>500</code>" in directional_txt
+    assert "Market dievaluasi</b>: <code>1,000</code>" in directional_txt
+    assert "Kandidat lolos screening</b>: <code>100</code>" in directional_txt
+    # No sideways field means no neutral line is rendered
+    assert "NETRAL" not in directional_txt
+    # Arbitrage-only stats do not produce a directional section
+    assert "Ringkasan Arah" not in metrics_txt
+
 
 
 

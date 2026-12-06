@@ -390,10 +390,18 @@ class TelegramBot:
             return {}
         try:
             raw = self.redis.hgetall("meta:rejection_stats")
-            return {
+            stats = {
                 (k.decode("utf-8") if isinstance(k, bytes) else str(k)): int(v)
                 for k, v in raw.items()
             }
+            # Directional scanner metrics live in a separate hash; merge the
+            # screening-rejection counters so one report covers both pipelines.
+            directional_raw = self.redis.hgetall("directional:scanner:metrics")
+            for k, v in directional_raw.items():
+                field = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+                if field.startswith("rejected:"):
+                    stats[field] = stats.get(field, 0) + int(v)
+            return stats
         except Exception:
             return {}
 

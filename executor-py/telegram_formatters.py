@@ -4,6 +4,8 @@ import html
 import time
 from typing import Any, Dict, List, Optional
 
+from directional_metrics_report import format_directional_direction_summary
+
 MENU_UTAMA_TEXT = "📱 Menu Utama"
 TEXT_SIMULASI = "SIMULASI"
 TEXT_LIVE = "LIVE"
@@ -419,6 +421,22 @@ REJECTION_REASON_LABELS: Dict[str, str] = {
     "stale_book": "Orderbook Kedaluwarsa",
     "stale_funding": "Data Funding Kedaluwarsa",
     "stale_collateral": "Data Kolateral Kedaluwarsa",
+    "spot_long_requires_spot_market": "Arah EMA Naik tapi Market Bukan Spot",
+    "futures_short_requires_linear_perpetual_market": "Arah EMA Turun tapi Market Bukan Perpetual",
+    "market_snapshot_stale_or_future": "Snapshot Market Kedaluwarsa",
+    "4h_regime_sideways": "EMA 4h Sideways (Netral)",
+    "4h_indicator_warmup_incomplete": "Indikator 4h Belum Cukup Data",
+    "4h_candle_history_insufficient": "History Candle 4h Kurang",
+    "4h_candle_stale_or_future": "Candle 4h Kedaluwarsa",
+    "4h_candle_invalid": "Candle 4h Tidak Valid",
+    "4h_candle_history_gap_detected": "Candle 4h Ada Gap",
+    "1h_candle_history_insufficient": "History Candle 1h Kurang",
+    "1h_candle_stale_or_future": "Candle 1h Kedaluwarsa",
+    "15m_candle_history_insufficient": "History Candle 15m Kurang",
+    "15m_candle_stale_or_future": "Candle 15m Kedaluwarsa",
+    "5m_candle_history_insufficient": "History Candle 5m Kurang",
+    "5m_candle_stale_or_future": "Candle 5m Kedaluwarsa",
+    "candidate_duplicates": "Kandidat Duplikat",
 }
 
 
@@ -439,8 +457,10 @@ def format_rejection_metrics(stats: Dict[str, int]) -> str:
         code = html.escape(reason)
         pct = (count / total) * 100.0
         lines.append(f"• <b>{label}</b> (<code>{code}</code>): <b>{count:,}</b> kali ({pct:.1f}%)")
+    direction = format_directional_direction_summary(stats)
+    if direction:
+        lines.append("\n🧭 <b>Ringkasan Arah Directional</b>\n" + direction)
     return "\n".join(lines)
-
 
 def _append_margin_status(lines: List[str], margins: Dict[str, Any]) -> None:
     if margins:

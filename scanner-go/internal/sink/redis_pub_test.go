@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -275,4 +276,50 @@ func TestRESPClientAuthenticatesBeforeCommand(t *testing.T) {
 	value, err := client.Get(context.Background(), "health")
 	if err != nil || value != "ready" { t.Fatalf("authenticated GET value=%q err=%v", value, err) }
 	if err := <-serverErr; err != nil { t.Fatal(err) }
+}
+
+func TestRESPClientPoolReusesConnections(t *testing.T) {
+	var acceptCount int32
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil { t.Fatal(err) }
+	defer listener.Close()
+	done := make(chan error, 1)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil { done <- err; return }
+			atomic.AddInt32(&acceptCount, 1)
+			go func() {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				for {
+					command, err := readTestRESPCommand(reader)
+					if err != nil { return }
+					if strings.Join(command, "|") != "GET|health" {
+						done <- fmt.Errorf("unexpected command: %#v", command)
+						return
+					}
+					if _, err := io.WriteString(conn, "$5\r\nready\r\n"); err != nil { return }
+				}
+			}()
+		}
+	}()
+	client := NewRESPClientWithOptions(RESPClientOptions{
+		Addr: listener.Addr().String(), Timeout: time.Second, PoolSize: 2,
+	})
+	for i := 0; i < 5; i++ {
+		value, err := client.Get(context.Background(), "health")
+		if err != nil || value != "ready" { t.Fatalf("GET #%d value=%q err=%v", i, value, err) }
+	}
+	if conns := atomic.LoadInt32(&acceptCount); conns != 1 {
+		t.Fatalf("expected 1 pooled connection after 5 sequential GETs, got %d", conns)
+	}
+	listener.Close() // unblocks the accept loop
+	// Give the server goroutine a moment to drain before checking done.
+	// The pooled connection stays open, so the accept loop exits via Close.
+	select {
+	case err := <-done:
+		if err != nil && !strings.Contains(err.Error(), "use of closed network connection") { t.Fatal(err) }
+	case <-time.After(100 * time.Millisecond):
+	}
 }
