@@ -42,7 +42,11 @@ def load_directional_candidates(redis_client: Any, limit: int = 10) -> List[Dict
             "profile_id": "directional",
             "route_type": payload.get("action"),
             "base_asset": str(payload.get("symbol") or "").split("/")[0],
-            "target_notional_usdt": 0.0,
+            "symbol": payload.get("symbol"),
+            "market_type": payload.get("market_type"),
+            "reference_price": payload.get("reference_price"),
+            # Screening candidates carry no notional; sizing happens in the
+            # Python validator, so leave it unset rather than reporting $0.00.
             "status": "SCREENED",
             "reason": payload.get("regime"),
             "exchange": payload.get("exchange"),

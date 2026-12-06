@@ -415,17 +415,33 @@ def format_latest_signals(signals: List[Dict[str, Any]]) -> str:
         asset = html.escape(str(s.get("base_asset", ""))).upper()
         route = html.escape(str(s.get("route_type", "")))
         st = html.escape(str(s.get("status", "")))
-        notional = float(s.get("effective_notional_usdt") or s.get("target_notional_usdt", 0.0))
         reason = html.escape(str(s.get("reason") or "-"))
         ex = html.escape(str(s.get("exchange") or "")).strip()
         if ex:
             reason = f"{reason} ({ex})"
+        detail = _signal_detail(s)
         lines.append(
             f"<b>{i}. {asset}</b> ({route}) — <code>{st}</code>\n"
-            f"• Target: <code>${notional:.2f}</code> | Alasan: <i>{reason}</i>\n"
+            f"• {detail} | Alasan: <i>{reason}</i>\n"
         )
     return "\n".join(lines).strip()
 
+
+def _signal_detail(signal: Dict[str, Any]) -> str:
+    """Show price for screening candidates, notional for executed signals."""
+    price = signal.get("reference_price")
+    if price is not None:
+        try:
+            return f"Ref: <code>{float(price):.8g}</code>"
+        except (TypeError, ValueError):
+            pass
+    notional = signal.get("effective_notional_usdt") or signal.get("target_notional_usdt")
+    if notional is not None:
+        try:
+            return f"Target: <code>${float(notional):.2f}</code>"
+        except (TypeError, ValueError):
+            pass
+    return "Target: <i>belum dihitung</i>"
 
 REJECTION_REASON_LABELS: Dict[str, str] = {
     "negative_gross": "Funding Gross <= 0",
