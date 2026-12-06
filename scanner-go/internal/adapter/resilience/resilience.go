@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand"
 	"net/http"
 	"os"
@@ -216,8 +217,10 @@ func NewClient(cfg ClientConfig) *Client {
 func newHTTPClient(exchange string, timeout time.Duration) *http.Client {
 	proxyAddr := proxyAddrFromEnv(exchange)
 	if proxyAddr == "" {
+		log.Printf("egress: exchange=%s route=direct", exchange)
 		return &http.Client{Timeout: timeout}
 	}
+	log.Printf("egress: exchange=%s route=socks5 proxy=%s", exchange, proxyAddr)
 	dialer := newSOCKS5Dialer(proxyAddr, timeout)
 	return &http.Client{
 		Timeout: timeout,
