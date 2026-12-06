@@ -385,7 +385,10 @@ class DirectionalRunner:
             for component in components:
                 route_symbol = component.get("symbol_routes", {}).get(symbol, futures_symbol)
                 try:
-                    signal = component["market_data_provider"].evaluate(route_symbol).signal
+                    evaluation = component["market_data_provider"].evaluate(route_symbol)
+                    signal = evaluation.signal
+                    if signal is None:
+                        self._count("futures_no_signal:" + str(getattr(evaluation, "reason", "unknown"))[:60])
                     candidate = self._futures_candidate(
                         symbol, futures_symbol, component, signal
                     )
