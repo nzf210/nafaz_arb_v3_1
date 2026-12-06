@@ -420,12 +420,45 @@ def format_latest_signals(signals: List[Dict[str, Any]]) -> str:
         if ex:
             reason = f"{reason} ({ex})"
         detail = _signal_detail(s)
+        stage = str(s.get("stage_label") or "").strip()
+        stage_note = f" | Tahap: <i>{html.escape(stage)}</i>" if stage else ""
+        verdict = _verdict_text(s.get("verdict"))
+        verdict_line = f"\n• Validasi Python: <i>{verdict}</i>" if verdict else ""
         lines.append(
             f"<b>{i}. {asset}</b> ({route}) — <code>{st}</code>\n"
-            f"• {detail} | Alasan: <i>{reason}</i>\n"
+            f"• {detail} | Alasan: <i>{reason}</i>{stage_note}{verdict_line}\n"
         )
     return "\n".join(lines).strip()
 
+
+VERDICT_LABELS: Dict[str, str] = {
+    "confirmed": "LOLOS semua gate",
+    "regime_blocks_entry:SIDEWAYS": "4h sideways (ADX terlalu rendah)",
+    "regime_blocks_entry:EXTREME_VOLATILITY": "Volatilitas 4h ekstrem (ATR terlalu tinggi)",
+    "regime_blocks_entry:UNCERTAIN": "Regime 4h belum jelas (harga/EMA/slope/ADX tidak sepakat)",
+    "entry_not_confirmed:volume_confirmation_missing": "Volume 15m belum melonjak (butuh >= 1.2x rata-rata)",
+    "entry_not_confirmed:downside_structure_break_not_confirmed": "Breakdown 15m belum menembus support",
+    "entry_not_confirmed:upside_structure_break_not_confirmed": "Breakout 15m belum menembus resistance",
+    "15m_structure_trigger_unavailable": "Level struktur 15m tidak terbentuk",
+    "no_structure_target_meets_net_reward_risk": "Target reward/risk tidak memenuhi minimum",
+    "structure_or_risk_invalid": "Struktur 1h atau risk/reward tidak valid",
+    "go_directional_candidate_missing": "Belum ada kandidat dari Go scanner",
+}
+
+def _verdict_text(verdict: Any) -> str:
+    """Translate the executor's latest gate verdict into plain language."""
+    if not verdict:
+        return ""
+    code = str(verdict)
+    label = VERDICT_LABELS.get(code)
+    if label is None:
+        for key, text in VERDICT_LABELS.items():
+            if code.startswith(key):
+                label = text
+                break
+    if label is None:
+        label = code
+    return html.escape(label)
 
 def _signal_detail(signal: Dict[str, Any]) -> str:
     """Show price for screening candidates, notional for executed signals."""

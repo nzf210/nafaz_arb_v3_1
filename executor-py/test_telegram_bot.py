@@ -332,3 +332,51 @@ def test_latest_falls_back_to_directional_candidates_when_audit_empty():
     assert signals[0]["base_asset"] == "BTC"
     assert signals[0]["route_type"] == "FUTURES_SHORT"
     assert signals[0]["status"] == "SCREENED"
+
+
+def test_latest_shows_python_verdict_in_plain_language():
+    from telegram_formatters import format_latest_signals
+
+    text = format_latest_signals([{
+        "base_asset": "AXS", "route_type": "FUTURES_SHORT", "status": "SCREENED",
+        "reason": "bearish_bias", "exchange": "mexc", "reference_price": 0.5192,
+        "stage_label": "Go screen",
+        "verdict": "entry_not_confirmed:volume_confirmation_missing",
+    }])
+    assert "Go screen" in text
+    assert "Validasi Python" in text
+    assert "Volume 15m belum melonjak" in text
+    assert "volume_confirmation_missing" not in text
+
+
+def test_latest_omits_verdict_line_when_executor_has_not_reached_market():
+    from telegram_formatters import format_latest_signals
+
+    text = format_latest_signals([{
+        "base_asset": "AXS", "route_type": "FUTURES_SHORT", "status": "SCREENED",
+        "reason": "bearish_bias", "exchange": "okx", "reference_price": 0.5,
+        "stage_label": "Go screen", "verdict": None,
+    }])
+    assert "Validasi Python" not in text
+
+
+def test_directional_candidates_carry_executor_verdict():
+    from directional_telegram_state import load_directional_candidates
+
+    class RedisWithVerdict:
+        def scan_iter(self, pattern, count=200):
+            return [b"directional:candidate:latest:mexc:AXS/USDT:USDT"]
+
+        def get(self, key):
+            return (b'{"candidate_id":"c1","action":"FUTURES_SHORT","symbol":"AXS/USDT:USDT",'
+                    b'"exchange":"mexc","regime":"bearish_bias","generated_at_ms":1000,'
+                    b'"expires_at_ms":99999999999999}')
+
+        def hgetall(self, key):
+            assert key == "directional:executor:last_eval:mexc:AXS/USDT:USDT"
+            return {b"action": b"FUTURES_SHORT",
+                    b"reason": b"entry_not_confirmed:volume_confirmation_missing"}
+
+    signals = load_directional_candidates(RedisWithVerdict(), 5)
+    assert signals[0]["verdict"] == "entry_not_confirmed:volume_confirmation_missing"
+    assert signals[0]["stage_label"] == "Go screen"

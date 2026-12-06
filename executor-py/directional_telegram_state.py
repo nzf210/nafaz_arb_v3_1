@@ -49,11 +49,31 @@ def load_directional_candidates(redis_client: Any, limit: int = 10) -> List[Dict
             # Python validator, so leave it unset rather than reporting $0.00.
             "status": "SCREENED",
             "reason": payload.get("regime"),
+            # Distinguish the Go EMA screen from the stricter Python regime.
+            "stage_label": "Go screen",
+            "verdict": _read_verdict(redis_client, payload),
             "exchange": payload.get("exchange"),
             "created_at": str(payload.get("generated_at_ms") or 0),
         })
     out.sort(key=lambda item: int(item["created_at"] or 0), reverse=True)
     return out[:limit]
+
+
+def _read_verdict(redis_client: Any, payload: Dict[str, Any]) -> Optional[str]:
+    """Latest Python gate verdict for this market, if the executor reached it."""
+    try:
+        key = "directional:executor:last_eval:%s:%s" % (
+            payload.get("exchange"), payload.get("symbol"),
+        )
+        data = redis_client.hgetall(key)
+    except Exception:
+        return None
+    if not data:
+        return None
+    raw = data.get(b"reason") or data.get("reason")
+    if raw is None:
+        return None
+    return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
 
 
 def _decode_candidate(redis_client: Any, key: Any) -> Optional[Dict[str, Any]]:

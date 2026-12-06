@@ -310,6 +310,15 @@ class DirectionalRunner:
         except Exception:
             pass
 
+    def _record_evaluation(self, exchange: str, symbol: str, action: str, reason: str) -> None:
+        """Store the latest Python verdict so Telegram can explain the gate."""
+        try:
+            key = f"directional:executor:last_eval:{exchange}:{symbol}"
+            self.redis.hset(key, mapping={"action": action, "reason": reason})
+            self.redis.expire(key, 600)
+        except Exception:
+            pass
+
     def scan_once(self) -> List[Any]:
         if self._entries_halted():
             self._count("halted")
@@ -328,8 +337,12 @@ class DirectionalRunner:
                 try:
                     evaluation = component["market_data_provider"].evaluate(route_symbol)
                     spot_signal = evaluation.signal
+                    eval_reason = str(getattr(evaluation, "reason", "unknown"))
+                    self._record_evaluation(
+                        str(component.get("exchange_name")), route_symbol, "SPOT_LONG", eval_reason
+                    )
                     if spot_signal is None:
-                        self._count("spot_no_signal:" + str(getattr(evaluation, "reason", "unknown"))[:60])
+                        self._count("spot_no_signal:" + eval_reason[:60])
                     elif spot_signal.action == DirectionalAction.SPOT_LONG:
                         spot_signal_seen = True
                     candidate = self._spot_candidate(symbol, spot_symbol, component, spot_signal)
@@ -388,8 +401,12 @@ class DirectionalRunner:
                 try:
                     evaluation = component["market_data_provider"].evaluate(route_symbol)
                     signal = evaluation.signal
+                    eval_reason = str(getattr(evaluation, "reason", "unknown"))
+                    self._record_evaluation(
+                        str(component.get("exchange_name")), route_symbol, "FUTURES_SHORT", eval_reason
+                    )
                     if signal is None:
-                        self._count("futures_no_signal:" + str(getattr(evaluation, "reason", "unknown"))[:60])
+                        self._count("futures_no_signal:" + eval_reason[:60])
                     candidate = self._futures_candidate(
                         symbol, futures_symbol, component, signal
                     )
