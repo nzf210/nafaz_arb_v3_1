@@ -86,6 +86,7 @@ type Runner struct {
 	lastSharedBookPublishMs     int64
 	lastSharedRegistryPublishMs int64
 	lastDirectionalBookPollMs   map[string]int64
+	ohlcvCache                  *ohlcvCache
 	streamMu                    sync.RWMutex
 	streamedBookMarkets         map[string]bool
 	orderBookStreamsEnabled     bool
@@ -167,6 +168,7 @@ func NewRunner(scannerCfg *domain.ScannerConfig, exchangesCfg *domain.ExchangesC
 		lastFundingPollMs:         make(map[string]int64),
 		lastCollatPollMs:          make(map[string]int64),
 		lastDirectionalBookPollMs: make(map[string]int64),
+		ohlcvCache:                newOHLCVCache(),
 		streamedBookMarkets:       make(map[string]bool),
 		orderBookStreamCancels:    make(map[string]context.CancelFunc),
 		orderBookStreamSymbols:    make(map[string]string),
@@ -554,8 +556,9 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 			defer func() { <-sem }()
 			provider := item.ad.(adapter.OHLCVProvider)
 			candles := make(map[string][]directional.Candle, 4)
+			cacheNow := time.Now()
 			for tf, limit := range map[string]int{"4h": 80, "1h": 30, "15m": 30, "5m": 30} {
-				rows, err := provider.FetchOHLCV(ctx, item.desc.CanonSymbol, tf, limit)
+				rows, err := r.ohlcvCache.fetch(ctx, provider, item.desc.Exchange, item.desc.CanonSymbol, tf, limit, cacheNow)
 				if err != nil || len(rows) == 0 {
 					if err == nil {
 						err = fmt.Errorf("no candles returned")
