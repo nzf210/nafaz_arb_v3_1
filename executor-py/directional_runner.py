@@ -326,8 +326,11 @@ class DirectionalRunner:
             for component in components:
                 route_symbol = component.get("symbol_routes", {}).get(symbol, spot_symbol)
                 try:
-                    spot_signal = component["market_data_provider"].evaluate(route_symbol).signal
-                    if spot_signal is not None and spot_signal.action == DirectionalAction.SPOT_LONG:
+                    evaluation = component["market_data_provider"].evaluate(route_symbol)
+                    spot_signal = evaluation.signal
+                    if spot_signal is None:
+                        self._count("spot_no_signal:" + str(getattr(evaluation, "reason", "unknown"))[:60])
+                    elif spot_signal.action == DirectionalAction.SPOT_LONG:
                         spot_signal_seen = True
                     candidate = self._spot_candidate(symbol, spot_symbol, component, spot_signal)
                 except Exception as exc:
