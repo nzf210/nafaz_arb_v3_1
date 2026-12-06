@@ -221,7 +221,7 @@ class _RedisSnapshotExchange:
 
     def __init__(
         self, exchange: Any, redis_client: Any, exchange_name: str,
-        clock_ms=None, max_snapshot_age_ms: int = 90_000,
+        clock_ms=None, max_snapshot_age_ms: int = 180_000,
     ):
         if max_snapshot_age_ms <= 0:
             raise ValueError("max_snapshot_age_ms must be > 0")

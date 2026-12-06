@@ -171,7 +171,7 @@ def test_redis_snapshot_exchange_rejects_stale_market_snapshot():
             })
 
     adapter = _RedisSnapshotExchange(
-        object(), FakeRedis(), "okx", clock_ms=lambda: 100_001,
+        object(), FakeRedis(), "okx", clock_ms=lambda: 500_001,
     )
     with pytest.raises(ValueError, match="stale"):
         adapter._snapshot("BTC/USDT")

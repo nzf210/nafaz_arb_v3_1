@@ -21,6 +21,11 @@ const (
 	directionalBookPollInterval        = 30 * time.Second
 	directionalBookMaxAge              = 45 * time.Second
 	directionalBookTTL                 = 60 * time.Second
+	// Snapshots must outlive the candidate TTL (20m): the executor validates
+	// each candidate against its snapshot, and a 2m snapshot expired long
+	// before the candidate did, failing every entry with
+	// go_directional_snapshot_unavailable_or_invalid.
+	directionalSnapshotTTL = 25 * time.Minute
 	directionalRegistryRefreshInterval = 15 * time.Minute
 	directionalRegistryTTL             = 20 * time.Minute
 )
