@@ -81,9 +81,8 @@ def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) ->
         if proxy_url:
             if proxy_url.startswith("socks5://"):
                 proxy_url = proxy_url.replace("socks5://", "socks5h://", 1)
-            # ccxt >= 4 ignores the legacy "proxies" dict; httpProxy/httpsProxy
-            # are the supported keys, so the venue block was never bypassed.
-            params["httpProxy"] = proxy_url
+            # ccxt >= 4 ignores the legacy "proxies" dict and rejects setting
+            # both httpProxy and httpsProxy, so only httpsProxy is used.
             params["httpsProxy"] = proxy_url
             logger.info("Using egress proxy for %s", name)
         client = cls(params)
