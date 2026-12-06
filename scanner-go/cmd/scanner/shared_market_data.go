@@ -18,9 +18,9 @@ const (
 	directionalMarketBookSchema        = "directional.market_book.v1"
 	directionalMinimumVenues           = 2
 	directionalBookPublishInterval     = 5 * time.Second
-	directionalBookPollInterval        = 10 * time.Second
-	directionalBookMaxAge              = 15 * time.Second
-	directionalBookTTL                 = 15 * time.Second
+	directionalBookPollInterval        = 30 * time.Second
+	directionalBookMaxAge              = 45 * time.Second
+	directionalBookTTL                 = 60 * time.Second
 	directionalRegistryRefreshInterval = 15 * time.Minute
 	directionalRegistryTTL             = 20 * time.Minute
 )
@@ -269,7 +269,7 @@ func (r *Runner) scheduleDirectionalBookPoll(ctx context.Context, matchRes engin
 	}
 	sems := make(map[string]chan struct{})
 	for exchange := range r.Adapters {
-		sems[exchange] = make(chan struct{}, 4)
+		sems[exchange] = make(chan struct{}, 8)
 	}
 	for _, market := range hedgeSelectedMarkets {
 		// Hedge already selected the base asset. Do not re-check venue count
