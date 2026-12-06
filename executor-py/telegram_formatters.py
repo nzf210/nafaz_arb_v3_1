@@ -5,6 +5,10 @@ import time
 from typing import Any, Dict, List, Optional
 
 from directional_metrics_report import format_directional_direction_summary
+from directional_telegram_format import (
+    format_directional_positions,
+    is_directional_position,
+)
 
 MENU_UTAMA_TEXT = "📱 Menu Utama"
 TEXT_SIMULASI = "SIMULASI"
@@ -252,8 +256,18 @@ def format_positions(positions: List[Dict[str, Any]]) -> str:
     if not positions:
         return (
             "💼 <b>Status Posisi Executor</b>\n\n"
-            "<i>Saat ini tidak ada posisi arbitrase yang terbuka (idle).</i>"
+            "<i>Tidak ada posisi terbuka, tidak ada order pending.</i>"
         )
+    directional = [p for p in positions if is_directional_position(p)]
+    arbitrage = [p for p in positions if not is_directional_position(p)]
+    sections = []
+    if arbitrage:
+        sections.append(_format_arbitrage_positions(arbitrage))
+    if directional:
+        sections.append(format_directional_positions(directional))
+    return "\n\n".join(section for section in sections if section)
+
+def _format_arbitrage_positions(positions: List[Dict[str, Any]]) -> str:
     blocks = [_format_pos_item(i + 1, p) for i, p in enumerate(positions)]
 
     total_net = 0.0

@@ -11,6 +11,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import telegram_formatters as tf
 import telegram_handlers as th
+from directional_telegram_state import (
+    load_directional_candidates,
+    load_directional_positions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -317,6 +321,8 @@ class TelegramBot:
             positions = self.db_store.load_active_positions()
         else:
             positions = []
+        # Directional positions live in their own table and were never shown.
+        positions = list(positions) + load_directional_positions(self.db_store)
 
         if include_pnl and positions:
             now_ms = int(time.time() * 1000)
@@ -382,8 +388,16 @@ class TelegramBot:
 
     def get_recent_signals(self, limit: int = 10) -> List[Dict[str, Any]]:
         if self.db_store and hasattr(self.db_store, "list_recent_signals"):
-            return self.db_store.list_recent_signals(limit)
-        return []
+            signals = self.db_store.list_recent_signals(limit) or []
+            if signals:
+                return signals
+        # The directional pipeline never writes signal_audit; surface its live
+        # Go screening candidates instead of an empty list.
+        return load_directional_candidates(self.redis, limit)
+
+    def get_directional_positions(self) -> List[Dict[str, Any]]:
+        """Open directional positions, including pending lifecycle states."""
+        return load_directional_positions(self.db_store)
 
     def get_rejection_stats(self) -> Dict[str, int]:
         if not self.redis:

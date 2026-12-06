@@ -276,3 +276,59 @@ def test_format_status_with_floating_pnl():
     txt = tf.format_status(info)
     assert "Posisi Terbuka:" in txt
     assert "+0.1234 USDT" in txt
+
+
+def test_directional_positions_include_pending_and_active_states():
+    from telegram_formatters import format_positions
+
+    text = format_positions([
+        {
+            "position_id": "p1", "symbol": "BTC/USDT:USDT", "exchange": "okx",
+            "side": "SELL", "status": "ENTRY_PENDING", "quantity": 0.01,
+            "notional_usdt": 500.0, "entry_price": 50000.0, "opened_at_ms": None,
+        },
+        {
+            "position_id": "p2", "symbol": "ETH/USDT:USDT", "exchange": "okx",
+            "side": "SELL", "status": "PROTECTED", "quantity": 0.5,
+            "notional_usdt": 900.0, "entry_price": 3000.0, "opened_at_ms": None,
+        },
+    ])
+    assert "Posisi Directional (2 total)" in text
+    assert "Pending / Belum Terisi (1)" in text
+    assert "Aktif / Sedang Berjalan (1)" in text
+    assert "Order Entry Pending" in text
+    assert "Posisi Aktif Terproteksi" in text
+
+
+def test_empty_positions_message_mentions_pending_orders():
+    from telegram_formatters import format_positions
+
+    text = format_positions([])
+    assert "Tidak ada posisi terbuka" in text
+    assert "tidak ada order pending" in text
+
+
+def test_latest_falls_back_to_directional_candidates_when_audit_empty():
+    from telegram_bot import TelegramBot
+
+    class CandidateRedis:
+        def scan_iter(self, pattern, count=200):
+            assert pattern == "directional:candidate:latest:*"
+            return [b"directional:candidate:latest:okx:BTC/USDT:USDT"]
+
+        def get(self, key):
+            return (
+                b'{"candidate_id":"c1","action":"FUTURES_SHORT","symbol":"BTC/USDT:USDT",'
+                b'"exchange":"okx","regime":"bearish_bias","generated_at_ms":1000,'
+                b'"expires_at_ms":99999999999999}'
+            )
+
+    bot = object.__new__(TelegramBot)
+    bot.db_store = None
+    bot.redis = CandidateRedis()
+
+    signals = TelegramBot.get_recent_signals(bot, 10)
+    assert len(signals) == 1
+    assert signals[0]["base_asset"] == "BTC"
+    assert signals[0]["route_type"] == "FUTURES_SHORT"
+    assert signals[0]["status"] == "SCREENED"
