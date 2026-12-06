@@ -262,8 +262,8 @@ def test_canary_min_lot_missing_credentials_and_okx_posside_fallback():
         "candidates_written": 100,
     })
     assert "Ringkasan Arah Directional" in directional_txt
-    assert "Arah NAIK (butuh spot, tidak tersedia)</b>: <code>400</code>" in directional_txt
-    assert "Arah TURUN (butuh perpetual, tidak tersedia)</b>: <code>500</code>" in directional_txt
+    assert "Arah NAIK, tapi evaluasi di listing perpetual (sinyal hanya sah di spot)</b>: <code>400</code>" in directional_txt
+    assert "Arah TURUN, tapi evaluasi di listing spot (sinyal hanya sah di perpetual)</b>: <code>500</code>" in directional_txt
     assert "Market dievaluasi</b>: <code>1,000</code>" in directional_txt
     assert "Kandidat lolos screening</b>: <code>100</code>" in directional_txt
     # No sideways field means no neutral line is rendered

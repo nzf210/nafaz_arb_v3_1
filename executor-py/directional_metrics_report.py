@@ -8,8 +8,8 @@ from typing import Dict, List
 DIRECTION_SUMMARY_FIELDS: Dict[str, str] = {
     "opportunities_seen": "Market dievaluasi",
     "candidates_written": "Kandidat lolos screening",
-    "rejected:spot_long_requires_spot_market": "Arah NAIK (butuh spot, tidak tersedia)",
-    "rejected:futures_short_requires_linear_perpetual_market": "Arah TURUN (butuh perpetual, tidak tersedia)",
+    "rejected:spot_long_requires_spot_market": "Arah NAIK, tapi evaluasi di listing perpetual (sinyal hanya sah di spot)",
+    "rejected:futures_short_requires_linear_perpetual_market": "Arah TURUN, tapi evaluasi di listing spot (sinyal hanya sah di perpetual)",
     "rejected:4h_regime_sideways": "NETRAL (EMA 4h sideways)",
     "candidate_duplicates": "Duplikat (sudah ada kandidat aktif)",
 }
