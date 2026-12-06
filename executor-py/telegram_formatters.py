@@ -406,8 +406,11 @@ def format_pnl_summary(summary: Dict[str, Any], recent: Optional[List[Dict[str, 
 
 def format_latest_signals(signals: List[Dict[str, Any]]) -> str:
     if not signals:
-        return "📋 <b>Peluang Sinyal Terbaru</b>\n\n<i>Belum ada audit sinyal di database.</i>"
-    lines = ["📋 <b>10 Sinyal Arbitrase Terakhir</b>\n"]
+        return (
+            "📋 <b>Peluang Sinyal Terbaru</b>\n\n"
+            "<i>Belum ada kandidat screening aktif.</i>"
+        )
+    lines = [f"📋 <b>{len(signals)} Peluang Terbaru</b>\n"]
     for i, s in enumerate(signals, 1):
         asset = html.escape(str(s.get("base_asset", ""))).upper()
         route = html.escape(str(s.get("route_type", "")))

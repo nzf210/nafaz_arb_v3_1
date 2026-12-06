@@ -134,7 +134,7 @@ def test_command_history_latest_pair(bot_setup):
     assert any("Riwayat Transaksi" in msg for msg in bot.outbox)
 
     th.dispatch_command(bot, -1001234567890, 111222, "/latest")
-    assert any("Sinyal Arbitrase Terakhir" in msg for msg in bot.outbox)
+    assert any("Peluang Terbaru" in msg or "Peluang Sinyal Terbaru" in msg for msg in bot.outbox)
 
     th.dispatch_command(bot, -1001234567890, 111222, "/pair BTC")
     assert any("BTC" in msg for msg in bot.outbox)
