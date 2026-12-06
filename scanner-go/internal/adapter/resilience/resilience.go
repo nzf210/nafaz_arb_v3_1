@@ -211,6 +211,25 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 }
 
+// newHTTPClient builds the HTTP client, routing through the venue's SOCKS5
+// egress proxy when one is configured.
+func newHTTPClient(exchange string, timeout time.Duration) *http.Client {
+	proxyAddr := proxyAddrFromEnv(exchange)
+	if proxyAddr == "" {
+		return &http.Client{Timeout: timeout}
+	}
+	dialer := newSOCKS5Dialer(proxyAddr, timeout)
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext:         dialer.DialContext,
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 16,
+			IdleConnTimeout:     60 * time.Second,
+		},
+	}
+}
+
 func NewClientFromExchangeConfig(cfg domain.ExchangeConfig, exchange string) *Client {
 	maxRetries := cfg.MaxRetries
 	if maxRetries <= 0 {
@@ -225,6 +244,7 @@ func NewClientFromExchangeConfig(cfg domain.ExchangeConfig, exchange string) *Cl
 		Timeout:                 5 * time.Second,
 	})
 	client.exchange = strings.ToLower(strings.TrimSpace(exchange))
+	client.httpClient = newHTTPClient(client.exchange, 5*time.Second)
 	client.sharedRPS = cfg.RateLimitRPS
 	if client.sharedRPS <= 0 { client.sharedRPS = 15 }
 	// Keep Go and Python on the same exchange-specific public budget when overridden.
