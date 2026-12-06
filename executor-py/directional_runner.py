@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 import logging
 import math
+import os
 import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -15,7 +16,9 @@ logger = logging.getLogger(__name__)
 
 HEDGE_UNIVERSE_MAX_MARKETS = 1000
 HEDGE_UNIVERSE_MAX_BYTES = 8 * 1024 * 1024
-HEDGE_UNIVERSE_MAX_AGE_MS = 90_000
+# The Go scanner republishes the Hedge universe every 60-80s, so a 90s ceiling
+# rejected most snapshots and stalled every directional evaluation.
+HEDGE_UNIVERSE_MAX_AGE_MS = int(os.getenv("DIRECTIONAL_UNIVERSE_MAX_AGE_MS", "180000"))
 HEDGE_UNIVERSE_FUTURE_SKEW_MS = 5_000
 
 
