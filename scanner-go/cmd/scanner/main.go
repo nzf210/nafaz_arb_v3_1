@@ -460,7 +460,9 @@ func (r *Runner) PollOnce(ctx context.Context) {
 	r.scheduleDirectionalBookPoll(ctx, matchRes)
 	wg.Wait()
 	r.publishSharedMarketData(ctx, matchRes)
-	poolCtx, poolCancel := context.WithTimeout(ctx, 20*time.Second)
+	// Poll ctx may already be exhausted when MEXC fetches time out; publishing
+	// must not inherit that near-expired deadline or every Redis dial fails.
+	poolCtx, poolCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	r.publishDirectionalOpportunityPool(poolCtx)
 	poolCancel()
 }
