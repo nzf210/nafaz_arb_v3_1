@@ -89,7 +89,10 @@ class CCXTDirectionalMarketDataProvider:
 
     def _fetch_closed(self, symbol: str, timeframe: str, limit: int):
         raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
-        candles = normalize_closed_ohlcv(raw)
+        # Redis snapshots contain explicitly closed candles only; CCXT's live
+        # OHLCV endpoint may include a still-forming final candle.
+        drop_last = not getattr(self.exchange, "ohlcv_closed_only", False)
+        candles = normalize_closed_ohlcv(raw, drop_last=drop_last)
         if self.config.max_candle_staleness_intervals is not None:
             timeframe_ms = {"4h": 14_400_000, "1h": 3_600_000, "15m": 900_000}.get(timeframe)
             if timeframe_ms is None:
@@ -218,6 +221,9 @@ class CCXTDirectionalMarketDataProvider:
 
 class _RedisSnapshotExchange:
     """CCXT-shaped OHLCV reader backed by fresh Go Market Scanner snapshots."""
+
+    # fetch_ohlcv below filters closed=True before returning rows.
+    ohlcv_closed_only = True
 
     def __init__(
         self, exchange: Any, redis_client: Any, exchange_name: str,
