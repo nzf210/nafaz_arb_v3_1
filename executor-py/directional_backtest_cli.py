@@ -66,6 +66,11 @@ def report_to_dict(report):
         "win_rate_pct": report.win_rate_pct,
         "profit_factor": profit_factor if math.isfinite(profit_factor) else None,
         "expectancy_usdt": report.expectancy_usdt,
+        "side_metrics": report.side_metrics,
+        "failed_breakout_definition": (
+            "trade stopped at initial/trailing stop before TP1 was reached; "
+            "conservative pre-TP1 stop-out proxy, not a pure market-structure label"
+        ),
         "max_drawdown_pct": report.max_drawdown_pct,
         "skipped_signals": [
             {"symbol": symbol, "reason": reason}
