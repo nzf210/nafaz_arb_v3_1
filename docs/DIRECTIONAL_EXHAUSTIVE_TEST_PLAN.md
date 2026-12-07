@@ -223,6 +223,9 @@ A test is not PASS because code exists, CI is green, a fake adapter returned a v
 | BT-010 | Parameter sensitivity and regime segmentation | Stability and failure zones reported |
 | BT-011 | Drawdown, win rate, profit factor, expectancy, net PnL | Reproducible metrics after all costs |
 | BT-012 | Survivorship, delisting, missing data, exchange outages | Bias and exclusions disclosed |
+| BT-013 | LONG and SHORT results are evaluated independently | Per-side trade count, win rate, profit factor, net expectancy, and net PnL are reported |
+| BT-014 | Stop occurs before TP1 versus after TP1 | Pre-TP1 stop-out proxy is counted separately; trailing stop after TP1 is excluded |
+| BT-015 | Walk-forward fold aggregation | Only test-window trades contribute to pooled out-of-sample LONG/SHORT metrics |
 | PT-001 | Paper mode uses simulated broker, never live order adapter | No exchange order endpoint reachable |
 | PT-002 | 30 consecutive calendar days | Continuous timestamped evidence |
 | PT-003 | At least 100 closed simulated positions | All trades and skips auditable |
