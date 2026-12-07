@@ -168,3 +168,33 @@ def test_backtest_rejects_invalid_structure_levels():
     )
     assert report.total_trades == 0
     assert report.skipped_signals[0][1] == "invalid_historical_bar"
+
+
+
+def test_backtest_reports_long_short_expectancy_and_pre_tp1_stop_out_rate():
+    long_signal = _signal(timestamp_ms=1000)
+    short_signal = _signal(
+        "SHORT", "linear_perpetual", timestamp_ms=3000,
+        initial_stop=105, tp1_price=90, tp2_price=None,
+    )
+    bars = [
+        _bar(2000, 100, 101, 94, 96),
+        _bar(
+            4000, 100, 101, 89, 90,
+            regime=MarketRegime.BEARISH_STRONG,
+            swing_high_1h=99,
+        ),
+    ]
+    report = DirectionalBacktester(_config()).run(
+        [long_signal, short_signal], {"BTC/USDT": bars}
+    )
+
+    long_stats = report.side_metrics["LONG"]
+    short_stats = report.side_metrics["SHORT"]
+    assert long_stats["trade_count"] == 1
+    assert long_stats["pre_tp1_stop_out_count"] == 1
+    assert long_stats["pre_tp1_stop_out_rate_pct"] == 100
+    assert long_stats["expectancy_usdt"] < 0
+    assert short_stats["trade_count"] == 1
+    assert short_stats["pre_tp1_stop_out_count"] == 0
+    assert short_stats["expectancy_usdt"] > 0
