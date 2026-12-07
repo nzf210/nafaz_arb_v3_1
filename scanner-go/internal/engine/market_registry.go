@@ -125,6 +125,7 @@ func (r *MarketRegistry) UpdateExchangeMarkets(
 func (r *MarketRegistry) MatchUniverse(
 	exchanges []ExchangeMeta,
 	policies domain.RoutePolicyConfig,
+	minVolumeUSDT float64,
 ) MatchResult {
 	r.mu.RLock()
 	snapshot := r.cloneActiveMarketsLocked()
@@ -132,6 +133,7 @@ func (r *MarketRegistry) MatchUniverse(
 
 	healthyEx := filterHealthyExchanges(exchanges)
 	baseSet := collectDiscoveredBaseAssets(snapshot, healthyEx)
+	baseSet = filterLiquidBaseAssets(snapshot, healthyEx, baseSet, minVolumeUSDT)
 
 	res := MatchResult{
 		PollingTargets:   make(map[string][]domain.MarketDescriptor, len(healthyEx)),

@@ -132,7 +132,11 @@ preserving assets whose Hedge funding/basis result is not profitable. The pool
 is not silently truncated: it must fit the Directional consumer safety limits
 of 1,000 records and 8 MiB. If either limit is exceeded, the active pool is
 cleared and Directional fails closed; deployment requires confirming the live
-Hedge-selected universe fits these limits.
+Hedge-selected universe fits these limits. Hedge matching therefore filters
+base assets whose weakest venue's 24h volume is below the profiles'
+`min_volume_24h_usdt` before route matching, keeping the universe within the
+entry limit when a venue lists many illiquid pairs. Bases with no reported
+volume data are retained (fail-open).
 
 The producer uses bounded concurrency and the exchange adapters' configured
 rate limits. If data is missing, stale, future-dated, crossed, or malformed,

@@ -276,7 +276,7 @@ func (r *Runner) discoverSingleExchange(
 }
 
 func (r *Runner) MatchMarkets() engine.MatchResult {
-	return r.MarketRegistry.MatchUniverse(r.Store.AllExchanges(), r.ScannerCfg.RoutePolicies)
+	return r.MarketRegistry.MatchUniverse(r.Store.AllExchanges(), r.ScannerCfg.RoutePolicies, r.minProfileVolume())
 }
 
 func streamMarketKey(exchange string, symbol domain.CanonSymbol) string {
@@ -635,14 +635,18 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 		return
 	}
 	sort.Slice(pool, func(i, j int) bool {
-		if pool[i].Exchange != pool[j].Exchange { return pool[i].Exchange < pool[j].Exchange }
-		if pool[i].MarketType != pool[j].MarketType { return pool[i].MarketType < pool[j].MarketType }
+		if pool[i].Exchange != pool[j].Exchange {
+			return pool[i].Exchange < pool[j].Exchange
+		}
+		if pool[i].MarketType != pool[j].MarketType {
+			return pool[i].MarketType < pool[j].MarketType
+		}
 		return pool[i].Symbol < pool[j].Symbol
 	})
 	assets := make(map[string][]directional.Opportunity)
 	for _, opportunity := range pool {
 		base := opportunity.Symbol
-		if separator := strings.IndexByte(base, '/') ; separator >= 0 {
+		if separator := strings.IndexByte(base, '/'); separator >= 0 {
 			base = base[:separator]
 		}
 		if base == "" {
@@ -653,7 +657,7 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 	}
 	universe := directional.UniverseSnapshot{
 		SchemaVersion: directional.UniverseSchemaVersion,
-		Version: nowMs, GeneratedAtMs: nowMs, Status: "ready",
+		Version:       nowMs, GeneratedAtMs: nowMs, Status: "ready",
 		MarketCount: len(pool), Assets: assets,
 	}
 	raw, err := json.Marshal(universe)

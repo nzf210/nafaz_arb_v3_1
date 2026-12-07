@@ -78,7 +78,7 @@ func TestMarketRegistry_CrossCEXMatchingMatrixAndDynamicLifecycle(t *testing.T) 
 		EnableSpotPerpCrossCEX: false,
 	}
 
-	match := reg.MatchUniverse(exchanges, policies)
+	match := reg.MatchUniverse(exchanges, policies, 0)
 
 	wantMatched := []string{"ABC", "BTC", "ETH", "SOL", "XYZ"}
 	if !reflect.DeepEqual(match.MatchedBaseAssets, wantMatched) {
@@ -139,7 +139,7 @@ func TestMarketRegistry_CrossCEXMatchingMatrixAndDynamicLifecycle(t *testing.T) 
 		makePerpDesc("bybit", "NEWCOINUSDT", "NEWCOIN"),
 	}, nowMs+300_000)
 
-	match2 := reg.MatchUniverse(exchanges, policies)
+	match2 := reg.MatchUniverse(exchanges, policies, 0)
 	if _, hasABC := match2.PerpPerpRoutes["ABC"]; hasABC {
 		t.Fatal("delisted ABC on OKX leaves only MEXC (1 CEX) and must be evicted from cross-CEX routes")
 	}
@@ -170,8 +170,46 @@ func TestMarketRegistry_SpotVsPerpNotConfused(t *testing.T) {
 		EnableSpotPerpSameCEX:  true,
 		EnablePerpPerpCrossCEX: true,
 		EnableSpotPerpCrossCEX: false,
-	})
+	}, 0)
 	if len(match.MatchedBaseAssets) != 0 {
 		t.Fatalf("Spot on OKX and Perp on Bybit must not match when SpotPerpCrossCEX is disabled, got %v", match.MatchedBaseAssets)
+	}
+}
+
+func TestMarketRegistry_MinVolumeFiltersIlliquidBases(t *testing.T) {
+	reg := NewMarketRegistry()
+	cfg := domain.ExchangeConfig{Enabled: true}
+	nowMs := int64(1700000000000)
+
+	// BIG trades >= 5M USDT on both venues; TINY trades 1M USDT (illiquid);
+	// NOVOL reports zero volume everywhere (fail-open: must be retained).
+	bigDesc := makePerpDesc("okx", "BIG-USDT-SWAP", "BIG")
+	bigDesc.Volume24hUSDT = 8_000_000
+	tinyDesc := makePerpDesc("okx", "TINY-USDT-SWAP", "TINY")
+	tinyDesc.Volume24hUSDT = 1_000_000
+	reg.UpdateExchangeMarkets("okx", cfg, []domain.MarketDescriptor{bigDesc, tinyDesc}, nowMs)
+
+	bigMexc := makePerpDesc("mexc", "BIGUSDT", "BIG")
+	bigMexc.Volume24hUSDT = 6_000_000
+	tinyMexc := makePerpDesc("mexc", "TINYUSDT", "TINY")
+	tinyMexc.Volume24hUSDT = 900_000
+	reg.UpdateExchangeMarkets("mexc", cfg, []domain.MarketDescriptor{bigMexc, tinyMexc}, nowMs)
+
+	exchanges := []ExchangeMeta{
+		{Name: "okx", Healthy: true, Capabilities: adapter.Capabilities{HasPerp: true}},
+		{Name: "mexc", Healthy: true, Capabilities: adapter.Capabilities{HasPerp: true}},
+	}
+	policies := domain.RoutePolicyConfig{EnablePerpPerpCrossCEX: true}
+
+	match := reg.MatchUniverse(exchanges, policies, 5_000_000)
+	want := []string{"BIG"}
+	if !reflect.DeepEqual(match.MatchedBaseAssets, want) {
+		t.Fatalf("MatchedBaseAssets = %v, want %v (TINY below 5M must be dropped)", match.MatchedBaseAssets, want)
+	}
+
+	// Zero min-volume keeps every matched base.
+	matchAll := reg.MatchUniverse(exchanges, policies, 0)
+	if len(matchAll.MatchedBaseAssets) != 2 {
+		t.Fatalf("minVolume=0 must retain all matched bases, got %v", matchAll.MatchedBaseAssets)
 	}
 }
