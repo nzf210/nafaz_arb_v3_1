@@ -139,7 +139,7 @@ class BacktestReport:
         return self.ending_equity_usdt - self.initial_equity_usdt
 
     @property
-    def side_metrics(self) -> Dict[str, Dict[str, float]]:
+    def side_metrics(self) -> Dict[str, Dict[str, object]]:
         """LONG/SHORT expectancy and a conservative pre-TP1 stop-out proxy."""
         result = {}
         for side in ("LONG", "SHORT"):
@@ -151,12 +151,15 @@ class BacktestReport:
                 if trade.exit_reason == "stop_loss" and not trade.tp1_reached
             ]
             count = len(trades)
+            profit_factor = (
+                sum(wins) / sum(losses) if losses
+                else (math.inf if wins else 0.0)
+            )
             result[side] = {
                 "trade_count": count,
                 "win_rate_pct": len(wins) / count * 100 if count else 0.0,
                 "profit_factor": (
-                    sum(wins) / sum(losses) if losses
-                    else (math.inf if wins else 0.0)
+                    profit_factor if math.isfinite(profit_factor) else None
                 ),
                 "expectancy_usdt": (
                     sum(trade.net_pnl_usdt for trade in trades) / count
