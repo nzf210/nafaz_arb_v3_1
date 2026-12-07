@@ -11,6 +11,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import telegram_formatters as tf
 import telegram_handlers as th
+import telegram_poller as tp
+import telegram_position_pnl as tpp
 from directional_telegram_state import (
     load_directional_candidates,
     load_directional_positions,
@@ -21,7 +23,46 @@ logger = logging.getLogger(__name__)
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
 NOTIF_KEY = "meta:telegram_notif"
 JSON_CONTENT_TYPE = "application/json"
+
+BOT_COMMANDS = [
+    {"command": "menu", "description": "📱 Buka menu interaktif"},
+    {"command": "status", "description": "⚡ Status engine & bursa"},
+    {"command": "positions", "description": "💼 Posisi terbuka & force close"},
+    {"command": "balance", "description": "💰 Cek saldo live exchange"},
+    {"command": "history", "description": "📜 10 riwayat transaksi selesai"},
+    {"command": "latest", "description": "📋 10 sinyal peluang terakhir"},
+    {"command": "pair", "description": "🔎 Cek koin (cth: /pair BTC)"},
+    {"command": "metrics", "description": "📊 Statistik evaluasi & rejeksi"},
+    {"command": "risk", "description": "🛡️ Status margin ratio & ADL"},
+    {"command": "reconcile", "description": "🧾 Rekonsiliasi posisi 1:1"},
+    {"command": "settings", "description": "⚙️ Parameter runtime aktif"},
+    {"command": "set", "description": "📝 Ubah parameter config"},
+    {"command": "notif", "description": "🔔 Filter notifikasi Telegram"},
+    {"command": "mute", "description": "🔕 Bisukan alert sementara"},
+    {"command": "unmute", "description": "🔔 Aktifkan kembali notifikasi"},
+    {"command": "killswitch", "description": "🛑 Hentikan/lanjutkan entry"},
+    {"command": "help", "description": "ℹ️ Petunjuk lengkap"},
+]
 CORE_KILL_SWITCH = "core:kill_switch"
+
+
+class _PollState:
+    """Adapter for telegram_poller.run_poll_loop: owns the offset and records
+    the poller's last successful beat on the bot."""
+
+    def __init__(self, bot: "TelegramBot"):
+        self._bot = bot
+
+    @property
+    def last_offset(self) -> int:
+        return self._bot.last_offset
+
+    @last_offset.setter
+    def last_offset(self, value: int) -> None:
+        self._bot.last_offset = value
+
+    def mark_poll_beat(self) -> None:
+        self._bot._last_poll_beat = time.time()
 
 
 class TelegramBot:
@@ -65,6 +106,10 @@ class TelegramBot:
         self.last_offset = 0
         self._running = False
         self._poll_thread: Optional[threading.Thread] = None
+        self._health_thread: Optional[threading.Thread] = None
+        self._last_poll_beat: float = time.time()
+        self._health_stale_after_seconds: int = tp.HEALTH_DEFAULT_STALE_AFTER_SECONDS
+        self._health_alert_state: Dict[str, float] = {"cooldown_until": 0.0}
         self.muted_until = 0.0
         self.outbox: List[str] = []
         self._alert_cooldowns: Dict[str, float] = {}
@@ -156,27 +201,8 @@ class TelegramBot:
     def set_my_commands(self) -> None:
         if not self.send_enabled or not self.bot_token:
             return
-        commands = [
-            {"command": "menu", "description": "📱 Buka menu interaktif"},
-            {"command": "status", "description": "⚡ Status engine & bursa"},
-            {"command": "positions", "description": "💼 Posisi terbuka & force close"},
-            {"command": "balance", "description": "💰 Cek saldo live exchange"},
-            {"command": "history", "description": "📜 10 riwayat transaksi selesai"},
-            {"command": "latest", "description": "📋 10 sinyal peluang terakhir"},
-            {"command": "pair", "description": "🔎 Cek koin (cth: /pair BTC)"},
-            {"command": "metrics", "description": "📊 Statistik evaluasi & rejeksi"},
-            {"command": "risk", "description": "🛡️ Status margin ratio & ADL"},
-            {"command": "reconcile", "description": "🧾 Rekonsiliasi posisi 1:1"},
-            {"command": "settings", "description": "⚙️ Parameter runtime aktif"},
-            {"command": "set", "description": "📝 Ubah parameter config"},
-            {"command": "notif", "description": "🔔 Filter notifikasi Telegram"},
-            {"command": "mute", "description": "🔕 Bisukan alert sementara"},
-            {"command": "unmute", "description": "🔔 Aktifkan kembali notifikasi"},
-            {"command": "killswitch", "description": "🛑 Hentikan/lanjutkan entry"},
-            {"command": "help", "description": "ℹ️ Petunjuk lengkap"},
-        ]
         url = f"{self.api_base_url}/bot{self.bot_token}/setMyCommands"
-        body = json.dumps({"commands": commands}).encode("utf-8")
+        body = json.dumps({"commands": BOT_COMMANDS}).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": JSON_CONTENT_TYPE})
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -325,34 +351,7 @@ class TelegramBot:
         positions = list(positions) + load_directional_positions(self.db_store)
 
         if include_pnl and positions:
-            now_ms = int(time.time() * 1000)
-            exchanges = getattr(self.watchdog, "exchanges", None) or self.exchanges
-            for pos in positions:
-                asset = str(pos.get("base_asset", ""))
-                cached_dict = getattr(self.watchdog, "_latest_pnl_estimates", None)
-                cached = cached_dict.get(asset) if isinstance(cached_dict, dict) else None
-                updated_at = cached.get("updated_at") if isinstance(cached, dict) else None
-                if isinstance(updated_at, (int, float)) and (now_ms - updated_at < 15_000):
-                    pos["marks"] = cached.get("marks")
-                    pos["pnl_estimate"] = cached.get("pnl")
-                elif isinstance(exchanges, dict) and exchanges:
-                    try:
-                        from exit_monitor import fetch_leg_marks
-                        from pnl import estimate_net_exit_pnl
-
-                        marks, _ = fetch_leg_marks(pos, exchanges)
-                        if marks:
-                            pos["marks"] = marks
-                            est = estimate_net_exit_pnl(pos, marks, exchanges=exchanges, now_ms=now_ms)
-                            pos["pnl_estimate"] = est
-                            if self.watchdog and hasattr(self.watchdog, "_latest_pnl_estimates") and isinstance(self.watchdog._latest_pnl_estimates, dict):
-                                self.watchdog._latest_pnl_estimates[asset] = {
-                                    "marks": marks,
-                                    "pnl": est,
-                                    "updated_at": now_ms,
-                                }
-                    except Exception as exc:
-                        logger.debug("Failed enriching PnL for %s: %s", asset, exc)
+            tpp.enrich_positions_with_pnl(self, positions)
         return positions
 
     def get_live_balances(self) -> Dict[str, Dict[str, Any]]:
@@ -523,8 +522,29 @@ class TelegramBot:
             return
         self.set_my_commands()
         self._running = True
-        self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True, name="tg_poller")
+        self._poll_thread = threading.Thread(
+            target=tp.run_poll_loop,
+            kwargs={
+                "running": lambda: self._running,
+                "get_updates": self._get_updates,
+                "handle_update": self._handle_update,
+                "last_offset_holder": _PollState(self),
+            },
+            daemon=True, name="tg_poller",
+        )
         self._poll_thread.start()
+        self._health_thread = threading.Thread(
+            target=tp.run_health_loop,
+            kwargs={
+                "running": lambda: self._running,
+                "last_poll_beat": lambda: self._last_poll_beat,
+                "stale_after_seconds": self._health_stale_after_seconds,
+                "broadcast": self.broadcast,
+                "alert_state": self._health_alert_state,
+            },
+            daemon=True, name="tg_health",
+        )
+        self._health_thread.start()
         mode = "SIMULASI" if self.dry_run else "LIVE"
         self.broadcast(
             f"🚀 <b>nafaz_arb v3.1 Executor & Watchdog Aktif!</b>\n"
@@ -536,20 +556,6 @@ class TelegramBot:
 
     def stop(self) -> None:
         self._running = False
-
-    def _poll_loop(self) -> None:
-        logger.info("Telegram polling started (offset=%d)", self.last_offset)
-        while self._running:
-            try:
-                updates = self._get_updates(self.last_offset)
-                for u in updates:
-                    up_id = u.get("update_id", 0)
-                    if up_id >= self.last_offset:
-                        self.last_offset = up_id + 1
-                    self._handle_update(u)
-            except Exception as exc:
-                logger.warning("Telegram getUpdates polling error: %s", exc)
-                time.sleep(3)
 
     def _get_updates(self, offset: int) -> List[Dict[str, Any]]:
         url = f"{self.api_base_url}/bot{self.bot_token}/getUpdates?offset={offset}&timeout=15"

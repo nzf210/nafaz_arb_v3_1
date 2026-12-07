@@ -1,12 +1,16 @@
 """Unit tests for TelegramBot, interactive handlers, and formatters (v2-style)."""
 
 import json
+import threading
+import time
+
 import pytest
 from unittest.mock import MagicMock
 
-from telegram_bot import TelegramBot
+from telegram_bot import TelegramBot, _PollState
 import telegram_formatters as tf
 import telegram_handlers as th
+import telegram_poller as tp
 
 
 class DummyRedis:
@@ -380,3 +384,91 @@ def test_directional_candidates_carry_executor_verdict():
     signals = load_directional_candidates(RedisWithVerdict(), 5)
     assert signals[0]["verdict"] == "entry_not_confirmed:volume_confirmation_missing"
     assert signals[0]["stage_label"] == "Go screen"
+
+def test_poll_loop_survives_get_updates_crash(bot_setup):
+    bot, *_ = bot_setup
+    bot.send_enabled = True
+    calls = {"n": 0}
+    stop = threading.Event()
+
+    def boom(_offset):
+        calls["n"] += 1
+        if calls["n"] >= 3:
+            stop.set()
+        raise RuntimeError("network down")
+
+    real_sleep = time.sleep
+    def fast_sleep(_seconds):
+        if stop.is_set():
+            bot._running = False
+        real_sleep(0)
+    with __import__("unittest").mock.patch("telegram_poller.time.sleep", fast_sleep):
+        bot._running = True
+        tp.run_poll_loop(
+            running=lambda: bot._running,
+            get_updates=boom,
+            handle_update=bot._handle_update,
+            last_offset_holder=_PollState(bot),
+            sleep=fast_sleep,
+        )
+    # After each failure the loop must keep retrying, not die silently
+    # (the production incident: thread died after proxy 504s).
+    assert calls["n"] >= 3
+
+def test_health_loop_alerts_when_poller_stale(bot_setup):
+    bot, *_ = bot_setup
+    bot.send_enabled = True
+    sent = []
+    bot.broadcast = lambda text, reply_markup=None: sent.append(text)
+    # Simulate a dead poller: last beat far in the past, cooldown cleared.
+    bot._last_poll_beat = time.time() - bot._health_stale_after_seconds - 1
+    bot._health_alert_state["cooldown_until"] = 0.0
+    bot._running = True
+    real_sleep = time.sleep
+    fast_sleep = lambda _s: real_sleep(0)
+    # check_interval 0 for the test run
+    t = threading.Thread(
+        target=tp.run_health_loop,
+        kwargs={
+            "running": lambda: bot._running,
+            "last_poll_beat": lambda: bot._last_poll_beat,
+            "stale_after_seconds": bot._health_stale_after_seconds,
+            "broadcast": bot.broadcast,
+            "alert_state": bot._health_alert_state,
+            "check_interval_seconds": 0,
+            "sleep": fast_sleep,
+        },
+        daemon=True,
+    )
+    t.start()
+    t.join(timeout=5)
+    bot._running = False
+    assert any("poller tidak responsif" in s for s in sent)
+
+def test_health_loop_silent_when_poller_fresh(bot_setup):
+    bot, *_ = bot_setup
+    bot.send_enabled = True
+    sent = []
+    bot.broadcast = lambda text, reply_markup=None: sent.append(text)
+    bot._last_poll_beat = time.time()
+    bot._health_alert_state["cooldown_until"] = 0.0
+    bot._running = True
+    real_sleep = time.sleep
+    fast_sleep = lambda _s: real_sleep(0)
+    t = threading.Thread(
+        target=tp.run_health_loop,
+        kwargs={
+            "running": lambda: bot._running,
+            "last_poll_beat": lambda: bot._last_poll_beat,
+            "stale_after_seconds": bot._health_stale_after_seconds,
+            "broadcast": bot.broadcast,
+            "alert_state": bot._health_alert_state,
+            "check_interval_seconds": 0,
+            "sleep": fast_sleep,
+        },
+        daemon=True,
+    )
+    t.start()
+    t.join(timeout=3)
+    bot._running = False
+    assert not sent
