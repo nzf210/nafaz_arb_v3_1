@@ -24,6 +24,17 @@ TIME_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
 NOTIF_KEY = "meta:telegram_notif"
 JSON_CONTENT_TYPE = "application/json"
 
+# Telegram is reachable directly from the VPS; the shared egress proxy
+# (HTTP(S)_PROXY) intermittently returns 504 for api.telegram.org, which
+# killed the poller. Bypass the proxy for Telegram only.
+_TELEGRAM_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _telegram_urlopen(req, timeout: float):
+    return _TELEGRAM_OPENER.open(req, timeout=timeout)
+
+
+
 BOT_COMMANDS = [
     {"command": "menu", "description": "📱 Buka menu interaktif"},
     {"command": "status", "description": "⚡ Status engine & bursa"},
@@ -171,7 +182,7 @@ class TelegramBot:
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": JSON_CONTENT_TYPE})
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with _telegram_urlopen(req, timeout=5) as resp:
                 return 200 <= resp.status < 300
         except Exception as exc:
             if "can't parse entities" in str(exc).lower():
@@ -179,7 +190,7 @@ class TelegramBot:
                 body = json.dumps(payload).encode("utf-8")
                 req2 = urllib.request.Request(url, data=body, headers={"Content-Type": JSON_CONTENT_TYPE})
                 try:
-                    with urllib.request.urlopen(req2, timeout=5) as resp2:
+                    with _telegram_urlopen(req2, timeout=5) as resp2:
                         return 200 <= resp2.status < 300
                 except Exception:
                     pass
@@ -193,7 +204,7 @@ class TelegramBot:
         body = json.dumps({"callback_query_id": callback_id, "text": text}).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": JSON_CONTENT_TYPE})
         try:
-            with urllib.request.urlopen(req, timeout=4) as resp:
+            with _telegram_urlopen(req, timeout=4) as resp:
                 _ = resp.read()
         except Exception as exc:
             logger.debug("answerCallbackQuery failed: %s", exc)
@@ -205,7 +216,7 @@ class TelegramBot:
         body = json.dumps({"commands": BOT_COMMANDS}).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": JSON_CONTENT_TYPE})
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with _telegram_urlopen(req, timeout=5) as resp:
                 logger.info("Telegram setMyCommands: HTTP %d", resp.status)
         except Exception as exc:
             logger.warning("Telegram setMyCommands failed: %s", exc)
@@ -560,7 +571,7 @@ class TelegramBot:
     def _get_updates(self, offset: int) -> List[Dict[str, Any]]:
         url = f"{self.api_base_url}/bot{self.bot_token}/getUpdates?offset={offset}&timeout=15"
         req = urllib.request.Request(url, headers={"User-Agent": "nafaz_arb_bot"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _telegram_urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("ok"):
                 return data.get("result", [])
