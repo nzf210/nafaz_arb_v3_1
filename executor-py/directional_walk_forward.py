@@ -4,6 +4,7 @@ Fold parameters are supplied frozen by the caller. This module evaluates them
 on the fold's test window; it does not optimize parameters on test data.
 """
 from dataclasses import asdict, dataclass, replace
+import math
 from typing import Mapping, Optional, Sequence, Tuple
 
 from directional_backtest import BacktestConfig, DirectionalBacktester
@@ -209,3 +210,60 @@ def run_parameter_sensitivity(
         )
         results.append(ParameterSensitivityResult(variant.variant_id, fold_results))
     return tuple(results)
+
+
+def walk_forward_results_to_dict(results: Sequence[WalkForwardFoldResult]):
+    """Serialize fold-level and pooled out-of-sample LONG/SHORT diagnostics."""
+    folds_payload = []
+    all_trades = []
+    for result in results:
+        trades = list(result.report.trades)
+        all_trades.extend(trades)
+        folds_payload.append({
+            "fold_id": result.fold_id,
+            "train_window_ms": result.train_window_ms,
+            "validation_window_ms": result.validation_window_ms,
+            "test_window_ms": result.test_window_ms,
+            "generated_signal_count": result.generated_signal_count,
+            "replay_bar_count": result.replay_bar_count,
+            "side_metrics": result.report.side_metrics,
+            "net_pnl_usdt": result.report.net_pnl_usdt,
+            "max_drawdown_pct": result.report.max_drawdown_pct,
+        })
+
+    aggregate = {}
+    for side in ("LONG", "SHORT"):
+        trades = [trade for trade in all_trades if trade.side == side]
+        wins = sum(trade.net_pnl_usdt for trade in trades if trade.net_pnl_usdt > 0)
+        losses = -sum(trade.net_pnl_usdt for trade in trades if trade.net_pnl_usdt < 0)
+        failed = sum(
+            1 for trade in trades
+            if trade.exit_reason == "stop_loss" and not trade.tp1_reached
+        )
+        count = len(trades)
+        profit_factor = wins / losses if losses else (math.inf if wins else 0.0)
+        aggregate[side] = {
+            "trade_count": count,
+            "win_rate_pct": (
+                sum(1 for trade in trades if trade.net_pnl_usdt > 0) / count * 100
+                if count else 0.0
+            ),
+            "profit_factor": profit_factor if math.isfinite(profit_factor) else None,
+            "expectancy_usdt": (
+                sum(trade.net_pnl_usdt for trade in trades) / count if count else 0.0
+            ),
+            "net_pnl_usdt": sum(trade.net_pnl_usdt for trade in trades),
+            "pre_tp1_stop_out_count": failed,
+            "pre_tp1_stop_out_rate_pct": failed / count * 100 if count else 0.0,
+        }
+
+    return {
+        "mode": "walk_forward_out_of_sample",
+        "fold_count": len(folds_payload),
+        "folds": folds_payload,
+        "aggregate_test_metrics": aggregate,
+        "failed_breakout_definition": (
+            "stop-loss exit before TP1; conservative pre-TP1 stop-out proxy, "
+            "not a pure market-structure false-breakout label"
+        ),
+    }
