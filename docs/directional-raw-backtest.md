@@ -97,3 +97,28 @@ experiment is reproducible.
 - The current backtester models a conservative stop-first outcome when stop
   and target are both touched in one OHLCV bar. It remains a bar-level
   approximation, not tick-level execution simulation.
+
+
+## Research diagnostics added to JSON output
+
+The raw replay report includes a `side_metrics` object for LONG and SHORT
+separately. Each side reports trade count, win rate, profit factor, net
+expectancy per trade, net PnL, and the share/count of pre-TP1 stop-outs.
+
+`pre_tp1_stop_out_rate_pct` is a conservative **failed-breakout proxy**:
+a trade exited at its stop before TP1 was reached. It is not a pure structural
+false-breakout label; a trailing stop after TP1 is deliberately excluded.
+The report embeds this definition so downstream analysis does not silently
+reinterpret the metric.
+
+The walk-forward API returns independent test-fold reports. Use
+`walk_forward_results_to_dict(results)` from
+`directional_walk_forward.py` to serialize per-fold and pooled test-only
+LONG/SHORT metrics. Pool only the trades from test windows; do not combine
+training or validation trades into out-of-sample performance.
+
+Before a market-performance run, retain the original venue, symbol, market
+type, UTC candle-open timestamps, download time, missing-candle policy, fee
+schedule, quantity/contract metadata, and (for perpetuals) the full historical
+funding series. Never replace missing funding history with an assumed zero
+series and describe it as measured funding.
