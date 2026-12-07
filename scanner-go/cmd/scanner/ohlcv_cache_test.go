@@ -111,3 +111,25 @@ func TestOHLCVCacheIsolatesExchangeAndTimeframe(t *testing.T) {
 		t.Fatalf("timeframes must be isolated, got %d calls", okx.calls)
 	}
 }
+
+func TestOHLCVCacheSortsAscending(t *testing.T) {
+	cache := newOHLCVCache()
+	// OKX returns candles newest-first; the directional snapshot contract
+	// requires strictly increasing timestamps.
+	provider := &stubOHLCVProvider{rows: []domain.OHLCVCandle{
+		{TimestampMs: 300}, {TimestampMs: 100}, {TimestampMs: 200},
+	}}
+	now := time.Date(2026, 12, 6, 10, 5, 0, 0, time.UTC)
+	rows, err := cache.fetch(context.Background(), provider, "okx", sym(t, "BTC"), "4h", 80, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || rows[0].TimestampMs != 100 || rows[1].TimestampMs != 200 || rows[2].TimestampMs != 300 {
+		t.Fatalf("rows must be sorted ascending by timestamp, got %v", rows)
+	}
+	// The cache must store the sorted rows, not the raw venue order.
+	cached, ok := cache.get(ohlcvCacheKey("okx", sym(t, "BTC"), "4h"), now)
+	if !ok || cached[0].TimestampMs != 100 {
+		t.Fatalf("cached rows must be sorted, got %v", cached)
+	}
+}

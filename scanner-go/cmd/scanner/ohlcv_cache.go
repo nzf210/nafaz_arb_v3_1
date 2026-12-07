@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -85,6 +86,10 @@ func (c *ohlcvCache) fetch(
 	if err != nil || len(rows) == 0 {
 		return rows, err
 	}
+	// Venues return candles newest-first (OKX) or unordered (MEXC contract
+	// kline); the directional snapshot contract requires strictly increasing
+	// timestamps, so normalize once here for every adapter and timeframe.
+	sort.Slice(rows, func(i, j int) bool { return rows[i].TimestampMs < rows[j].TimestampMs })
 	c.put(key, rows, expiryFor(tf, now))
 	return rows, nil
 }
