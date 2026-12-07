@@ -62,6 +62,7 @@ A test is not PASS because code exists, CI is green, a fake adapter returned a v
 | MD-010 | Every supported regime and transition between regimes | Correct regime classification |
 | MD-011 | Swing high/low absent, equal, inverted, or non-finite | Reject invalid structure |
 | MD-012 | Same candle evaluated repeatedly | Stable signal identity; no duplicate entry |
+| MD-013 | Redis snapshot contains only `closed=true` candles | Python retains the newest closed candle; CCXT raw OHLCV still drops its potentially-forming final row |
 
 ### C. Signal semantics and strategy rules
 
