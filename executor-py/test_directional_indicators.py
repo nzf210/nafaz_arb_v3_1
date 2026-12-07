@@ -24,6 +24,13 @@ def test_closed_ohlcv_drops_forming_candle_and_validates_values():
         normalize_closed_ohlcv([[1, 1, 1, 1, 1]])
 
 
+def test_closed_ohlcv_can_preserve_last_candle_when_source_marks_all_closed():
+    raw = _ohlcv(10)
+    closed = normalize_closed_ohlcv(raw, drop_last=False)
+    assert len(closed) == 10
+    assert closed[-1][0] == 9
+
+
 def test_ema_atr_and_adx_series_have_expected_warmup_and_finite_values():
     closed = normalize_closed_ohlcv(_ohlcv(80))
     highs = [c[2] for c in closed]
