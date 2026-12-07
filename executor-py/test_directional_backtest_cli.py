@@ -31,4 +31,7 @@ def test_csv_loader_and_json_report(tmp_path):
     )).run(parsed_signals, parsed_bars)
     output = report_to_dict(report)
     assert output["total_trades"] == 1
+    assert output["side_metrics"]["LONG"]["trade_count"] == 1
+    assert output["side_metrics"]["SHORT"]["trade_count"] == 0
+    assert "pre-TP1 stop-out proxy" in output["failed_breakout_definition"]
     assert json.loads(json.dumps(output))["total_trades"] == 1
