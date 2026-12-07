@@ -40,7 +40,8 @@ class CCXTExecutionOptimizer:
         direction = side.strip().upper()
         try:
             raw = self.exchange.fetch_ohlcv(symbol, timeframe="5m", limit=self.candle_limit_5m)
-            closed = normalize_closed_ohlcv(raw)
+            drop_forming = not getattr(self.exchange, "returns_closed_candles", False)
+            closed = normalize_closed_ohlcv(raw, drop_forming=drop_forming)
             if self.max_candle_staleness_intervals is not None:
                 validate_closed_candle_freshness(
                     closed, 300_000, self.clock_ms(),

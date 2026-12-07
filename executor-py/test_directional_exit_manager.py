@@ -198,3 +198,59 @@ def test_emergency_exit_retry_waits_for_unknown_entry_order_resolution():
     assert store.position["quantity"] == 1.0
     assert redis.get("core:kill_switch") == "true"
     assert store.orders == []
+
+def _manager_with_funding(funding_value, market_type="linear_perpetual"):
+    store = FakeStore("TRAILING", 1.0)
+    store.position["market_type"] = market_type
+    store.position["opened_at_ms"] = 1_000_000
+    position_manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    manager = DirectionalExitManager(
+        store, position_manager, FakeRisk(), FakeOrderAdapter(), FakeProtection(), FakeRedis(),
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        tp1_fraction=0.5, clock_ms=lambda: 123000000000,
+        funding_provider=lambda position, opened, closed: funding_value,
+    )
+    return manager, store
+
+def test_full_exit_records_entry_and_exit_fees_and_funding_as_verified():
+    manager, store = _manager_with_funding(0.25)
+    store.position["entry_fee_usdt"] = 0.10
+    store.position["tp1_hit"] = True
+    store.position["trailing_active"] = True
+    result = manager.process_update("p1", 116, MarketRegime.BULLISH_STRONG, 2, 104, 110)
+    assert result.status == "CLOSED"
+    # gross = (89 - 100) * 1 = -11; exit fee 0.01; funding +0.25
+    assert abs(store.position["realized_pnl_usdt"] - (-11 - 0.01 + 0.25)) < 1e-9
+    assert abs(store.position["exit_fee_usdt"] - 0.01) < 1e-9
+    assert abs(store.position["funding_usdt"] - 0.25) < 1e-9
+    assert store.position["pnl_status"] == "VERIFIED"
+    assert store.pnl_events[-1]["pnl_status"] == "VERIFIED"
+    assert store.pnl_events[-1]["funding_usdt"] == 0.25
+
+def test_futures_exit_without_funding_provider_stays_incomplete():
+    manager, store = _manager_with_funding(None)
+    store.position["tp1_hit"] = True
+    store.position["trailing_active"] = True
+    result = manager.process_update("p1", 116, MarketRegime.BULLISH_STRONG, 2, 104, 110)
+    assert result.status == "CLOSED"
+    assert store.position["pnl_status"] == "INCOMPLETE"
+    assert store.pnl_events[-1]["pnl_status"] == "INCOMPLETE"
+
+def test_spot_exit_has_no_funding_and_can_be_verified():
+    manager, store = _manager_with_funding(None, market_type="spot")
+    store.position["tp1_hit"] = True
+    store.position["trailing_active"] = True
+    result = manager.process_update("p1", 116, MarketRegime.BULLISH_STRONG, 2, 104, 110)
+    assert result.status == "CLOSED"
+    assert store.position["pnl_status"] == "VERIFIED"
+    assert store.position["funding_usdt"] == 0.0
+
+def test_partial_tp1_does_not_double_count_fees_or_pnl():
+    manager, store = _manager_with_funding(0.0, market_type="spot")
+    result = manager.process_update("p1", 109, MarketRegime.BULLISH_STRONG, 2, 100, 110)
+    assert result.status == "TRAILING"
+    # One TP1 event only; fee counted once.
+    assert len(store.pnl_events) == 1
+    assert abs(store.position["exit_fee_usdt"] - 0.01) < 1e-9
+    # gross for 0.5 @ 109 from 100 = 4.5, minus 0.01 fee
+    assert abs(store.position["realized_pnl_usdt"] - (4.5 - 0.01)) < 1e-9

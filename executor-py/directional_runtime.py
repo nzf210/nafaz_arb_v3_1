@@ -28,6 +28,7 @@ from directional_risk import DirectionalRiskManager
 from directional_runner import DirectionalRunner, DirectionalRunnerConfig
 from directional_regime import DirectionalAction
 from ccxt_directional_order_adapter import CCXTDirectionalOrderAdapter
+from directional_entry_recovery import resolve_unknown_entry
 from ccxt_directional_protection import CCXTTriggerProtectionAdapter
 from ccxt_directional_state_provider import CCXTDirectionalExchangeStateProvider
 
@@ -416,6 +417,23 @@ def build_directional_runtime(
         db_store, redis_client, exchange_state_provider,
         quantity_tolerance=1e-8, stop_price_tolerance=1e-8,
     )
+    # SUBMISSION_UNKNOWN resolution is wired through a per-position adapter
+    # lookup; the reconciler consults it before reporting unresolved entries.
+    def resolve_unresolved_entry_callback(order_record: dict) -> str:
+        adapter = CCXTDirectionalOrderAdapter(
+            routes.get((str(order_record.get("exchange")), str(order_record.get("market_type")))),
+            str(order_record.get("market_type")),
+        )
+        class _ExecutorShim:
+            order_adapter = adapter
+            db_store = db_store
+            position_manager = position_manager
+            risk_manager = risk_manager
+            redis = redis_client
+            _halt = staticmethod(lambda reason: None)
+        return resolve_unknown_entry(_ExecutorShim(), order_record)
+
+    reconciler.resolve_unresolved_entry_callback = resolve_unresolved_entry_callback
     recovery = DirectionalRecovery(reconciler, db_store)
     configured_scan_interval = float(cfg["runtime"]["scan_interval_seconds"])
     candidate_poll_interval = float(cfg["runtime"].get("candidate_poll_interval_seconds", 30.0))

@@ -10,12 +10,23 @@ from directional_structure import Candle
 OHLCV = Tuple[float, float, float, float, float, float]
 
 
-def normalize_closed_ohlcv(raw: Sequence[Sequence[float]]) -> List[OHLCV]:
-    """Normalize CCXT OHLCV and drop the last (potentially still-forming) candle."""
-    if len(raw) < 2:
-        raise ValueError("at least two OHLCV candles are required")
+def normalize_closed_ohlcv(
+    raw: Sequence[Sequence[float]], drop_forming: bool = True
+) -> List[OHLCV]:
+    """Normalize OHLCV rows and validate OHLC/timestamp/numeric integrity.
+
+    ``drop_forming=True`` is for raw CCXT responses, whose last row may still be
+    forming. ``drop_forming=False`` is for sources that already return only
+    closed candles (e.g. the Go scanner's Redis snapshot), where dropping the
+    last row would silently discard the newest closed candle and desynchronize
+    the Python signal timestamp from the Go candidate.
+    """
+    minimum = 2 if drop_forming else 1
+    if len(raw) < minimum:
+        raise ValueError("at least %d OHLCV candles are required" % minimum)
+    rows = raw[:-1] if drop_forming else raw
     result = []
-    for candle in raw[:-1]:
+    for candle in rows:
         if len(candle) < 6:
             raise ValueError("OHLCV candle must contain timestamp, OHLC, and volume")
         values = tuple(float(value) for value in candle[:6])

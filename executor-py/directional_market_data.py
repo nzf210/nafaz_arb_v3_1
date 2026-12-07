@@ -89,7 +89,12 @@ class CCXTDirectionalMarketDataProvider:
 
     def _fetch_closed(self, symbol: str, timeframe: str, limit: int):
         raw = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
-        candles = normalize_closed_ohlcv(raw)
+        # Redis snapshot exchanges already return only closed candles; dropping
+        # the last row there would discard the newest closed candle and break
+        # Go/Python signal-timestamp agreement. Raw CCXT responses may still
+        # carry a forming candle, so they keep the drop.
+        drop_forming = not getattr(self.exchange, "returns_closed_candles", False)
+        candles = normalize_closed_ohlcv(raw, drop_forming=drop_forming)
         if self.config.max_candle_staleness_intervals is not None:
             timeframe_ms = {"4h": 14_400_000, "1h": 3_600_000, "15m": 900_000}.get(timeframe)
             if timeframe_ms is None:
@@ -230,6 +235,9 @@ class _RedisSnapshotExchange:
         self.exchange_name = str(exchange_name)
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
         self.max_snapshot_age_ms = int(max_snapshot_age_ms)
+        # fetch_ohlcv filters to closed=True rows, so consumers must not drop
+        # the last row again (see normalize_closed_ohlcv drop_forming).
+        self.returns_closed_candles = True
 
     def _snapshot(self, symbol: str):
         import json
@@ -397,6 +405,8 @@ class RedisDirectionalExecutionMarketData:
         self.snapshot_exchange = _RedisSnapshotExchange(
             exchange, redis_client, self.exchange_name
         )
+        # Execution OHLCV also comes from the closed-only Redis snapshot.
+        self.returns_closed_candles = True
 
     def fetch_ohlcv(self, symbol: str, timeframe: str = "5m", limit: int = 30):
         return self.snapshot_exchange.fetch_ohlcv(symbol, timeframe, limit)

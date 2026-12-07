@@ -134,6 +134,28 @@ class CCXTDirectionalOrderAdapter:
         result = self.exchange.fetch_order(order_id, symbol)
         return self._normalize(result, symbol, requested_quantity)
 
+    def fetch_order_by_client_id(
+        self, client_order_id: str, symbol: str, requested_quantity: float,
+    ) -> Optional[NormalizedEntryOrder]:
+        """Resolve an order whose submission outcome is unknown.
+
+        Returns None when the exchange cannot look up by client order id or
+        reports no such order, so callers stay fail-closed instead of assuming
+        the order was rejected.
+        """
+        if not client_order_id:
+            return None
+        fetcher = getattr(self.exchange, "fetch_order", None)
+        if not callable(fetcher):
+            return None
+        try:
+            result = fetcher(client_order_id, symbol, {"clientOrderId": client_order_id})
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        return self._normalize(result, symbol, requested_quantity)
+
     def fetch_spot_base_balance(self, symbol: str) -> float:
         if self.market_type != "spot":
             raise ValueError("base balance snapshot is only available for cash spot")

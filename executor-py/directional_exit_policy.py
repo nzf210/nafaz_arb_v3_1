@@ -127,3 +127,15 @@ def evaluate_directional_exit(
                 "monotonic_trailing_stop_tightened",
             )
     return ExitDecision(ExitAction.NONE, reason="no_exit_condition")
+
+
+@dataclass(frozen=True)
+class ExitExecutionResult:
+    position_id: str
+    action: str
+    status: str
+    reason: str
+    quantity: float = 0.0
+    remaining_quantity: float = 0.0
+    order_id: Optional[str] = None
+    stop_order_id: Optional[str] = None

@@ -7,6 +7,9 @@ from typing import Any, Optional
 
 from ccxt_directional_order_adapter import NormalizedEntryOrder
 from directional_lifecycle import PositionState
+from directional_entry_recovery import resolve_unknown_entry
+from directional_order_records import record_close_order, record_unknown_entry
+from directional_fees import extract_fee_usdt
 from directional_protection import ProtectionAdapter, ProtectionResult
 from directional_regime import DirectionalAction
 
@@ -74,36 +77,13 @@ class DirectionalOrderExecutor:
         except Exception:
             return False
 
-    def _record_close_order(
-        self, position_id: str, exchange: str, symbol: str, side: str,
-        requested_qty: float, order: dict,
-    ) -> bool:
-        if not isinstance(order, dict) or not order.get("id"):
-            return False
-        try:
-            raw_filled = float(order.get("filled") or 0.0)
-            filled_base = (
-                self.order_adapter._order_amount_to_base(symbol, raw_filled)
-                if self.order_adapter.market_type == "linear_perpetual"
-                else raw_filled
-            )
-            return self.db_store.upsert_directional_order({
-            "position_id": position_id,
-            "exchange": exchange,
-            "exchange_order_id": str(order["id"]),
-            "client_order_id": order.get("clientOrderId"),
-            "order_role": "EMERGENCY_EXIT",
-            "side": side,
-            "order_type": str(order.get("type") or "market"),
-            "requested_qty": requested_qty,
-            "filled_qty": filled_base,
-            "reduce_only": True,
-            "trigger_price": None,
-            "status": str(order.get("status") or "unknown"),
-                "raw_response": order,
-            })
-        except Exception:
-            return False
+    def _record_close_order(self, position_id, exchange, symbol, side, requested_qty, order):
+        return record_close_order(self, position_id, exchange, symbol, side, requested_qty, order)
+
+    def _record_unknown_entry(self, position_id, exchange, symbol, side, quantity,
+                              client_order_id, order_type, error):
+        return record_unknown_entry(self, position_id, exchange, symbol, side, quantity,
+                                    client_order_id, order_type, error)
 
     def _mark_emergency(self, position_id: str, reason: str) -> DirectionalExecutionResult:
         try:
@@ -116,28 +96,8 @@ class DirectionalOrderExecutor:
             self._halt(reason)
         return DirectionalExecutionResult(position_id, "EMERGENCY_EXIT", reason)
 
-    def _record_unknown_entry(
-        self, position_id: str, exchange: str, symbol: str, side: str,
-        quantity: float, client_order_id: str, order_type: str, error: str,
-    ) -> None:
-        try:
-            self.db_store.upsert_directional_order({
-                "position_id": position_id,
-                "exchange": exchange,
-                "exchange_order_id": None,
-                "client_order_id": client_order_id,
-                "order_role": "ENTRY",
-                "side": side,
-                "order_type": order_type,
-                "requested_qty": quantity,
-                "filled_qty": 0,
-                "reduce_only": False,
-                "trigger_price": None,
-                "status": "SUBMISSION_UNKNOWN",
-                "raw_response": {"error": error, "symbol": symbol},
-            })
-        except Exception:
-            pass
+    def resolve_unknown_entry(self, order_record: dict) -> str:
+        return resolve_unknown_entry(self, order_record)
 
     def _emergency_close(
         self, position_id: str, exchange: str, symbol: str,
@@ -470,13 +430,26 @@ class DirectionalOrderExecutor:
             )
 
         average = float(order.average_price)
-        if not self.db_store.update_directional_position(position_id, {
+        entry_fee, entry_fee_known = extract_fee_usdt(order.raw_response)
+        entry_updates = {
             "entry_price": average,
             "quantity": filled,
             "notional_usdt": filled * average,
             "opened_at_ms": self.clock_ms(),
-        }):
+        }
+        if entry_fee_known:
+            entry_updates["entry_fee_usdt"] = entry_fee
+        if not self.db_store.update_directional_position(position_id, entry_updates):
             return self._mark_emergency(position_id, "entry_fill_persistence_failed")
+        if not entry_fee_known:
+            # Entry fee is part of realized PnL; without it the position can
+            # never be reported as verified net PnL.
+            try:
+                self.db_store.update_directional_position(
+                    position_id, {"pnl_status": "INCOMPLETE"}
+                )
+            except Exception:
+                pass
         try:
             self.position_manager.transition(
                 position_id, PositionState.POSITION_OPEN,

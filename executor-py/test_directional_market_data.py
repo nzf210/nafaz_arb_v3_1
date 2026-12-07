@@ -344,3 +344,131 @@ def test_redis_directional_provider_does_not_recheck_hedge_venue_selection():
     result = provider.evaluate("BTC/USDT")
     assert result.signal is None
     assert result.reason == "go_directional_candidate_snapshot_missing_15m"
+
+def _closed_snapshot_candles(count, start_ts, interval_ms, start_price, step, volume=100.0):
+    rows = []
+    price = start_price
+    for index in range(count):
+        price += step
+        rows.append({
+            "timestamp_ms": start_ts + index * interval_ms,
+            "open": price - 0.2, "high": price + 1.0,
+            "low": price - 1.0, "close": price,
+            "volume": volume + index, "closed": True,
+        })
+    return rows
+
+def _positive_snapshot_fixture(now_ms):
+    """Build a Redis snapshot whose newest closed 15m candle is the Go signal candle."""
+    interval_15m = 900_000
+    interval_1h = 3_600_000
+    interval_4h = 14_400_000
+    # 4H: strong uptrend so regime is BULLISH_STRONG.
+    candles_4h = _closed_snapshot_candles(60, now_ms - 60 * interval_4h, interval_4h, 100.0, 1.0)
+    # 1H: swing structure with a confirmed swing low below entry.
+    swing = [
+        (105, 95, 100), (110, 98, 105), (130, 105, 125), (120, 110, 115),
+        (115, 100, 110), (112, 95, 105), (110, 98, 108), (112, 100, 110),
+        (115, 102, 112), (120, 105, 118), (125, 108, 122), (130, 110, 128),
+    ]
+    candles_1h = []
+    for index, (high, low, close) in enumerate(swing):
+        candles_1h.append({
+            "timestamp_ms": now_ms - (len(swing) - index) * interval_1h,
+            "open": close - 0.2, "high": high, "low": low,
+            "close": close, "volume": 200.0, "closed": True,
+        })
+    # 15M: a confirmed swing high followed by a breakout above it.
+    highs_lows_closes = [
+        (101, 99, 100), (102, 100, 101), (104, 101, 103), (106, 103, 105),
+        (108, 105, 107), (110, 107, 109), (112, 109, 111), (110, 108, 109),
+        (108, 106, 107), (107, 105, 106), (108, 106, 107), (109, 107, 108),
+        (110, 108, 109), (111, 109, 110), (112, 110, 111), (113, 111, 112),
+        (114, 112, 113), (115, 113, 114), (116, 114, 115), (117, 115, 116),
+    ]
+    candles_15m = []
+    for index, (high, low, close) in enumerate(highs_lows_closes):
+        candles_15m.append({
+            "timestamp_ms": now_ms - (len(highs_lows_closes) - index) * interval_15m,
+            "open": close - 0.2, "high": high, "low": low,
+            "close": close, "volume": 300.0 + index, "closed": True,
+        })
+    signal_ts = candles_15m[-1]["timestamp_ms"]
+    return {
+        "schema_version": "directional.v1",
+        "exchange": "okx",
+        "symbol": "BTC/USDT",
+        "market_type": "spot",
+        "opportunity_id": "fixture-positive",
+        "market_data": {
+            "snapshot_timestamp_ms": now_ms - 100,
+            "candles": {"4h": candles_4h, "1h": candles_1h, "15m": candles_15m},
+        },
+    }, signal_ts
+
+def test_go_candidate_to_redis_snapshot_to_python_signal_end_to_end():
+    """Positive path: a valid Go candidate must yield a Python signal whose
+    timestamp equals the Go candidate's signal_timestamp_ms."""
+    import json
+
+    now_ms = 1_800_000_000_000
+    snapshot, signal_ts = _positive_snapshot_fixture(now_ms)
+    candidate = {
+        "schema_version": "directional.v1",
+        "stage": "market_screen",
+        "requires_python_validation": True,
+        "screening_ema_fast_period": 5,
+        "screening_ema_slow_period": 10,
+        "exchange": "okx",
+        "symbol": "BTC/USDT",
+        "market_type": "spot",
+        "opportunity_id": "fixture-positive",
+        "action": "SPOT_LONG",
+        "generated_at_ms": now_ms - 100,
+        "expires_at_ms": now_ms + 60_000,
+        "signal_timestamp_ms": signal_ts,
+    }
+
+    class FakeRedis:
+        def get(self, key):
+            if key == "directional:candidate:latest:okx:BTC/USDT":
+                return json.dumps(candidate)
+            if key == "directional:opportunity:okx:BTC/USDT":
+                return json.dumps(snapshot)
+            raise AssertionError(key)
+
+    config = DirectionalMarketDataConfig(
+        ema_fast_period=5, ema_slow_period=10, adx_period=3, atr_period=3,
+        slope_lookback=2, volume_lookback=3, minimum_volume_ratio_15m=1,
+        stop_buffer_atr=0.5, cost_per_unit_usdt=0.1, minimum_net_reward_risk=0.1,
+        candle_limit_4h=100, candle_limit_1h=120, candle_limit_15m=120,
+        swing_left_bars=2, swing_right_bars=2,
+        max_candle_staleness_intervals=None,
+    )
+    provider = RedisDirectionalMarketDataProvider(
+        FakeExchange(), FakeRedis(), "okx", "spot",
+        RegimeThresholds(10, 15, 25, 10), config,
+        clock_ms=lambda: now_ms,
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is not None, result.reason
+    assert result.reason == "signal_validated"
+    assert result.signal.signal_timestamp_ms == signal_ts
+    assert result.signal.action.value == "SPOT_LONG"
+
+def test_redis_snapshot_keeps_newest_closed_candle_for_signal_timestamp():
+    """The closed-only snapshot must not lose its newest closed candle."""
+    import json
+
+    now_ms = 1_800_000_000_000
+    snapshot, signal_ts = _positive_snapshot_fixture(now_ms)
+
+    class FakeRedis:
+        def get(self, key):
+            return json.dumps(snapshot)
+
+    adapter = _RedisSnapshotExchange(
+        FakeExchange(), FakeRedis(), "okx", clock_ms=lambda: now_ms,
+    )
+    rows = adapter.fetch_ohlcv("BTC/USDT", "15m", 120)
+    assert rows[-1][0] == signal_ts

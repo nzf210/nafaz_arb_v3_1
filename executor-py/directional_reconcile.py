@@ -73,17 +73,48 @@ class DirectionalReconciler:
             self.redis.set("core:kill_switch", "false")
             self.redis.set("core:kill_switch_reason", "")
 
-    def reconcile(self) -> List[ReconciliationIssue]:
-        issues: List[ReconciliationIssue] = []
-        positions = self.db_store.load_open_directional_positions()
-        if hasattr(self.db_store, "load_unresolved_directional_entry_orders"):
-            for order in self.db_store.load_unresolved_directional_entry_orders():
+    def _resolve_unresolved_entries(self, issues: List[ReconciliationIssue]) -> List[Dict[str, Any]]:
+        """Attempt exchange-backed resolution of SUBMISSION_UNKNOWN entries.
+
+        Resolved orders are removed from the unresolved list; orders that stay
+        unresolved are reported as issues so the fail-closed state is kept.
+        """
+        resolver = getattr(self.db_store, "resolve_unresolved_entry_callback", None)
+        if not callable(resolver):
+            unresolved = []
+            if hasattr(self.db_store, "load_unresolved_directional_entry_orders"):
+                for order in self.db_store.load_unresolved_directional_entry_orders():
+                    unresolved.append(order)
+                    issues.append(ReconciliationIssue(
+                        str(order.get("position_id") or "unknown"),
+                        "ENTRY_ORDER_UNRESOLVED",
+                        f"exchange={order.get('exchange')}, symbol={order.get('symbol')}, "
+                        f"order_id={order.get('exchange_order_id')}, status={order.get('status')}",
+                    ))
+            return unresolved
+        remaining = []
+        for order in self.db_store.load_unresolved_directional_entry_orders():
+            outcome = resolver(order)
+            if outcome != "RESOLVED_FILLED" and outcome != "RESOLVED_REJECTED":
+                remaining.append(order)
                 issues.append(ReconciliationIssue(
                     str(order.get("position_id") or "unknown"),
                     "ENTRY_ORDER_UNRESOLVED",
-                    f"exchange={order.get('exchange')}, symbol={order.get('symbol')}, "
-                    f"order_id={order.get('exchange_order_id')}, status={order.get('status')}",
+                    f"resolution outcome={outcome}, exchange={order.get('exchange')}, "
+                    f"symbol={order.get('symbol')}, status={order.get('status')}",
                 ))
+        return remaining
+
+    def reconcile(self) -> List[ReconciliationIssue]:
+        issues: List[ReconciliationIssue] = []
+        positions = self.db_store.load_open_directional_positions()
+        for order in self._resolve_unresolved_entries(issues):
+            issues.append(ReconciliationIssue(
+                str(order.get("position_id") or "unknown"),
+                "ENTRY_ORDER_UNRESOLVED",
+                f"exchange={order.get('exchange')}, symbol={order.get('symbol')}, "
+                f"order_id={order.get('exchange_order_id')}, status={order.get('status')}",
+            ))
         for position in positions:
             position_id = str(position["position_id"])
             exchange = str(position["exchange"])

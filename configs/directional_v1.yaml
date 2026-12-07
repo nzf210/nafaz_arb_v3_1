@@ -1,7 +1,7 @@
 # Directional Trading v1 - calibrated from test_directional_config.py _valid_config fixture.
 enabled: true
 allow_same_exchange: false
-min_venues: 1
+min_venues: 2
 symbols: []
 symbol_routes: {}
 

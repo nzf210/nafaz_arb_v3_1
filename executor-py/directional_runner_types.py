@@ -37,9 +37,11 @@ class DirectionalRunnerConfig:
     risk_pct: float
     max_trade_risk_usdt: float
     futures_margin_buffer_pct: float = 10.0
-    # Minimum venues that must agree on the same signal before entry. Two is
-    # the cross-venue confirmation default; one allows single-venue execution
-    # when only one CEX is reachable.
+    # Minimum venues that must agree on the same signal candle before entry.
+    # The strategy contract requires synchronized confirmation from at least
+    # two healthy connected CEXs (docs/DIRECTIONAL_GO_SCANNER_ARCHITECTURE.md,
+    # DIRECTIONAL_EXHAUSTIVE_TEST_PLAN SHARED-006/007); a single venue can
+    # never satisfy cross-venue confirmation.
     min_venues: int = 2
 
     def __post_init__(self):
@@ -49,8 +51,8 @@ class DirectionalRunnerConfig:
             raise ValueError("max_trade_risk_usdt must be finite and > 0")
         if not math.isfinite(self.futures_margin_buffer_pct) or not 0 < self.futures_margin_buffer_pct <= 100:
             raise ValueError("futures_margin_buffer_pct must be finite and in (0, 100]")
-        if not isinstance(self.min_venues, int) or isinstance(self.min_venues, bool) or self.min_venues < 1:
-            raise ValueError("min_venues must be an integer >= 1")
+        if not isinstance(self.min_venues, int) or isinstance(self.min_venues, bool) or self.min_venues < 2:
+            raise ValueError("min_venues must be an integer >= 2 for cross-venue confirmation")
 
 
 def directional_signal_id(action: DirectionalAction, symbol: str, timestamp_ms: int) -> str:

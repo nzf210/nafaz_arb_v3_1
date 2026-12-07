@@ -309,3 +309,129 @@ def test_directional_order_executor_halts_if_durable_signal_claim_is_unavailable
     assert result.status == "HALTED"
     assert redis.get("core:kill_switch") == "true"
     assert store.positions == {}
+
+class ClientIdLookupAdapter(FakeOrderAdapter):
+    def __init__(self, resolved_order, raises=False):
+        super().__init__()
+        self.resolved_order = resolved_order
+        self.raises = raises
+        self.lookups = []
+        self.cancels = []
+
+    def fetch_order_by_client_id(self, client_order_id, symbol, requested_quantity):
+        self.lookups.append(client_order_id)
+        if self.raises:
+            raise RuntimeError("lookup failed")
+        return self.resolved_order
+
+    def cancel_entry(self, order_id, symbol):
+        self.cancels.append(order_id)
+        return self.resolved_order
+
+def _unresolved_record(order_status="SUBMISSION_UNKNOWN", client_order_id="dir-unknown"):
+    return {
+        "position_id": "pos-1", "exchange": "okx", "symbol": "BTC/USDT",
+        "order_role": "ENTRY", "side": "buy", "order_type": "market",
+        "requested_qty": 0.01, "filled_qty": 0.0, "reduce_only": False,
+        "status": order_status, "client_order_id": client_order_id,
+    }
+
+def _store_with_unresolved(record):
+    store = FakeStore()
+    # A SUBMISSION_UNKNOWN entry is still awaiting its first confirmed state:
+    # the position sits in ENTRY_PENDING until resolution.
+    store.positions[record["position_id"]] = {
+        "position_id": record["position_id"], "status": "ENTRY_PENDING",
+        "quantity": 0.0, "risk_budget_usdt": 1.0, "reserved_risk_usdt": 0.2,
+        "notional_usdt": 10.0,
+    }
+    store.orders.append(record)
+    return store
+
+def _shim(store, adapter):
+    import redis as _redis
+    from directional_position_manager import DirectionalPositionManager
+    return DirectionalOrderExecutor(
+        store, DirectionalPositionManager(store), FakeRiskManager(), adapter,
+        FakeProtectionAdapter(), FakeRedis(), clock_ms=lambda: 123,
+    )
+
+def test_unknown_entry_resolved_filled_persists_exposure_without_resubmission():
+    filled = NormalizedEntryOrder(
+        "entry-9", "BTC/USDT", "buy", "market", 0.01, 0.01, 50000, "closed",
+        "dir-unknown", {"status": "closed"},
+    )
+    adapter = ClientIdLookupAdapter(filled)
+    store = _store_with_unresolved(_unresolved_record())
+    executor = _shim(store, adapter)
+    outcome = executor.resolve_unknown_entry(store.orders[0])
+    assert outcome == "RESOLVED_FILLED_PROTECTION_PENDING"
+    assert adapter.lookups == ["dir-unknown"]
+    assert store.positions["pos-1"]["quantity"] == 0.01
+    assert store.positions["pos-1"]["status"] == "POSITION_OPEN"
+    # No new entry order was ever submitted: only the resolved record is upserted.
+    entry_records = [o for o in store.orders if o["order_role"] == "ENTRY"]
+    assert all(o["client_order_id"] == "dir-unknown" for o in entry_records)
+
+def test_unknown_entry_resolved_rejected_releases_budget():
+    rejected = NormalizedEntryOrder(
+        "entry-9", "BTC/USDT", "buy", "market", 0.01, 0.0, None, "rejected",
+        "dir-unknown", {"status": "rejected"},
+    )
+    adapter = ClientIdLookupAdapter(rejected)
+    store = _store_with_unresolved(_unresolved_record())
+    executor = _shim(store, adapter)
+    outcome = executor.resolve_unknown_entry(store.orders[0])
+    assert outcome == "RESOLVED_REJECTED"
+    assert store.positions["pos-1"]["status"] == "CANCELLED"
+
+def test_unknown_entry_still_open_is_cancelled_and_verified():
+    open_order = NormalizedEntryOrder(
+        "entry-9", "BTC/USDT", "buy", "market", 0.01, 0.0, None, "open",
+        "dir-unknown", {"status": "open"},
+    )
+    final = NormalizedEntryOrder(
+        "entry-9", "BTC/USDT", "buy", "market", 0.01, 0.0, None, "canceled",
+        "dir-unknown", {"status": "canceled"},
+    )
+    adapter = ClientIdLookupAdapter(open_order)
+    adapter.resolved_order = open_order
+    adapter.fetch_result = final
+    def fetch(order_id, symbol, requested):
+        return final
+    adapter.fetch_order = fetch
+    store = _store_with_unresolved(_unresolved_record())
+    executor = _shim(store, adapter)
+    outcome = executor.resolve_unknown_entry(store.orders[0])
+    assert outcome == "RESOLVED_REJECTED"
+    assert adapter.cancels == ["entry-9"]
+    assert store.positions["pos-1"]["status"] == "CANCELLED"
+
+def test_unknown_entry_unresolvable_stays_fail_closed():
+    adapter = ClientIdLookupAdapter(None)
+    store = _store_with_unresolved(_unresolved_record())
+    executor = _shim(store, adapter)
+    outcome = executor.resolve_unknown_entry(store.orders[0])
+    assert outcome == "UNRESOLVED"
+    assert store.positions["pos-1"]["status"] == "ENTRY_PENDING"
+
+def test_unknown_entry_lookup_error_stays_fail_closed():
+    adapter = ClientIdLookupAdapter(None, raises=True)
+    store = _store_with_unresolved(_unresolved_record())
+    executor = _shim(store, adapter)
+    outcome = executor.resolve_unknown_entry(store.orders[0])
+    assert outcome == "UNRESOLVED"
+    assert store.positions["pos-1"]["status"] == "ENTRY_PENDING"
+
+def test_unknown_entry_partial_fill_restores_actual_exposure():
+    partial = NormalizedEntryOrder(
+        "entry-9", "BTC/USDT", "buy", "market", 0.01, 0.006, 50000, "closed",
+        "dir-unknown", {"status": "closed"},
+    )
+    adapter = ClientIdLookupAdapter(partial)
+    store = _store_with_unresolved(_unresolved_record())
+    executor = _shim(store, adapter)
+    outcome = executor.resolve_unknown_entry(store.orders[0])
+    assert outcome == "RESOLVED_FILLED_PROTECTION_PENDING"
+    assert abs(store.positions["pos-1"]["quantity"] - 0.006) < 1e-12
+    assert store.positions["pos-1"]["status"] == "POSITION_OPEN"

@@ -6,21 +6,12 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from directional_exit_policy import ExitAction, evaluate_directional_exit
+from directional_exit_dispatch import process_update_dispatch
+from directional_exit_policy import ExitAction, ExitExecutionResult, evaluate_directional_exit
+from directional_fees import extract_fee_usdt, resolve_funding_usdt
 from directional_lifecycle import PositionState
 from directional_protection import place_and_verify_protective_stop
 
-
-@dataclass(frozen=True)
-class ExitExecutionResult:
-    position_id: str
-    action: str
-    status: str
-    reason: str
-    quantity: float = 0.0
-    remaining_quantity: float = 0.0
-    order_id: Optional[str] = None
-    stop_order_id: Optional[str] = None
 
 
 class DirectionalExitManager:
@@ -38,6 +29,7 @@ class DirectionalExitManager:
         tp1_fraction: Optional[float] = None,
         price_tolerance: float = 0.0,
         clock_ms=None,
+        funding_provider=None,
     ):
         if not math.isfinite(stop_buffer_atr) or stop_buffer_atr <= 0:
             raise ValueError("stop_buffer_atr must be finite and > 0")
@@ -63,6 +55,9 @@ class DirectionalExitManager:
         self.tp1_fraction = tp1_fraction
         self.price_tolerance = price_tolerance
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        # Optional callable(position, opened_at_ms, closed_at_ms) -> funding USDT.
+        # When absent or returning None, futures PnL stays INCOMPLETE.
+        self.funding_provider = funding_provider
 
     def _halt(self, reason: str) -> None:
         current = self.redis.get("core:kill_switch_reason")
@@ -191,28 +186,7 @@ class DirectionalExitManager:
 
     @staticmethod
     def _fee_usdt(raw_order: dict) -> tuple[float, bool]:
-        fees = raw_order.get("fees")
-        if not isinstance(fees, list):
-            fee = raw_order.get("fee")
-            fees = [fee] if isinstance(fee, dict) else []
-        if not fees:
-            return 0.0, False
-        total = 0.0
-        complete = True
-        for fee in fees:
-            if not isinstance(fee, dict) or fee.get("cost") is None:
-                complete = False
-                continue
-            currency = str(fee.get("currency") or "").upper()
-            if currency not in ("USDT", "USDC"):
-                complete = False
-                continue
-            cost = float(fee["cost"])
-            if not math.isfinite(cost) or cost < 0:
-                complete = False
-                continue
-            total += cost
-        return total, complete
+        return extract_fee_usdt(raw_order)
 
     @staticmethod
     def _gross_pnl(position: dict, exit_price: Optional[float], quantity: float) -> float:
@@ -357,6 +331,9 @@ class DirectionalExitManager:
             "emergency_exit_recovery_retry",
         )
 
+    def _resolve_funding(self, position: dict, closed_at_ms: int) -> tuple[float, bool]:
+        return resolve_funding_usdt(self.funding_provider, position, closed_at_ms)
+
     def _record_pnl_event(
         self, position: dict, order_id: str, exit_price: Optional[float],
         quantity: float, raw_order: dict,
@@ -368,19 +345,21 @@ class DirectionalExitManager:
         recorder = getattr(self.db_store, "record_directional_pnl_event", None)
         if not callable(recorder):
             return False
-        # Funding settlement is not yet reconciled from the exchange. Never
-        # treat absent fees/funding as zero-cost verified PnL. Persist the event
-        # as INCOMPLETE and halt further entries until reconciliation is added.
+        # Never treat absent fees/funding as zero-cost verified PnL. Funding is
+        # only known when the provider returns a finite value; otherwise the
+        # event is persisted as INCOMPLETE and entries stay halted.
+        funding, funding_known = self._resolve_funding(position, self.clock_ms())
+        status = "VERIFIED" if (fee_known and funding_known) else "INCOMPLETE"
         persisted = bool(recorder(
             position_id=position["position_id"],
             exchange_order_id=str(order_id),
             utc_date=datetime.now(timezone.utc).date(),
             gross_pnl_usdt=gross,
             fee_usdt=fee,
-            funding_usdt=0.0,
-            pnl_status="INCOMPLETE",
+            funding_usdt=funding,
+            pnl_status=status,
         ))
-        if persisted:
+        if persisted and status != "VERIFIED":
             reason = "directional_pnl_fee_unverified" if not fee_known else "directional_funding_unreconciled"
             self._halt(reason)
         return persisted
@@ -390,17 +369,22 @@ class DirectionalExitManager:
         raw_order: dict, exit_reason: str, remaining_quantity: float,
     ) -> dict:
         fee, fee_known = self._fee_usdt(raw_order)
+        closed_at_ms = self.clock_ms()
+        funding, funding_known = self._resolve_funding(position, closed_at_ms)
         realized = float(position.get("realized_pnl_usdt") or 0.0)
-        realized += self._gross_pnl(position, exit_price, quantity) - fee
+        realized += self._gross_pnl(position, exit_price, quantity) - fee + funding
         exit_fees = float(position.get("exit_fee_usdt") or 0.0) + fee
+        total_funding = float(position.get("funding_usdt") or 0.0) + funding
+        fully_closed = remaining_quantity <= 1e-10
         return {
             "realized_pnl_usdt": realized,
             "exit_fee_usdt": exit_fees,
+            "funding_usdt": total_funding,
             "last_exit_price": exit_price,
-            "pnl_status": "INCOMPLETE",
+            "pnl_status": "VERIFIED" if (fee_known and funding_known) else "INCOMPLETE",
             "quantity": remaining_quantity,
-            "exit_reason": exit_reason if remaining_quantity <= 1e-10 else position.get("exit_reason"),
-            "closed_at_ms": self.clock_ms() if remaining_quantity <= 1e-10 else position.get("closed_at_ms"),
+            "exit_reason": exit_reason if fully_closed else position.get("exit_reason"),
+            "closed_at_ms": closed_at_ms if fully_closed else position.get("closed_at_ms"),
         }
 
     def process_update(
@@ -413,8 +397,8 @@ class DirectionalExitManager:
         swing_high_1h: Optional[float],
     ) -> ExitExecutionResult:
         try:
-            return self._process_update(
-                position_id, current_price, regime, atr_1h,
+            return process_update_dispatch(
+                self, position_id, current_price, regime, atr_1h,
                 swing_low_1h, swing_high_1h,
             )
         except Exception as exc:
@@ -426,295 +410,3 @@ class DirectionalExitManager:
                 position_id, "EXIT_MANAGER_ERROR", "EMERGENCY_EXIT",
                 f"directional_exit_manager_error:{exc}",
             )
-
-    def _process_update(
-        self,
-        position_id: str,
-        current_price: float,
-        regime: Any,
-        atr_1h: float,
-        swing_low_1h: Optional[float],
-        swing_high_1h: Optional[float],
-    ) -> ExitExecutionResult:
-        position = self.position_manager._load_position(position_id)
-        current_state = PositionState(position["status"])
-        if current_state not in (
-            PositionState.PROTECTED, PositionState.PARTIAL_EXIT, PositionState.TRAILING,
-        ):
-            raise ValueError("only protected directional positions can be monitored for exit")
-        decision = evaluate_directional_exit(
-            side=position["side"],
-            current_price=current_price,
-            quantity=float(position["quantity"]),
-            current_stop=float(position["current_sl"]),
-            tp1_price=float(position["tp1_price"]),
-            tp2_price=float(position["tp2_price"]) if position.get("tp2_price") is not None else None,
-            tp1_hit=bool(position.get("tp1_hit", False)),
-            trailing_active=bool(position.get("trailing_active", False)),
-            regime=regime,
-            atr_1h=atr_1h,
-            swing_low_1h=swing_low_1h,
-            swing_high_1h=swing_high_1h,
-            stop_buffer_atr=self.stop_buffer_atr,
-            quantity_step=self.quantity_step,
-            minimum_quantity=self.minimum_quantity,
-            tp1_fraction=self.tp1_fraction,
-        )
-        if decision.action == ExitAction.NONE:
-            return ExitExecutionResult(position_id, decision.action.value, current_state.value, decision.reason)
-
-        if decision.action == ExitAction.ACTIVATE_TRAILING:
-            self._update(position_id, {"tp1_hit": True, "trailing_active": True})
-            if current_state != PositionState.TRAILING:
-                self.position_manager.transition(
-                    position_id, PositionState.TRAILING, {"reason": decision.reason}
-                )
-            else:
-                self._event(position_id, "TRAILING_ACTIVATED", {"reason": decision.reason})
-            return ExitExecutionResult(position_id, decision.action.value, "TRAILING", decision.reason)
-
-        if decision.action == ExitAction.PARTIAL_TP1:
-            old_quantity = float(position["quantity"])
-            if not self._cancel_stop(position):
-                self._halt("tp1_stop_cancel_unverified")
-                return ExitExecutionResult(
-                    position_id, decision.action.value, current_state.value,
-                    "existing_stop_cancel_unverified", 0, old_quantity,
-                    stop_order_id=position.get("exchange_stop_order_id"),
-                )
-            if not self._clear_stop_reference(position_id):
-                return self._emergency_close(position, old_quantity, "tp1_stop_reference_clear_failed")
-            try:
-                order = self.order_adapter.reduce_position(
-                    position["symbol"], position["side"], decision.quantity,
-                    position.get("pre_entry_base_balance"),
-                )
-            except Exception as exc:
-                return self._emergency_close(position, old_quantity, f"tp1_reduce_failed:{exc}")
-            if order.status not in ("closed", "canceled", "cancelled", "expired", "rejected"):
-                self._mark_emergency(position_id, "tp1_reduce_order_remains_open")
-                self._update(position_id, {
-                    "exchange_stop_order_id": None,
-                    "protection_status": "FAILED",
-                })
-                return ExitExecutionResult(
-                    position_id, decision.action.value, "EMERGENCY_EXIT",
-                    "tp1_reduce_order_remains_open", float(order.filled_quantity),
-                    max(0.0, old_quantity - float(order.filled_quantity)), order.order_id,
-                )
-            filled = float(order.filled_quantity)
-            if filled > old_quantity + 1e-9:
-                self._mark_emergency(position_id, "tp1_reduce_overfilled_position")
-                self._update(position_id, {
-                    "quantity": 0.0,
-                    "exchange_stop_order_id": None,
-                    "protection_status": "FAILED",
-                    "pnl_status": "INCOMPLETE",
-                })
-                return ExitExecutionResult(
-                    position_id, decision.action.value, "EMERGENCY_EXIT",
-                    "tp1_reduce_overfilled_position", filled, 0.0, order.order_id,
-                )
-            remaining = max(0.0, old_quantity - filled)
-            if filled <= 0:
-                stop, protection = self._place_stop(
-                    position, old_quantity, float(position["current_sl"]), f"restore-{position_id}-sl"
-                )
-                if stop is None:
-                    return self._emergency_close(position, old_quantity, "tp1_no_fill_and_stop_restore_failed")
-                self._update(position_id, {"exchange_stop_order_id": stop.order_id})
-                return ExitExecutionResult(
-                    position_id, decision.action.value, current_state.value,
-                    "tp1_not_filled_existing_position_reprotected", 0, old_quantity,
-                    order.order_id, stop.order_id,
-                )
-            if not self._record_normalized_order(position, order, "TP1"):
-                pnl_updates = self._finalize_pnl(
-                    position, order.average_price, filled, order.raw_response, "TP1", remaining
-                )
-                pnl_updates.update({
-                    "exchange_stop_order_id": None,
-                    "protection_status": "FAILED",
-                })
-                self._update(position_id, pnl_updates)
-                return self._emergency_close(
-                    {**position, "quantity": remaining}, remaining,
-                    "tp1_order_persistence_failed",
-                )
-            exit_price = order.average_price
-            if not self._record_pnl_event(
-                position, order.order_id, exit_price, filled, order.raw_response
-            ):
-                pnl_updates = self._finalize_pnl(
-                    position, exit_price, filled, order.raw_response, "TP1", remaining
-                )
-                pnl_updates.update({
-                    "exchange_stop_order_id": None,
-                    "protection_status": "FAILED",
-                })
-                self._update(position_id, pnl_updates)
-                return self._emergency_close(
-                    {**position, "quantity": remaining}, remaining,
-                    "tp1_pnl_event_persistence_failed",
-                )
-            pnl_updates = self._finalize_pnl(
-                position, exit_price, filled, order.raw_response, "TP1", remaining
-            )
-            stop = None
-            if remaining > 1e-10:
-                stop, protection = self._place_stop(
-                    position, remaining, float(position["current_sl"]), f"tp1-{position_id}-sl"
-                )
-                if stop is None:
-                    pnl_updates.update({
-                        "exchange_stop_order_id": None,
-                        "protection_status": "FAILED",
-                    })
-                    self._update(position_id, pnl_updates)
-                    return self._emergency_close(
-                        {**position, "quantity": remaining}, remaining,
-                        "tp1_partial_fill_but_remaining_position_unprotected",
-                    )
-                pnl_updates["exchange_stop_order_id"] = stop.order_id
-                pnl_updates["protection_status"] = "VERIFIED"
-            else:
-                pnl_updates["exchange_stop_order_id"] = None
-                pnl_updates["protection_status"] = "NOT_REQUIRED"
-            pnl_updates.update({"tp1_hit": True, "trailing_active": True})
-            self._update(position_id, pnl_updates)
-            self.position_manager.transition(
-                position_id, PositionState.PARTIAL_EXIT,
-                {"filled_quantity": filled, "remaining_quantity": remaining, "exit_price": exit_price},
-            )
-            if remaining > 1e-10:
-                self.position_manager.transition(
-                    position_id, PositionState.TRAILING, {"reason": "tp1_partial_exit_complete"}
-                )
-                return ExitExecutionResult(
-                    position_id, decision.action.value, "TRAILING", "tp1_partial_exit_complete",
-                    filled, remaining, order.order_id, stop.order_id if stop else None,
-                )
-            self.position_manager.transition(
-                position_id, PositionState.EXIT_PENDING, {"reason": "tp1_closed_full_quantity"}
-            )
-            self.position_manager.close_position(
-                position_id, self.risk_manager, {"exit_reason": "TP1"}
-            )
-            return ExitExecutionResult(
-                position_id, decision.action.value, "CLOSED", "tp1_closed_full_quantity",
-                filled, 0, order.order_id,
-            )
-
-        if decision.action == ExitAction.UPDATE_TRAILING_STOP:
-            if not self._cancel_stop(position):
-                self._halt("trailing_stop_cancel_unverified")
-                return ExitExecutionResult(
-                    position_id, decision.action.value, current_state.value,
-                    "existing_stop_cancel_unverified",
-                    remaining_quantity=float(position["quantity"]),
-                    stop_order_id=position.get("exchange_stop_order_id"),
-                )
-            if not self._clear_stop_reference(position_id):
-                return self._emergency_close(
-                    position, float(position["quantity"]), "trailing_stop_reference_clear_failed"
-                )
-            stop, protection = self._place_stop(
-                position, float(position["quantity"]), float(decision.new_stop),
-                f"trail-{position_id}-{self.clock_ms()}",
-            )
-            if stop is None:
-                self._update(position_id, {
-                    "exchange_stop_order_id": None,
-                    "protection_status": "FAILED",
-                })
-                return self._emergency_close(
-                    position, float(position["quantity"]), "trailing_stop_replacement_failed"
-                )
-            self._update(position_id, {
-                "current_sl": decision.new_stop,
-                "exchange_stop_order_id": stop.order_id,
-                "protection_status": "VERIFIED",
-                "trailing_active": True,
-            })
-            if current_state != PositionState.TRAILING:
-                self.position_manager.transition(
-                    position_id, PositionState.TRAILING,
-                    {"new_stop": decision.new_stop, "reason": decision.reason},
-                )
-            else:
-                self._event(position_id, "TRAILING_STOP_UPDATED", {
-                    "new_stop": decision.new_stop, "reason": decision.reason,
-                })
-            return ExitExecutionResult(
-                position_id, decision.action.value, "TRAILING", decision.reason,
-                remaining_quantity=float(position["quantity"]), stop_order_id=stop.order_id,
-            )
-
-        if decision.action in (
-            ExitAction.CLOSE_TP2, ExitAction.CLOSE_STOP, ExitAction.CLOSE_THESIS_INVALID,
-        ):
-            if not self._cancel_stop(position):
-                self._halt("full_exit_stop_cancel_unverified")
-                return ExitExecutionResult(
-                    position_id, decision.action.value, current_state.value,
-                    "existing_stop_cancel_unverified",
-                    remaining_quantity=float(position["quantity"]),
-                    stop_order_id=position.get("exchange_stop_order_id"),
-                )
-            if not self._clear_stop_reference(position_id):
-                return self._emergency_close(
-                    position, float(position["quantity"]), "full_exit_stop_reference_clear_failed"
-                )
-            self.position_manager.transition(
-                position_id, PositionState.EXIT_PENDING, {"reason": decision.reason}
-            )
-            quantity = float(position["quantity"])
-            try:
-                order, flat = self.order_adapter.close_position(
-                    position["symbol"], position["side"], quantity,
-                    position.get("pre_entry_base_balance"),
-                )
-            except Exception as exc:
-                self._mark_emergency(position_id, f"full_exit_failed:{exc}")
-                return ExitExecutionResult(
-                    position_id, decision.action.value, "EMERGENCY_EXIT",
-                    f"full_exit_failed:{exc}", quantity,
-                )
-            recorded = self._record_raw_order(position, order, "EXIT")
-            if not flat or not recorded:
-                self._mark_emergency(position_id, "full_exit_not_verified_or_not_persisted")
-                return ExitExecutionResult(
-                    position_id, decision.action.value, "EMERGENCY_EXIT",
-                    "full_exit_not_verified_or_not_persisted", quantity,
-                    order_id=str(order.get("id") or ""),
-                )
-            raw_info = order.get("info") if isinstance(order.get("info"), dict) else {}
-            average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")
-            exit_price = float(average) if average not in (None, "") else None
-            if not self._record_pnl_event(
-                position, str(order.get("id") or ""), exit_price, quantity, order
-            ):
-                self._mark_emergency(position_id, "full_exit_pnl_event_persistence_failed")
-                return ExitExecutionResult(
-                    position_id, decision.action.value, "EMERGENCY_EXIT",
-                    "full_exit_pnl_event_persistence_failed", quantity,
-                    order_id=str(order.get("id") or ""),
-                )
-            pnl_updates = self._finalize_pnl(
-                position, exit_price, quantity, order, decision.reason, 0.0
-            )
-            pnl_updates.update({
-                "protection_status": "NOT_REQUIRED",
-                "exchange_stop_order_id": None,
-            })
-            self._update(position_id, pnl_updates)
-            self.position_manager.close_position(
-                position_id, self.risk_manager,
-                {"exit_reason": decision.reason, "exit_price": exit_price},
-            )
-            return ExitExecutionResult(
-                position_id, decision.action.value, "CLOSED", decision.reason,
-                quantity, 0.0, str(order.get("id") or ""),
-            )
-
-        return ExitExecutionResult(position_id, decision.action.value, current_state.value, "unsupported_exit_action")
