@@ -10,12 +10,15 @@ from directional_structure import Candle
 OHLCV = Tuple[float, float, float, float, float, float]
 
 
-def normalize_closed_ohlcv(raw: Sequence[Sequence[float]]) -> List[OHLCV]:
-    """Normalize CCXT OHLCV and drop the last (potentially still-forming) candle."""
-    if len(raw) < 2:
-        raise ValueError("at least two OHLCV candles are required")
+def normalize_closed_ohlcv(
+    raw: Sequence[Sequence[float]], drop_last: bool = True
+) -> List[OHLCV]:
+    """Normalize OHLCV, optionally dropping CCXT's potentially-forming last candle."""
+    selected = raw[:-1] if drop_last else raw
+    if len(selected) < 2:
+        raise ValueError("at least two closed OHLCV candles are required")
     result = []
-    for candle in raw[:-1]:
+    for candle in selected:
         if len(candle) < 6:
             raise ValueError("OHLCV candle must contain timestamp, OHLC, and volume")
         values = tuple(float(value) for value in candle[:6])
