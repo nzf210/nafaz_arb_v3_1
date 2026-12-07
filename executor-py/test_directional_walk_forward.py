@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 import directional_walk_forward as walk_forward
-from directional_backtest import BacktestConfig
+from directional_backtest import BacktestConfig, BacktestReport, BacktestTrade
 from directional_market_data import DirectionalMarketDataConfig
 from directional_regime import RegimeThresholds
 
@@ -174,3 +174,32 @@ def test_parameter_sensitivity_rejects_duplicate_variant_ids():
             candles_4h=[], candles_1h=[], candles_15m=[],
             folds=[_fold()], variants=[variant, variant],
         )
+
+
+
+def test_walk_forward_serializer_aggregates_long_short_oos_and_failed_breakout_metrics():
+    trade = BacktestTrade(
+        symbol="BTC/USDT", side="LONG", entry_timestamp_ms=2000,
+        exit_timestamp_ms=3000, entry_price=100, exit_price=95,
+        quantity=0.1, gross_pnl_usdt=-0.5, fees_usdt=0.02,
+        funding_usdt=0, net_pnl_usdt=-0.52, risk_budget_usdt=1,
+        exit_reason="stop_loss", bars_held=1, tp1_reached=False,
+    )
+    report = BacktestReport(
+        initial_equity_usdt=1000, ending_equity_usdt=999.48,
+        trades=(trade,), skipped_signals=(), max_drawdown_pct=0.052,
+    )
+    fold = walk_forward.WalkForwardFoldResult(
+        fold_id="fold-1", train_window_ms=(100, 200),
+        validation_window_ms=(200, 300), test_window_ms=(300, 400),
+        generated_signal_count=1, replay_bar_count=2,
+        frozen_market_config={}, frozen_regime_thresholds={}, report=report,
+    )
+
+    output = walk_forward.walk_forward_results_to_dict([fold])
+
+    assert output["mode"] == "walk_forward_out_of_sample"
+    assert output["fold_count"] == 1
+    assert output["aggregate_test_metrics"]["LONG"]["trade_count"] == 1
+    assert output["aggregate_test_metrics"]["LONG"]["pre_tp1_stop_out_count"] == 1
+    assert output["aggregate_test_metrics"]["SHORT"]["trade_count"] == 0
