@@ -38,6 +38,29 @@ SSH connection template:
 ssh -i ~/.ssh/github_actions_wch -p 3209 deploy@163.52.135.3
 ```
 
+## Stacks and branches (as of 2026-12-07)
+
+The VPS runs two independent stacks from two checkouts:
+
+| Stack | Purpose | VPS checkout | Branch | Containers (prefix) | Status |
+|---|---|---|---|---|---|
+| Hedge (stack 1) | Legacy hedge scanner/executor | `~/nafaz_arb_v3_1` | `master` | `nafaz_*` (scanner, executor, redis, postgres) | **Stopped — hedge is no longer developed** |
+| Directional (stack 2, `-p nafaz2`) | Active directional trading | `~/nafaz_arb_directional` | `main` | `nafaz_*_2` (scanner_2, executor_2, directional_scanner_2, redis_2, postgres_2) | **Running — deploy target** |
+
+Rules:
+- The `main` branch is the source of truth. `master` exists only for the frozen hedge stack and receives no further development; do not merge or align `master` into `main` as part of deployment.
+- Deploy changes only to the directional stack. Compose invocation for stack 2:
+  ```bash
+  cd ~/nafaz_arb_directional
+  ~/.venvs/podman-compose/bin/podman-compose -p nafaz2 -f compose.yaml -f compose.second.yaml up -d --build
+  ```
+- Stack 2 uses host ports 6380 (redis_2) and 5433 (postgres_2) and volumes `redis_data_2`/`pg_data_2`. Never remove those volumes; they hold production state.
+- Podman 3.4.4 quirk: stale empty pods (`pod_nafaz2`, `pod_nafazdir`) cause "dependency container is not a member of the pod" errors. If recreating containers fails with that error, remove only the stale empty pod (`podman pod rm <name>`) and retry; never force-remove containers that hold state.
+
+## Bringing the hedge stack down (already done 2026-12-07)
+
+The hedge stack was stopped on the VPS (containers `nafaz_scanner`, `nafaz_executor`, `nafaz_redis`, `nafaz_postgres` stopped; containers may remain in `podman ps -a` as Exited). Its volumes (`redis_data`, `pg_data`) and the `~/nafaz_arb_v3_1` checkout are preserved in case a rollback is ever needed. Do not restart the hedge stack without an explicit user request, and do not delete its volumes or checkout.
+
 ## Deployment procedure
 
 Run the helper only after all preconditions and the explicit approval gate are satisfied:
@@ -56,8 +79,8 @@ Only after an approved deployment, inspect:
 
 ```bash
 ssh -i ~/.ssh/github_actions_wch -p 3209 deploy@163.52.135.3 "podman ps"
-ssh -i ~/.ssh/github_actions_wch -p 3209 deploy@163.52.135.3 "podman logs --tail 50 nafaz_scanner"
-ssh -i ~/.ssh/github_actions_wch -p 3209 deploy@163.52.135.3 "podman logs --tail 50 nafaz_executor"
+ssh -i ~/.ssh/github_actions_wch -p 3209 deploy@163.52.135.3 "podman logs --tail 50 nafaz_scanner_2"
+ssh -i ~/.ssh/github_actions_wch -p 3209 deploy@163.52.135.3 "podman logs --tail 50 nafaz_executor_2"
 ```
 
 Report the deployed commit, container status, relevant logs, and any unresolved risk. Do not claim success unless verified.
