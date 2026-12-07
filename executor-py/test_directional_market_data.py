@@ -156,6 +156,14 @@ def test_redis_snapshot_exchange_reads_only_closed_sorted_candles():
     assert [row[0] for row in rows] == [1000, 2000]
     assert rows[-1][4] == 2.5
 
+    # The Redis adapter already excludes forming candles. The provider must
+    # therefore retain the final closed row instead of dropping it again.
+    provider = CCXTDirectionalMarketDataProvider(
+        adapter, RegimeThresholds(10, 15, 25, 10), _config()
+    )
+    normalized = provider._fetch_closed("BTC/USDT", "4h", 10)
+    assert [row[0] for row in normalized] == [1000, 2000]
+
 
 def test_redis_snapshot_exchange_rejects_stale_market_snapshot():
     import json
