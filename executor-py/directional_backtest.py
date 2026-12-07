@@ -99,6 +99,7 @@ class BacktestTrade:
     risk_budget_usdt: float
     exit_reason: str
     bars_held: int
+    tp1_reached: bool = False
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,38 @@ class BacktestReport:
     @property
     def net_pnl_usdt(self) -> float:
         return self.ending_equity_usdt - self.initial_equity_usdt
+
+    @property
+    def side_metrics(self) -> Dict[str, Dict[str, float]]:
+        """LONG/SHORT expectancy and a conservative pre-TP1 stop-out proxy."""
+        result = {}
+        for side in ("LONG", "SHORT"):
+            trades = [trade for trade in self.trades if trade.side == side]
+            wins = [trade.net_pnl_usdt for trade in trades if trade.net_pnl_usdt > 0]
+            losses = [-trade.net_pnl_usdt for trade in trades if trade.net_pnl_usdt < 0]
+            failed_breakouts = [
+                trade for trade in trades
+                if trade.exit_reason == "stop_loss" and not trade.tp1_reached
+            ]
+            count = len(trades)
+            result[side] = {
+                "trade_count": count,
+                "win_rate_pct": len(wins) / count * 100 if count else 0.0,
+                "profit_factor": (
+                    sum(wins) / sum(losses) if losses
+                    else (math.inf if wins else 0.0)
+                ),
+                "expectancy_usdt": (
+                    sum(trade.net_pnl_usdt for trade in trades) / count
+                    if count else 0.0
+                ),
+                "net_pnl_usdt": sum(trade.net_pnl_usdt for trade in trades),
+                "pre_tp1_stop_out_count": len(failed_breakouts),
+                "pre_tp1_stop_out_rate_pct": (
+                    len(failed_breakouts) / count * 100 if count else 0.0
+                ),
+            }
+        return result
 
 
 class DirectionalBacktester:
@@ -405,7 +438,7 @@ class DirectionalBacktester:
                 quantity=quantity, gross_pnl_usdt=gross, fees_usdt=fees,
                 funding_usdt=funding, net_pnl_usdt=net,
                 risk_budget_usdt=risk_budget, exit_reason=exit_reason,
-                bars_held=bars_held,
+                bars_held=bars_held, tp1_reached=tp1_hit,
             ))
 
         return BacktestReport(
