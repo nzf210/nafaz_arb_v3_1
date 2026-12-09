@@ -146,14 +146,13 @@ class DirectionalReconciler:
             if not math.isfinite(actual_qty) or actual_qty < 0:
                 issues.append(ReconciliationIssue(position_id, "INVALID_EXCHANGE_QUANTITY", str(actual_qty)))
                 continue
+            if expected_qty <= self.quantity_tolerance:
+                continue
             if abs(actual_qty - expected_qty) > self.quantity_tolerance:
                 issues.append(ReconciliationIssue(
                     position_id, "POSITION_QUANTITY_DRIFT",
                     f"database={expected_qty}, exchange={actual_qty}",
                 ))
-
-            if expected_qty <= self.quantity_tolerance:
-                continue
             status = str(position.get("status") or "")
             protection_status = str(position.get("protection_status") or "")
             if protection_status != "VERIFIED":
