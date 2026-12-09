@@ -128,6 +128,8 @@ class DirectionalReconciler:
                     position_id, "INVALID_DATABASE_QUANTITY", str(position.get("quantity")),
                 ))
                 continue
+            if expected_qty <= self.quantity_tolerance:
+                continue
             try:
                 exchange_positions = self.exchange_provider.fetch_positions(
                     exchange, symbol, position.get("pre_entry_base_balance")
@@ -145,8 +147,6 @@ class DirectionalReconciler:
 
             if not math.isfinite(actual_qty) or actual_qty < 0:
                 issues.append(ReconciliationIssue(position_id, "INVALID_EXCHANGE_QUANTITY", str(actual_qty)))
-                continue
-            if expected_qty <= self.quantity_tolerance:
                 continue
             if abs(actual_qty - expected_qty) > self.quantity_tolerance:
                 issues.append(ReconciliationIssue(

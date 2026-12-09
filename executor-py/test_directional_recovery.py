@@ -164,3 +164,19 @@ def test_directional_recovery_halts_on_unresolved_entry_order_even_without_known
     assert not report.ready_for_new_entries
     assert any(issue.issue_type == "ENTRY_ORDER_UNRESOLVED" for issue in report.issues)
     assert redis.get("core:kill_switch") == "true"
+
+
+def test_directional_recovery_skips_zero_quantity_position_without_fetching_exchange():
+    """Stuck EMERGENCY_EXIT position with quantity=0 should be skipped before exchange fetch."""
+    pos = _position()
+    pos["quantity"] = 0.0
+    pos["status"] = "EMERGENCY_EXIT"
+    pos["protection_status"] = "VERIFIED"
+    store = FakeStore(pos)
+    redis = FakeRedis()
+    # Provider would raise error if fetch_positions is called
+    provider = FakeExchangeProvider([], error="exchange timeout")
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is True
+    assert report.issues == []
+    assert redis.get("core:kill_switch") != "true"
