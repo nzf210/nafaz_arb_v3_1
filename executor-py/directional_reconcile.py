@@ -54,9 +54,11 @@ class DirectionalReconciler:
         current_reason = self.redis.get("core:kill_switch_reason")
         if isinstance(current_reason, bytes):
             current_reason = current_reason.decode("utf-8")
-        if not current_reason or str(current_reason).startswith("auto:directional_reconciliation:"):
+        # Only set kill_switch if no auto reason is already active from any component
+        # This prevents one component from unconditionally blocking others
+        if not current_reason or not str(current_reason).startswith("auto:"):
             self.redis.set("core:kill_switch_reason", f"auto:directional_reconciliation:{reason}")
-        self.redis.set("core:kill_switch", "true")
+            self.redis.set("core:kill_switch", "true")
 
     def entries_halted(self) -> bool:
         value = self.redis.get("core:kill_switch")
