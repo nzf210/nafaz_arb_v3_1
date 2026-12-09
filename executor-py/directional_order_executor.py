@@ -50,9 +50,11 @@ class DirectionalOrderExecutor:
         current = self.redis.get("core:kill_switch_reason")
         if isinstance(current, bytes):
             current = current.decode("utf-8")
-        if not current or str(current).startswith("auto:directional_execution:"):
+        # Only set kill_switch if no auto reason is already active from any component
+        # This prevents one component from unconditionally blocking others
+        if not current or not str(current).startswith("auto:"):
             self.redis.set("core:kill_switch_reason", f"auto:directional_execution:{reason}")
-        self.redis.set("core:kill_switch", "true")
+            self.redis.set("core:kill_switch", "true")
 
     def _record_order(
         self, position_id: str, exchange: str, order: NormalizedEntryOrder,
