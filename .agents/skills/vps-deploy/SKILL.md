@@ -30,7 +30,8 @@ Never invoke this workflow automatically after code changes. Never combine commi
 - Port: `3209`
 - User: `deploy`
 - SSH key path: `~/.ssh/github_actions_wch` (never read, print, copy, or request its contents)
-- Remote project directory: `~/nafaz_arb_v3_1`
+- Remote hedge checkout: `~/nafaz_arb_v3_1` (stack 1, stopped)
+- Remote directional checkout: `~/nafaz_arb_directional` (stack 2, deploy target)
 - Podman Compose executable: `~/.venvs/podman-compose/bin/podman-compose`
 
 SSH connection template:
@@ -54,6 +55,8 @@ Rules:
   cd ~/nafaz_arb_directional
   ~/.venvs/podman-compose/bin/podman-compose -p nafaz2 -f compose.yaml -f compose.second.yaml up -d --build
   ```
+- `--build` alone does not recreate containers that keep running on an older image (observed with podman 3.4.4 / podman-compose 1.6.0). Add `--force-recreate` (or recreate the app services explicitly) and verify the running image IDs afterwards.
+- `nafaz_scanner_2` is **part of the directional stack**, not part of the stopped hedge stack. It publishes the shared Hedge universe snapshot (`directional:opportunities:active`) that the directional scanner and executor consume. Stopping it makes the directional scanner fail closed with "Hedge universe snapshot is stale". Only the stack-1 containers (`~/nafaz_arb_v3_1`, no `_2` suffix) are the hedge stack that must stay down.
 - Stack 2 uses host ports 6380 (redis_2) and 5433 (postgres_2) and volumes `redis_data_2`/`pg_data_2`. Never remove those volumes; they hold production state.
 - Podman 3.4.4 quirk: stale empty pods (`pod_nafaz2`, `pod_nafazdir`) cause "dependency container is not a member of the pod" errors. If recreating containers fails with that error, remove only the stale empty pod (`podman pod rm <name>`) and retry; never force-remove containers that hold state.
 
@@ -69,9 +72,9 @@ Run the helper only after all preconditions and the explicit approval gate are s
 .agents/skills/vps-deploy/scripts/deploy.sh --approve-deploy
 ```
 
-The helper verifies a clean tree and an up-to-date upstream, does not commit or push, and asks for the exact interactive confirmation `DEPLOY <branch>` before connecting to the VPS. Do not bypass that confirmation.
+The helper verifies a clean tree and an up-to-date upstream, refuses to deploy anything but `main`, checks the remote checkout is on `main` and that `compose.second.yaml` exists, does not commit or push, and asks for the exact interactive confirmation `DEPLOY <branch>` before connecting to the VPS. Do not bypass that confirmation.
 
-The remote operation uses fast-forward-only pull and rebuilds/restarts containers with Podman Compose. If the pull, build, or startup fails, stop and report the actual state; do not improvise destructive recovery actions.
+The remote operation uses fast-forward-only pull and rebuilds/restarts the directional stack with Podman Compose (`-p nafaz2 -f compose.yaml -f compose.second.yaml up -d --build --force-recreate`). If the pull, build, or startup fails, stop and report the actual state; do not improvise destructive recovery actions.
 
 ## Post-deployment verification
 

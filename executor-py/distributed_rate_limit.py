@@ -108,6 +108,12 @@ class SharedRateLimiter:
         request_cost = max(0.01, float(cost))
         bucket_capacity = max(rate, request_cost)
         key = _quota_key(self.exchange, scope)
+        # A high-cost request (CCXT uses cost=100 for MEXC swap markets) can
+        # starve forever while another process keeps draining the shared
+        # bucket. Bound the total wait and fall back to CCXT's per-client
+        # limiter instead of blocking the caller indefinitely.
+        max_wait_ms = max(1000, int(os.getenv("RATE_LIMIT_MAX_WAIT_MS", "30000")))
+        waited_ms = 0
         while True:
             try:
                 wait_ms = int(self.redis.eval(_TOKEN_BUCKET_LUA, 2, key, key + ":cooldown",
@@ -123,10 +129,18 @@ class SharedRateLimiter:
                 except Exception:
                     pass
                 return
+            if waited_ms + wait_ms > max_wait_ms:
+                logger.warning(
+                    "Shared API limiter starvation for %s/%s (cost=%s, waited=%dms, "
+                    "next_wait=%dms); falling back to CCXT local limiter",
+                    self.exchange, scope, request_cost, waited_ms, wait_ms,
+                )
+                return
             try:
                 self.redis.hincrby(f"nafaz:rl:metrics:v1:{self.exchange}:{scope}", "throttled", 1)
             except Exception:
                 pass
+            waited_ms += wait_ms
             self.sleep(wait_ms / 1000.0)
 
     def record_retry_after(self, scope: str, exc: Exception) -> None:

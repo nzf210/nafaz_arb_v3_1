@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 import email.utils
+from unittest import mock
 
 from distributed_rate_limit import (
     SharedRateLimiter,
@@ -83,6 +84,17 @@ class DistributedRateLimitTests(unittest.TestCase):
         self.assertEqual(rate, 15.0)
         self.assertEqual(burst, 25.0)
         self.assertEqual(cost, 25.0)
+
+    def test_acquire_falls_back_when_shared_bucket_starves(self):
+        redis = FakeRedis([1000, 1000, 1000, 0])
+        sleeps = []
+        limiter = SharedRateLimiter(redis, "mexc", sleep=sleeps.append)
+        with mock.patch.dict("os.environ", {"RATE_LIMIT_MAX_WAIT_MS": "1500"}):
+            limiter.acquire("public", 100)
+        # One bounded sleep, then the caller falls back to CCXT's local limiter
+        # instead of waiting forever behind a competing consumer.
+        self.assertEqual(sleeps, [1.0])
+        self.assertEqual(len(redis.calls), 2)
 
     def test_ccxt_fetch2_is_wrapped(self):
         redis = FakeRedis([0])

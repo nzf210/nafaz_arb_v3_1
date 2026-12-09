@@ -235,6 +235,47 @@ def test_build_ccxt_exchanges_uses_sandbox_and_skips_missing_credentials(monkeyp
     assert all(client.params["enableRateLimit"] is True for client in created)
 
 
+def test_build_ccxt_exchanges_installs_shared_limiter_after_market_preload(monkeypatch):
+    """A cost=100 MEXC swap preload must not compete for the shared quota."""
+    import sys
+    from types import SimpleNamespace
+
+    events = []
+
+    class FakeClient:
+        def __init__(self, params):
+            self.params = params
+            self.sandbox = False
+
+        def set_sandbox_mode(self, enabled):
+            self.sandbox = enabled
+
+        def load_markets(self):
+            events.append("load_markets")
+
+    fake_ccxt = SimpleNamespace(okx=FakeClient, bybit=FakeClient, mexc=FakeClient)
+    monkeypatch.setitem(sys.modules, "ccxt", fake_ccxt)
+    monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.setenv("OKX_API_KEY", "key")
+    monkeypatch.setenv("OKX_API_SECRET", "secret")
+    monkeypatch.setenv("OKX_PASSPHRASE", "pass")
+    monkeypatch.delenv("BYBIT_API_KEY", raising=False)
+    monkeypatch.delenv("BYBIT_API_SECRET", raising=False)
+    monkeypatch.setenv("MEXC_API_KEY", "mexc-key")
+    monkeypatch.setenv("MEXC_API_SECRET", "mexc-secret")
+    monkeypatch.setattr(
+        main, "install_shared_rate_limiter",
+        lambda client, redis_client, name: events.append(f"limiter:{name}"),
+    )
+
+    main.build_ccxt_exchanges(load_markets=True, redis_client=object())
+
+    expected = []
+    for name in ("okx", "mexc"):
+        expected.extend(["load_markets", f"limiter:{name}"])
+    assert events == expected
+
+
 @pytest.mark.parametrize(
     ("sandbox", "live_confirmed"),
     [("true", None), ("false", "true")],

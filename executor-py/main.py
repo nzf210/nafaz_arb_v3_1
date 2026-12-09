@@ -88,7 +88,9 @@ def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) ->
         client = cls(params)
         # Shared Redis quota coordinates Go Scanner and Python executor requests.
         # CCXT enableRateLimit remains on as a second, per-client safety layer.
-        install_shared_rate_limiter(client, redis_client, name)
+        # Install it only after the market preload: CCXT's MEXC swap preload
+        # issues cost=100 requests that can starve behind other consumers and
+        # block startup indefinitely.
         if sandbox:
             sandbox_setter = getattr(client, "set_sandbox_mode", None)
             if not callable(sandbox_setter):
@@ -107,6 +109,7 @@ def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) ->
                 client.load_markets()
             except Exception as exc:
                 logger.warning("Failed to preload markets for %s: %s", name, exc)
+        install_shared_rate_limiter(client, redis_client, name)
         exchanges[name] = client
     return exchanges
 
