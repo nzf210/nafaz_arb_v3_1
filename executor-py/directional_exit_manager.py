@@ -236,6 +236,7 @@ class DirectionalExitManager:
                 })
                 self._update(position["position_id"], {
                     "quantity": 0.0, "pnl_status": "INCOMPLETE",
+                    "unrealized_pnl_usdt": 0.0,
                     "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
                     "exit_reason": reason,
                 })
@@ -276,7 +277,8 @@ class DirectionalExitManager:
             updates = self._finalize_pnl(
                 current_position, exit_price, filled_quantity, order, reason, 0.0
             ) if filled_quantity > 0 else {
-                "quantity": 0.0, "pnl_status": "INCOMPLETE", "exit_reason": reason,
+                "quantity": 0.0, "pnl_status": "INCOMPLETE",
+                "unrealized_pnl_usdt": 0.0, "exit_reason": reason,
             }
             updates.update({
                 "protection_status": "NOT_REQUIRED",
@@ -388,6 +390,7 @@ class DirectionalExitManager:
             "last_exit_price": exit_price,
             "pnl_status": "VERIFIED" if (fee_known and funding_known) else "INCOMPLETE",
             "quantity": remaining_quantity,
+            "unrealized_pnl_usdt": 0.0 if fully_closed else position.get("unrealized_pnl_usdt"),
             "exit_reason": exit_reason if fully_closed else position.get("exit_reason"),
             "closed_at_ms": closed_at_ms if fully_closed else position.get("closed_at_ms"),
         }

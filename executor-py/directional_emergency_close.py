@@ -43,6 +43,7 @@ def emergency_close(
                 raise RuntimeError("already-flat event could not be persisted")
             if not executor.db_store.update_directional_position(position_id, {
                 "quantity": 0.0, "pnl_status": "INCOMPLETE",
+                "unrealized_pnl_usdt": 0.0,
                 "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
             }):
                 raise RuntimeError("already-flat position update could not be persisted")

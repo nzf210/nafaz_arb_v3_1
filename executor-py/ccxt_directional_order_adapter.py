@@ -125,6 +125,47 @@ class CCXTDirectionalOrderAdapter:
             raw_response=order,
         )
 
+    def _settled_market_order(self, order: Any, symbol: str) -> Any:
+        """Prefer the settled order payload so fees/average are captured.
+
+        Venues such as MEXC return the raw create-order acknowledgement without
+        fee data. Re-fetching once after a market fill gives the accounting
+        layer the fee it needs to mark realized PnL as verified. A failed
+        re-fetch never invalidates an already accepted entry order.
+        """
+        order_id = order.get("id") if isinstance(order, dict) else None
+        fetcher = getattr(self.exchange, "fetch_order", None)
+        if not order_id or not callable(fetcher):
+            return order
+        try:
+            settled = fetcher(order_id, symbol)
+        except Exception:
+            return order
+        if not isinstance(settled, dict):
+            return order
+        if str(settled.get("status") or "").lower() != "closed":
+            return order
+        # Never replace a confirmed fill with a stale/empty payload.
+        if self._order_filled_units(settled) <= 0:
+            return order
+        if self._order_filled_units(settled) < self._order_filled_units(order):
+            return order
+        return settled
+
+    @staticmethod
+    def _order_filled_units(order: Any) -> float:
+        if not isinstance(order, dict):
+            return 0.0
+        raw = order.get("filled")
+        if raw is None:
+            info = order.get("info") if isinstance(order.get("info"), dict) else {}
+            raw = info.get("dealVol") or info.get("accFillSz")
+        try:
+            value = float(raw or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        return value if value > 0 else 0.0
+
     def place_entry(
         self, symbol: str, side: str, quantity: float,
         plan: ExecutionPlan, client_order_id: str,
@@ -160,6 +201,7 @@ class CCXTDirectionalOrderAdapter:
             order = self.exchange.create_order(
                 symbol, "market", side.lower(), amount, None, params
             )
+            order = self._settled_market_order(order, symbol)
         else:
             raise ValueError("unsupported directional entry order type")
         return self._normalize(order, symbol, quantity, side_hint=side)

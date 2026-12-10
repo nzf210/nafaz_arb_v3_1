@@ -179,3 +179,18 @@ def test_mexc_numeric_close_side_maps_close_short_to_buy():
     assert flat is True
     normalized = adapter.fetch_order(str(order["id"]), "BTC/USDT:USDT", 0.01)
     assert normalized.side == "buy"
+
+
+def test_market_entry_uses_settled_order_payload_for_fee_accounting():
+    class FeeOnFetchExchange(FakeExchange):
+        def fetch_order(self, order_id, symbol):
+            order = super().fetch_order(order_id, symbol)
+            order["fee"] = {"currency": "USDT", "cost": 0.0123}
+            order["fees"] = [{"currency": "USDT", "cost": 0.0123}]
+            return order
+
+    exchange = FeeOnFetchExchange()
+    adapter = CCXTDirectionalOrderAdapter(exchange, "linear_perpetual")
+    plan = ExecutionPlan(True, "MARKET", "SELL", 0.01, None, "urgency_market")
+    order = adapter.place_entry("BTC/USDT:USDT", "sell", 0.01, plan, "entry-fee")
+    assert order.raw_response["fees"][0]["cost"] == 0.0123

@@ -13,6 +13,7 @@ from directional_execution import ExecutionConfig
 from directional_execution_5m import ExecutionUrgencyConfig
 from directional_execution_provider import CCXTExecutionOptimizer
 from directional_exit_manager import DirectionalExitManager
+from directional_funding import CCXTFundingProvider
 from directional_market_constraints import CCXTMarketConstraintsProvider
 from directional_market_data import (
     CCXTDirectionalMarketDataProvider, RedisDirectionalMarketDataProvider,
@@ -356,6 +357,10 @@ def build_directional_runtime(
                 minimum_quantity=float(market_constraints.base_minimum_quantity),
                 tp1_fraction=cfg["take_profit"].get("tp1_fraction"),
                 price_tolerance=float(market_constraints.price_tick_size),
+                funding_provider=(
+                    CCXTFundingProvider(routes[(exchange_name, market_type)])
+                    if market_type == "linear_perpetual" else None
+                ),
             )
 
     def exit_manager_for_position(position):
@@ -383,6 +388,10 @@ def build_directional_runtime(
             minimum_quantity=float(market_constraints.base_minimum_quantity),
             tp1_fraction=cfg["take_profit"].get("tp1_fraction"),
             price_tolerance=float(market_constraints.price_tick_size),
+            funding_provider=(
+                CCXTFundingProvider(client)
+                if market_type == "linear_perpetual" else None
+            ),
         )
         exit_managers[cache_key] = manager
         symbol_market_types[(exchange_name, symbol)] = market_type

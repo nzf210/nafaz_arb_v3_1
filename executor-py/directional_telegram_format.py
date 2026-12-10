@@ -66,6 +66,7 @@ def _format_item(index: int, pos: Dict[str, Any]) -> str:
     notional = pos.get("notional_usdt")
     entry = pos.get("entry_price")
     stop = pos.get("current_sl") or pos.get("initial_sl")
+    unrealized = pos.get("unrealized_pnl_usdt")
 
     parts = [f"\n<b>{index}. {symbol}</b> — {label}"]
     parts.append(f"• Venue: <code>{exchange}</code> | Arah: <code>{side}</code>")
@@ -75,6 +76,8 @@ def _format_item(index: int, pos: Dict[str, Any]) -> str:
         parts.append(f"• Notional: <code>{float(notional):.2f} {TEXT_USDT}</code>")
     if entry is not None:
         parts.append(f"• Entry: <code>{float(entry):.8g}</code>")
+    if unrealized is not None:
+        parts.append(f"• PnL: <code>{float(unrealized):+.4f} {TEXT_USDT}</code>")
     if stop is not None:
         parts.append(f"• Stop: <code>{float(stop):.8g}</code>")
 

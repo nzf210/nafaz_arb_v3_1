@@ -26,6 +26,13 @@ class FakeStore:
         self.events.append((position_id, event_type, payload))
         return True
 
+    def update_directional_position(self, position_id, updates):
+        for position in self.positions:
+            if position["position_id"] == position_id:
+                position.update(updates)
+                return True
+        return False
+
 
 class FakeProvider:
     def monitor(self, symbol):
@@ -101,3 +108,19 @@ def test_monitor_retries_emergency_exit_even_when_market_data_is_unavailable():
     result = monitor.scan_once()
     assert result[0].status == "CLOSED"
     assert manager.calls == [{"position_id": "p4", "retry": True}]
+
+
+def test_monitor_persists_unrealized_pnl_for_open_positions():
+    store = FakeStore([{
+        "position_id": "p5", "status": "PROTECTED",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+        "side": "LONG", "entry_price": 100, "quantity": 0.5,
+    }])
+    exit_manager = FakeExitManager()
+    monitor = DirectionalPositionMonitor(
+        store, {("okx", "spot"): FakeProvider()},
+        {("okx", "spot"): exit_manager}, FakeRedis(),
+    )
+    monitor.scan_once()
+    assert store.positions[0]["unrealized_pnl_usdt"] == 4.5  # (109 - 100) * 0.5
+

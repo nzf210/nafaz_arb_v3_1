@@ -4,6 +4,7 @@ import time
 from typing import Any, Dict, List, Tuple
 
 from directional_lifecycle import PositionState
+from directional_valuation import unrealized_pnl_usdt
 
 
 class DirectionalPositionMonitor:
@@ -39,6 +40,19 @@ class DirectionalPositionMonitor:
             self.redis.set("core:kill_switch", "true")
         except Exception:
             # Monitoring and exchange-side protection checks must keep running offline.
+            return
+
+    def _record_unrealized(self, position: dict, current_price: float) -> None:
+        value = unrealized_pnl_usdt(position, current_price)
+        if value is None:
+            return
+        updater = getattr(self.db_store, "update_directional_position", None)
+        if not callable(updater):
+            return
+        try:
+            updater(position["position_id"], {"unrealized_pnl_usdt": value})
+        except Exception:
+            # Unrealized reporting is not a safety check; keep monitoring.
             return
 
     def scan_once(self) -> List[Any]:
@@ -94,6 +108,7 @@ class DirectionalPositionMonitor:
                 continue
             try:
                 snapshot = provider.monitor(position["symbol"])
+                self._record_unrealized(position, snapshot.current_price)
                 result = exit_manager.process_update(
                     position_id=position["position_id"],
                     current_price=snapshot.current_price,
