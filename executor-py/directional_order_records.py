@@ -5,6 +5,10 @@ SonarQube 500-line limit. These helpers only persist normalized order state;
 they never place or cancel exchange orders.
 """
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 def record_close_order(executor, position_id: str, exchange: str, symbol: str, side: str,
                    requested_qty: float, order: dict) -> bool:
@@ -32,7 +36,12 @@ def record_close_order(executor, position_id: str, exchange: str, symbol: str, s
         "status": str(order.get("status") or "unknown"),
             "raw_response": order,
         })
-    except Exception:
+    except Exception as exc:
+        logger.exception(
+            "failed to persist directional %s order %s for position %s: %s",
+            "EMERGENCY_EXIT", order.get("id") if isinstance(order, dict) else None,
+            position_id, exc,
+        )
         return False
 
 def record_unknown_entry(executor, position_id: str, exchange: str, symbol: str, side: str,
@@ -53,5 +62,8 @@ def record_unknown_entry(executor, position_id: str, exchange: str, symbol: str,
             "status": "SUBMISSION_UNKNOWN",
             "raw_response": {"error": error, "symbol": symbol},
         })
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.exception(
+            "failed to persist unknown directional ENTRY order %s for position %s: %s",
+            client_order_id, position_id, exc,
+        )

@@ -77,3 +77,17 @@ def test_cancel_stop_order_requires_terminal_cancel_confirmation():
     assert not CCXTTriggerProtectionAdapter(
         CancelExchange("open"), "linear_perpetual"
     ).cancel_stop_order("stop-1", "BTC/USDT:USDT")
+
+
+def test_mexc_numeric_protective_order_side_is_normalized():
+    class MexcExchange(FakeCCXTExchange):
+        id = "mexc"
+
+    exchange = MexcExchange(order={
+        "id": "stop-num", "symbol": "BTC/USDT:USDT", "type": "market",
+        "side": 3, "amount": 10, "triggerPrice": 49000,
+        "reduceOnly": True, "status": "open",
+    })
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    order = adapter.fetch_stop_order("stop-num", "BTC/USDT:USDT")
+    assert order.side == "sell"

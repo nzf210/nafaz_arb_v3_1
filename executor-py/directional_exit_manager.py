@@ -103,6 +103,11 @@ class DirectionalExitManager:
         if self.order_adapter.market_type == "linear_perpetual":
             requested = self.order_adapter._order_amount_to_base(position["symbol"], requested)
             filled = self.order_adapter._order_amount_to_base(position["symbol"], filled)
+        info = order.get("info") if isinstance(order.get("info"), dict) else {}
+        try:
+            side = self.order_adapter._normalize_side(order, info)
+        except Exception:
+            side = "sell" if str(position["side"]).upper() == "LONG" else "buy"
         try:
             return self.db_store.upsert_directional_order({
                 "position_id": position["position_id"],
@@ -110,7 +115,7 @@ class DirectionalExitManager:
                 "exchange_order_id": str(order["id"]),
                 "client_order_id": order.get("clientOrderId"),
                 "order_role": role,
-                "side": str(order.get("side") or "").lower(),
+                "side": side,
                 "order_type": str(order.get("type") or "market").lower(),
                 "requested_qty": requested,
                 "filled_qty": filled,

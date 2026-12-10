@@ -1,17 +1,21 @@
 """Single-leg directional entry, protection, and emergency-close orchestration."""
 
 from dataclasses import dataclass
+import logging
 import time
 import uuid
 from typing import Any, Optional
 
 from ccxt_directional_order_adapter import NormalizedEntryOrder
+from directional_emergency_close import emergency_close
 from directional_lifecycle import PositionState
 from directional_entry_recovery import resolve_unknown_entry
 from directional_order_records import record_close_order, record_unknown_entry
 from directional_fees import extract_fee_usdt
 from directional_protection import ProtectionAdapter, ProtectionResult
 from directional_regime import DirectionalAction
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -76,7 +80,11 @@ class DirectionalOrderExecutor:
             "status": order.status,
                 "raw_response": order.raw_response,
             })
-        except Exception:
+        except Exception as exc:
+            logger.exception(
+                "failed to persist directional %s order %s for position %s: %s",
+                role, getattr(order, "order_id", None), position_id, exc,
+            )
             return False
 
     def _record_close_order(self, position_id, exchange, symbol, side, requested_qty, order):
@@ -106,70 +114,9 @@ class DirectionalOrderExecutor:
         position_side: str, quantity: float, entry_order_id: Optional[str],
         protection: Optional[ProtectionResult] = None,
     ) -> DirectionalExecutionResult:
-        try:
-            current_position = self.position_manager._load_position(position_id)
-            close_order, flat = self.order_adapter.close_position(
-                symbol, position_side, quantity,
-                current_position.get("pre_entry_base_balance"),
-            )
-        except Exception as exc:
-            self._halt(f"emergency_close_uncertain:{exc}")
-            return DirectionalExecutionResult(
-                position_id, "EMERGENCY_EXIT", "emergency_close_uncertain",
-                quantity, entry_order_id, protection, False,
-            )
-        close_side = "sell" if position_side == "LONG" else "buy"
-        if flat and close_order is None:
-            try:
-                if not self.db_store.record_directional_event(
-                    position_id, "EMERGENCY_POSITION_ALREADY_FLAT",
-                    {"reason": "exchange_flat_verified", "pnl_status": "INCOMPLETE"},
-                ):
-                    raise RuntimeError("already-flat event could not be persisted")
-                if not self.db_store.update_directional_position(position_id, {
-                    "quantity": 0.0, "pnl_status": "INCOMPLETE",
-                    "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
-                }):
-                    raise RuntimeError("already-flat position update could not be persisted")
-                self.position_manager.close_position(
-                    position_id, self.risk_manager,
-                    {"exit_reason": "emergency_position_already_flat", "pnl_status": "INCOMPLETE"},
-                )
-            except Exception as exc:
-                self._halt(f"already_flat_finalize_failed:{exc}")
-                return DirectionalExecutionResult(
-                    position_id, "CLOSED_RISK_RELEASE_PENDING",
-                    "exchange_flat_but_database_finalize_failed",
-                    quantity, entry_order_id, protection, True,
-                )
-            return DirectionalExecutionResult(
-                position_id, "CLOSED", "exchange_already_flat_pnl_incomplete",
-                quantity, entry_order_id, protection, True,
-            )
-        recorded = self._record_close_order(
-            position_id, exchange, symbol, close_side, quantity, close_order
-        )
-        if flat and recorded:
-            try:
-                self.position_manager.close_position(
-                    position_id, self.risk_manager,
-                    {"exit_reason": "emergency_close_verified"},
-                )
-            except Exception as exc:
-                self._halt(f"risk_release_after_close_failed:{exc}")
-                return DirectionalExecutionResult(
-                    position_id, "CLOSED_RISK_RELEASE_PENDING",
-                    "position_flat_but_budget_release_failed",
-                    quantity, entry_order_id, protection, True,
-                )
-            return DirectionalExecutionResult(
-                position_id, "CLOSED", "emergency_close_verified",
-                quantity, entry_order_id, protection, True,
-            )
-        self._halt("emergency_close_not_verified_or_not_persisted")
-        return DirectionalExecutionResult(
-            position_id, "EMERGENCY_EXIT", "emergency_close_not_verified_or_not_persisted",
-            quantity, entry_order_id, protection, False,
+        return emergency_close(
+            self, position_id, exchange, symbol, position_side,
+            quantity, entry_order_id, protection,
         )
 
     def _persist_filled_exposure(
@@ -371,7 +318,13 @@ class DirectionalOrderExecutor:
             )
             return self._mark_emergency(position_id, "entry_order_id_missing")
         if not self._record_order(position_id, exchange, order, "ENTRY"):
-            return self._mark_emergency(position_id, "entry_order_persistence_failed")
+            # The exchange already accepted the order, so a missing audit row
+            # must not make us abandon a possible fill. Keep managing the
+            # exposure and only close out if the fill itself cannot persist.
+            logger.error(
+                "entry order audit persistence failed; continuing to manage "
+                "position %s exchange order %s", position_id, order.order_id,
+            )
 
         if order.status not in self.TERMINAL_ORDER_STATES:
             cancel_error = None
@@ -382,31 +335,55 @@ class DirectionalOrderExecutor:
             try:
                 order = self.order_adapter.fetch_order(order.order_id, symbol, quantity)
             except Exception as exc:
+                reason = f"entry_cancel_state_unavailable:{cancel_error or exc}"
                 filled_uncertain = float(order.filled_quantity)
-                if filled_uncertain > 0 and self._persist_filled_exposure(position_id, order, filled_uncertain):
-                    self.position_manager.transition(
-                        position_id, PositionState.POSITION_OPEN,
-                        {"filled_quantity": filled_uncertain, "entry_order_state_unknown": True},
+                self._mark_emergency(position_id, reason)
+                if filled_uncertain > 0:
+                    if not self._persist_filled_exposure(position_id, order, filled_uncertain):
+                        logger.error(
+                            "could not persist uncertain entry fill for position %s; "
+                            "closing exchange exposure anyway", position_id,
+                        )
+                    else:
+                        self.position_manager.transition(
+                            position_id, PositionState.POSITION_OPEN,
+                            {"filled_quantity": filled_uncertain, "entry_order_state_unknown": True},
+                        )
+                    return self._emergency_close(
+                        position_id, exchange, symbol, position_side, filled_uncertain,
+                        order.order_id,
                     )
-                return self._mark_emergency(
-                    position_id, f"entry_cancel_state_unavailable:{cancel_error or exc}"
+                return DirectionalExecutionResult(
+                    position_id, "EMERGENCY_EXIT", reason
                 )
             if order.status not in self.TERMINAL_ORDER_STATES:
                 self._record_order(position_id, exchange, order, "ENTRY")
                 filled_open = float(order.filled_quantity)
                 if filled_open > 0:
                     if not self._persist_filled_exposure(position_id, order, filled_open):
-                        return self._mark_emergency(position_id, "open_entry_fill_persistence_failed")
-                    self.position_manager.transition(
-                        position_id, PositionState.POSITION_OPEN,
-                        {"filled_quantity": filled_open, "entry_order_still_open": True},
+                        logger.error(
+                            "could not persist still-open entry fill for position %s; "
+                            "closing exchange exposure anyway", position_id,
+                        )
+                    else:
+                        self.position_manager.transition(
+                            position_id, PositionState.POSITION_OPEN,
+                            {"filled_quantity": filled_open, "entry_order_still_open": True},
+                        )
+                    self._mark_emergency(position_id, "entry_order_remains_open_after_cancel")
+                    return self._emergency_close(
+                        position_id, exchange, symbol, position_side, filled_open,
+                        order.order_id,
                     )
                 return self._mark_emergency(
                     position_id, "entry_order_remains_open_after_cancel"
                 )
 
         if not self._record_order(position_id, exchange, order, "ENTRY"):
-            return self._mark_emergency(position_id, "final_entry_order_persistence_failed")
+            logger.error(
+                "final entry order audit persistence failed; continuing to "
+                "manage position %s exchange order %s", position_id, order.order_id,
+            )
         filled = float(order.filled_quantity)
         if not filled > 0:
             self.position_manager.cancel_position(
@@ -418,7 +395,14 @@ class DirectionalOrderExecutor:
             )
         if filled > quantity + 1e-9 or order.average_price is None:
             if not self._persist_filled_exposure(position_id, order, filled):
-                return self._mark_emergency(position_id, "abnormal_fill_persistence_failed")
+                logger.error(
+                    "could not persist abnormal entry fill for position %s; "
+                    "closing exchange exposure anyway", position_id,
+                )
+                self._mark_emergency(position_id, "abnormal_fill_persistence_failed")
+                return self._emergency_close(
+                    position_id, exchange, symbol, position_side, filled, order.order_id
+                )
             self.position_manager.transition(
                 position_id, PositionState.POSITION_OPEN,
                 {"filled_quantity": filled, "entry_average_price": order.average_price},
@@ -442,7 +426,10 @@ class DirectionalOrderExecutor:
         if entry_fee_known:
             entry_updates["entry_fee_usdt"] = entry_fee
         if not self.db_store.update_directional_position(position_id, entry_updates):
-            return self._mark_emergency(position_id, "entry_fill_persistence_failed")
+            self._mark_emergency(position_id, "entry_fill_persistence_failed")
+            return self._emergency_close(
+                position_id, exchange, symbol, position_side, filled, order.order_id
+            )
         if not entry_fee_known:
             # Entry fee is part of realized PnL; without it the position can
             # never be reported as verified net PnL.

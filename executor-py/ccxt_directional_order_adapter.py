@@ -56,7 +56,45 @@ class CCXTDirectionalOrderAdapter:
             return amount * contract_size
         return amount
 
-    def _normalize(self, order: Dict[str, Any], symbol: str, requested_quantity: float) -> NormalizedEntryOrder:
+    def _normalize_side(self, order: Dict[str, Any], info: Dict[str, Any],
+                        side_hint: Optional[str] = None) -> str:
+        """Resolve buy/sell without trusting venue-specific numeric side codes.
+
+        MEXC returns numeric ``info.side`` values (1/2/3/4) on the raw
+        create-order response while the CCXT-normalized ``side`` field can be
+        absent. Persisting that numeric code violates the directional_orders
+        buy/sell constraint after a real order already filled, so prefer an
+        explicit hint and only then fall back to MEXC's code mapping.
+        """
+        for candidate in (order.get("side"), info.get("side")):
+            if isinstance(candidate, str) and candidate.strip().lower() in ("buy", "sell"):
+                return candidate.strip().lower()
+        if side_hint is not None and str(side_hint).strip().lower() in ("buy", "sell"):
+            # The caller knows which way it asked the venue to trade; that
+            # beats decoding a venue-specific numeric side code.
+            return str(side_hint).strip().lower()
+        numeric = None
+        for candidate in (order.get("side"), info.get("side")):
+            if isinstance(candidate, bool):
+                continue
+            if isinstance(candidate, (int, float)):
+                numeric = int(candidate)
+                break
+            if isinstance(candidate, str) and candidate.strip().isdigit():
+                numeric = int(candidate.strip())
+                break
+        exchange_id = str(getattr(self.exchange, "id", "")).lower()
+        if exchange_id == "mexc" and numeric is not None:
+            # MEXC contract side: 1 open long, 2 close short, 3 open short,
+            # 4 close long. Only the buy/sell direction matters here.
+            if numeric in (1, 2):
+                return "buy"
+            if numeric in (3, 4):
+                return "sell"
+        raise ValueError("exchange returned an unrecognized order side")
+
+    def _normalize(self, order: Dict[str, Any], symbol: str, requested_quantity: float,
+                   side_hint: Optional[str] = None) -> NormalizedEntryOrder:
         if not isinstance(order, dict):
             raise ValueError("exchange returned a non-object order")
         info = order.get("info") if isinstance(order.get("info"), dict) else {}
@@ -77,7 +115,7 @@ class CCXTDirectionalOrderAdapter:
         return NormalizedEntryOrder(
             order_id=str(order.get("id") or info.get("orderId") or ""),
             symbol=str(order.get("symbol") or symbol),
-            side=str(order.get("side") or info.get("side") or "").lower(),
+            side=self._normalize_side(order, info, side_hint),
             order_type=str(order.get("type") or "unknown").lower(),
             requested_quantity=amount,
             filled_quantity=filled,
@@ -124,7 +162,7 @@ class CCXTDirectionalOrderAdapter:
             )
         else:
             raise ValueError("unsupported directional entry order type")
-        return self._normalize(order, symbol, quantity)
+        return self._normalize(order, symbol, quantity, side_hint=side)
 
     def cancel_entry(self, order_id: str, symbol: str) -> NormalizedEntryOrder:
         result = self.exchange.cancel_order(order_id, symbol)
@@ -219,14 +257,14 @@ class CCXTDirectionalOrderAdapter:
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
         order_id = order.get("id") if isinstance(order, dict) else None
         if not order_id or not callable(getattr(self.exchange, "fetch_order", None)):
-            return self._normalize(order, symbol, quantity)
+            return self._normalize(order, symbol, quantity, side_hint=side)
         final_order = self.exchange.fetch_order(order_id, symbol)
-        normalized = self._normalize(final_order, symbol, quantity)
+        normalized = self._normalize(final_order, symbol, quantity, side_hint=side)
         if normalized.status not in ("closed", "canceled", "cancelled", "expired", "rejected"):
             if callable(getattr(self.exchange, "cancel_order", None)):
                 self.exchange.cancel_order(order_id, symbol)
                 final_order = self.exchange.fetch_order(order_id, symbol)
-                normalized = self._normalize(final_order, symbol, quantity)
+                normalized = self._normalize(final_order, symbol, quantity, side_hint=side)
         return normalized
 
     def _perpetual_base_position_qty(self, symbol: str, position_side: str) -> float:
@@ -296,7 +334,7 @@ class CCXTDirectionalOrderAdapter:
             return order, False
         try:
             final_order = self.exchange.fetch_order(order_id, symbol)
-            normalized = self._normalize(final_order, symbol, close_quantity)
+            normalized = self._normalize(final_order, symbol, close_quantity, side_hint=side)
         except Exception:
             return order, False
         if normalized.status != "closed" or normalized.filled_quantity + 1e-8 < close_quantity:

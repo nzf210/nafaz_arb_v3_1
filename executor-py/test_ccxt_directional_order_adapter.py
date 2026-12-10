@@ -143,3 +143,39 @@ def test_reduce_position_canceled_order_refetch_uses_requested_quantity():
     assert order.status == "canceled"
     assert order.filled_quantity == pytest.approx(0.005)
     assert exchange.orders[-1]["info"]["reduceOnly"] is True
+
+
+def test_mexc_numeric_side_from_raw_response_is_normalized_to_buy_sell():
+    class NumericSideExchange(FakeExchange):
+        def create_order(self, symbol, order_type, side, amount, price, params):
+            order = super().create_order(symbol, order_type, side, amount, price, params)
+            # MEXC's raw contract payload reports side 3 for an open short and
+            # omits the CCXT-normalized side string.
+            order["side"] = None
+            order["info"]["side"] = 3
+            return order
+
+    exchange = NumericSideExchange()
+    adapter = CCXTDirectionalOrderAdapter(exchange, "linear_perpetual")
+    plan = ExecutionPlan(True, "MARKET", "SELL", 0.01, None, "urgency_market")
+
+    placed = adapter.place_entry("BTC/USDT:USDT", "sell", 0.01, plan, "entry-num")
+    assert placed.side == "sell"
+    # fetch_order passes no hint, so the numeric venue code must decode.
+    fetched = adapter.fetch_order(placed.order_id, "BTC/USDT:USDT", 0.01)
+    assert fetched.side == "sell"
+
+
+def test_mexc_numeric_close_side_maps_close_short_to_buy():
+    class NumericSideExchange(FakeExchange):
+        def create_order(self, symbol, order_type, side, amount, price, params):
+            order = super().create_order(symbol, order_type, side, amount, price, params)
+            order["side"] = None
+            order["info"]["side"] = 2  # close short
+            return order
+
+    adapter = CCXTDirectionalOrderAdapter(NumericSideExchange(), "linear_perpetual")
+    order, flat = adapter.close_position("BTC/USDT:USDT", "SHORT", 0.01)
+    assert flat is True
+    normalized = adapter.fetch_order(str(order["id"]), "BTC/USDT:USDT", 0.01)
+    assert normalized.side == "buy"

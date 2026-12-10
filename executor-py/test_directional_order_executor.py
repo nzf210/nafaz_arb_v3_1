@@ -83,6 +83,7 @@ class FakeOrderAdapter:
         )
         self.close_flat = close_flat
         self.cancel_final = cancel_final
+        self.close_calls = []
 
     def fetch_spot_base_balance(self, symbol):
         return 0.0
@@ -102,6 +103,7 @@ class FakeOrderAdapter:
         )
 
     def close_position(self, symbol, position_side, quantity, pre_entry_base_balance=None):
+        self.close_calls.append((symbol, position_side, quantity))
         return {"id": "emergency-1", "type": "market", "side": "sell",
                 "amount": quantity, "filled": quantity, "status": "closed"}, self.close_flat
 
@@ -188,7 +190,7 @@ def test_directional_order_executor_uses_partial_fill_and_verifies_protection():
     assert store.positions[result.position_id]["quantity"] == 0.005
 
 
-def test_directional_order_executor_halts_if_entry_order_remains_open_after_cancel():
+def test_directional_order_executor_emergency_closes_partial_fill_if_entry_order_remains_open():
     order = NormalizedEntryOrder(
         "entry-open", "BTC/USDT", "buy", "limit", 0.01, 0.002,
         50000, "open", "cid-open", {"status": "open"},
@@ -198,9 +200,13 @@ def test_directional_order_executor_halts_if_entry_order_remains_open_after_canc
         _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50,
         ExecutionPlan(True, "LIMIT", "BUY", 0.01, 49900, "passive_limit"),
     )
-    assert result.status == "EMERGENCY_EXIT"
+    # A partial fill exists and the cancel could not be confirmed, so the
+    # executor must close the real exposure instead of leaving it unprotected.
+    assert result.status == "CLOSED"
+    assert result.close_verified is True
     assert redis.get("core:kill_switch") == "true"
-    assert store.positions[result.position_id]["status"] == "EMERGENCY_EXIT"
+    assert store.positions[result.position_id]["status"] == "CLOSED"
+    assert store.positions[result.position_id]["quantity"] == 0.002
 
 
 def test_directional_order_executor_emergency_closes_if_protection_fails():
@@ -435,3 +441,53 @@ def test_unknown_entry_partial_fill_restores_actual_exposure():
     assert outcome == "RESOLVED_FILLED_PROTECTION_PENDING"
     assert abs(store.positions["pos-1"]["quantity"] - 0.006) < 1e-12
     assert store.positions["pos-1"]["status"] == "POSITION_OPEN"
+
+
+def _executor_with_store(store, order=None, protection=True, close_flat=True):
+    from directional_position_manager import DirectionalPositionManager
+    adapter = FakeOrderAdapter(order, close_flat)
+    redis = FakeRedis()
+    executor = DirectionalOrderExecutor(
+        store, DirectionalPositionManager(store), FakeRiskManager(), adapter,
+        FakeProtectionAdapter(protection), redis, clock_ms=lambda: 123,
+    )
+    return executor, adapter, redis
+
+
+def test_entry_audit_persistence_failure_does_not_abandon_a_filled_position():
+    class EntryRecordFailingStore(FakeStore):
+        def upsert_directional_order(self, order):
+            if order.get("order_role") == "ENTRY":
+                raise RuntimeError("simulated side check violation")
+            return super().upsert_directional_order(order)
+
+    store = EntryRecordFailingStore()
+    executor, adapter, redis = _executor_with_store(store)
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    # The audit insert failed, but the fill was persisted and protected.
+    assert result.status == "PROTECTED"
+    position = store.positions[result.position_id]
+    assert position["quantity"] == 0.01
+    assert position["protection_status"] == "VERIFIED"
+    assert not any(o["order_role"] == "ENTRY" for o in store.orders)
+
+
+def test_fill_persistence_failure_emergency_closes_known_exchange_exposure():
+    class FillFailingStore(FakeStore):
+        def update_directional_position(self, position_id, updates):
+            if "entry_price" in updates and updates.get("quantity"):
+                return False
+            return super().update_directional_position(position_id, updates)
+
+    store = FillFailingStore()
+    executor, adapter, redis = _executor_with_store(store)
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert adapter.close_calls == [("BTC/USDT", "LONG", 0.01)]
+    assert result.status == "CLOSED"
+    assert result.close_verified is True
+    assert store.positions[result.position_id]["status"] == "CLOSED"
+    assert redis.get("core:kill_switch") == "true"

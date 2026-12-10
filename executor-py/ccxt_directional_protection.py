@@ -39,7 +39,34 @@ class CCXTTriggerProtectionAdapter:
             return value == 1
         return str(value or "").strip().lower() in ("true", "1", "yes")
 
-    def _normalize(self, order: Dict[str, Any], symbol: str) -> NormalizedProtectiveOrder:
+    def _normalize_side(self, order: Dict[str, Any], info: Dict[str, Any],
+                        side_hint: Optional[str] = None) -> str:
+        for candidate in (order.get("side"), info.get("side")):
+            if isinstance(candidate, str) and candidate.strip().lower() in ("buy", "sell"):
+                return candidate.strip().lower()
+        if side_hint is not None and str(side_hint).strip().lower() in ("buy", "sell"):
+            return str(side_hint).strip().lower()
+        numeric = None
+        for candidate in (order.get("side"), info.get("side")):
+            if isinstance(candidate, bool):
+                continue
+            if isinstance(candidate, (int, float)):
+                numeric = int(candidate)
+                break
+            if isinstance(candidate, str) and candidate.strip().isdigit():
+                numeric = int(candidate.strip())
+                break
+        if str(getattr(self.exchange, "id", "")).lower() == "mexc" and numeric is not None:
+            # MEXC contract side: 1 open long, 2 close short, 3 open short,
+            # 4 close long. Only the buy/sell direction matters here.
+            if numeric in (1, 2):
+                return "buy"
+            if numeric in (3, 4):
+                return "sell"
+        raise ValueError("exchange returned an unrecognized protective order side")
+
+    def _normalize(self, order: Dict[str, Any], symbol: str,
+                   side_hint: Optional[str] = None) -> NormalizedProtectiveOrder:
         if not isinstance(order, dict):
             raise ValueError("exchange returned a non-object order")
         info = order.get("info") if isinstance(order.get("info"), dict) else {}
@@ -60,7 +87,7 @@ class CCXTTriggerProtectionAdapter:
             if contract_size <= 0:
                 raise ValueError("invalid contract size for protective order")
             quantity *= contract_size
-        side = str(order.get("side") or info.get("side") or "").lower()
+        side = self._normalize_side(order, info, side_hint)
         order_type = str(order.get("type") or info.get("ordType") or "").lower()
         filled_raw = order.get("filled")
         if filled_raw is None:
@@ -142,7 +169,7 @@ class CCXTTriggerProtectionAdapter:
                 params.pop("tdMode", None)
             params.pop("reduceOnly", None)
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
-        return self._normalize(order, symbol)
+        return self._normalize(order, symbol, side_hint=side)
 
     def fetch_stop_order(self, order_id: str, symbol: str) -> NormalizedProtectiveOrder:
         order = self.exchange.fetch_order(order_id, symbol)
