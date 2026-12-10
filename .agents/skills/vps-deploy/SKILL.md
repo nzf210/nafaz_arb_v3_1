@@ -72,7 +72,7 @@ Run the helper only after all preconditions and the explicit approval gate are s
 .agents/skills/vps-deploy/scripts/deploy.sh --approve-deploy
 ```
 
-The helper verifies a clean tree and an up-to-date upstream, refuses to deploy anything but `main`, checks the remote checkout is on `main` and that `compose.second.yaml` exists, does not commit or push, and asks for the exact interactive confirmation `DEPLOY <branch>` before connecting to the VPS. Do not bypass that confirmation.
+The helper verifies a clean tree and an up-to-date upstream, refuses to deploy anything but `main`, checks the remote checkout is on `main`, fast-forwards it, and only then verifies `compose.second.yaml` exists (the file may arrive with the approved revision), does not commit or push, and asks for the exact interactive confirmation `DEPLOY <branch>` before connecting to the VPS. Do not bypass that confirmation.
 
 The remote operation uses fast-forward-only pull and rebuilds/restarts the directional stack with Podman Compose (`-p nafaz2 -f compose.yaml -f compose.second.yaml up -d --build --force-recreate`). If the pull, build, or startup fails, stop and report the actual state; do not improvise destructive recovery actions.
 

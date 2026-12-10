@@ -61,8 +61,8 @@ ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=accept-new \
   "bash -l -c 'set -euo pipefail; cd $REMOTE_DIR;
     branch=\$(git rev-parse --abbrev-ref HEAD);
     if [ \"\$branch\" != \"$REMOTE_BRANCH\" ]; then echo \"ERROR: remote checkout is on \$branch, expected $REMOTE_BRANCH\"; exit 1; fi;
-    if [ ! -f compose.second.yaml ]; then echo \"ERROR: compose.second.yaml missing in $REMOTE_DIR\"; exit 1; fi;
     git pull --ff-only;
+    if [ ! -f compose.second.yaml ]; then echo \"ERROR: compose.second.yaml missing in $REMOTE_DIR after pull\"; exit 1; fi;
     $PODMAN_COMPOSE $COMPOSE_ARGS up -d --build --force-recreate;
     podman ps'"
 

@@ -3,7 +3,7 @@
 ## Codebase Architecture
 - **Scanner (`scanner-go`)**: High-performance Go scanner for market orderbook differences and arbitrage opportunities.
 - **Executor (`executor-py`)**: Python executor service handling trade execution and arbitrage lifecycle.
-- **Compose (`compose.yaml`)**: Orchestration for `nafaz_scanner`, `nafaz_executor`, `nafaz_postgres`, and `nafaz_redis`.
+- **Compose (`compose.yaml`)**: Orchestration for `nafaz_scanner`, `nafaz_executor`, `nafaz_directional_scanner`, `nafaz_postgres`, and `nafaz_redis`. `compose.second.yaml` is the stack-2 override (suffix `_2`, redis 6380, postgres 5433) used by the active directional deployment.
 
 ---
 
