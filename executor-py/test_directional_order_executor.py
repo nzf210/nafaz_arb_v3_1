@@ -491,3 +491,46 @@ def test_fill_persistence_failure_emergency_closes_known_exchange_exposure():
     assert result.close_verified is True
     assert store.positions[result.position_id]["status"] == "CLOSED"
     assert redis.get("core:kill_switch") == "true"
+
+
+def test_passive_limit_entry_gets_bounded_fill_wait_before_cancel():
+    """A resting postOnly entry must be allowed to fill before cancel/verify."""
+    class FillingAdapter(FakeOrderAdapter):
+        def __init__(self):
+            super().__init__()
+            self.fetches = 0
+            self.cancel_calls = 0
+
+        def place_entry(self, symbol, side, quantity, plan, client_order_id):
+            return NormalizedEntryOrder(
+                "entry-resting", symbol, side, "limit", quantity, 0.0,
+                None, "open", client_order_id, {"status": "open"},
+            )
+
+        def fetch_order(self, order_id, symbol, requested_quantity):
+            self.fetches += 1
+            return NormalizedEntryOrder(
+                order_id, symbol, "buy", "limit", requested_quantity,
+                requested_quantity, 50000, "closed", "cid-1", {"status": "closed"},
+            )
+
+        def cancel_entry(self, order_id, symbol):
+            self.cancel_calls += 1
+            raise AssertionError("a filled entry must not be cancelled")
+
+    store = FakeStore()
+    manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    adapter = FillingAdapter()
+    executor = DirectionalOrderExecutor(
+        store, manager, FakeRiskManager(True), adapter, FakeProtectionAdapter(True),
+        FakeRedis(), clock_ms=lambda: 123,
+        entry_fill_wait_seconds=4, fill_poll_interval_seconds=1,
+        sleeper=lambda _seconds: None,
+    )
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50,
+        ExecutionPlan(True, "LIMIT", "BUY", 0.01, 49900, "passive_limit"),
+    )
+    assert result.status == "PROTECTED"
+    assert adapter.fetches == 1
+    assert adapter.cancel_calls == 0

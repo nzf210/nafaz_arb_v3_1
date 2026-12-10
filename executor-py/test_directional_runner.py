@@ -180,12 +180,19 @@ def test_runner_requires_both_directional_routes():
 
 
 
-def test_runner_halts_when_signal_has_no_durable_candle_timestamp():
+def test_runner_rejects_signal_without_durable_candle_timestamp_without_global_halt():
+    """A candidate missing its signal-candle identity is rejected on its own.
+
+    It must not set the process-wide kill switch: directional-only mode has no
+    watchdog to clear it, so one malformed candidate would block every future
+    entry permanently.
+    """
     signal = _signal()
     del signal.signal_timestamp_ms
     runner, spot_opt, _, spot_exec, _, _ = _runner(signal)
     assert runner.scan_once() == []
-    assert runner.redis.get("core:kill_switch") == "true"
+    assert runner.redis.get("core:kill_switch") == "false"
+    assert not spot_exec.calls
 
 
 

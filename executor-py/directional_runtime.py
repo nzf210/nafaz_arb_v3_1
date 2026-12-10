@@ -209,6 +209,10 @@ def build_directional_runtime(
         order_executor = DirectionalOrderExecutor(
             db_store, position_manager, risk_manager,
             order_adapter, protection_adapter, redis_client,
+            entry_fill_wait_seconds=float(urgency_cfg.get("entry_fill_wait_seconds", 0)),
+            fill_poll_interval_seconds=float(
+                urgency_cfg.get("entry_fill_poll_interval_seconds", 2)
+            ),
         )
 
         def execution_config_for(symbol, entry_price, ex=exchange_name, mt=market_type):

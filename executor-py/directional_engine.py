@@ -63,7 +63,10 @@ def evaluate_directional_signal(
         return SignalEvaluation(None, f"entry_not_confirmed:{entry.reason}")
 
     try:
-        structure = find_confirmed_swings(candles_1h)
+        # Anchor swings to the actual entry price. The newest swing may sit on
+        # the wrong side of price (a wick low above entry in an uptrend), which
+        # made calculate_initial_stop reject most otherwise valid signals.
+        structure = find_confirmed_swings(candles_1h, reference_price=close_15m)
         side = "LONG" if entry.action == DirectionalAction.SPOT_LONG else "SHORT"
         stop = calculate_initial_stop(
             side, close_15m, structure.swing_low, structure.swing_high,

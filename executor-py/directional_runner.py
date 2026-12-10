@@ -58,6 +58,8 @@ class DirectionalRunner:
         self.constraints_provider = constraints_provider
         self.redis = redis_client
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        # Only Redis-unavailability is tracked locally; it clears on the next
+        # successful read so a recovered Redis resumes entries.
         self._local_halt_reason = None
         self.symbol_routes = dict(symbol_routes or {})
         self.spot_candidates = tuple(dict(item) for item in (spot_candidates or ()))
@@ -71,25 +73,13 @@ class DirectionalRunner:
             self.redis, self.universe_mode, self.symbols, self.symbol_routes,
             clock_ms=self.clock_ms,
         )
-    def _halt(self, reason: str) -> None:
-        self._local_halt_reason = str(reason)
-        try:
-            current = self.redis.get("core:kill_switch_reason")
-            if isinstance(current, bytes):
-                current = current.decode("utf-8")
-            if not current or str(current).startswith("auto:directional_runner:"):
-                self.redis.set("core:kill_switch_reason", f"auto:directional_runner:{reason}")
-            self.redis.set("core:kill_switch", "true")
-        except Exception:
-            # Local fail-closed state remains active even if Redis is unavailable.
-            return
-
     def _entries_halted(self) -> bool:
-        if self._local_halt_reason is not None:
-            return True
         try:
             value = self.redis.get("core:kill_switch")
+            self._local_halt_reason = None
         except Exception:
+            # Fail closed while Redis is unreachable, but retry next cycle
+            # instead of staying halted after Redis recovers.
             self._local_halt_reason = "redis_unavailable"
             return True
         if isinstance(value, bytes):
@@ -109,7 +99,12 @@ class DirectionalRunner:
             try:
                 self.scan_once()
             except Exception as exc:
-                self._halt(str(exc))
+                # A scan-cycle failure means "no orders this cycle". Killing
+                # entries process-wide turned one bad snapshot into a
+                # permanent halt, and directional-only mode has no watchdog
+                # to clear it.
+                self._count("scan_errors")
+                logger.exception("Directional scan failed closed for this cycle: %s", exc)
             elapsed = max(0.0, now() - started)
             if stop_event is None:
                 sleep(max(0.0, interval_seconds - elapsed))
@@ -155,7 +150,7 @@ class DirectionalRunner:
             return None
         timestamp = getattr(signal, "signal_timestamp_ms", None)
         if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
-            self._halt("directional_signal_timestamp_missing_or_invalid")
+            self._count("rejected_signal_timestamp_invalid")
             return None
         spread_pct = float(getattr(execution, "spread_pct", 0.0) or 0.0)
         slippage_pct = float(getattr(execution, "estimated_slippage_pct", 0.0) or 0.0)
@@ -253,7 +248,7 @@ class DirectionalRunner:
             return None
         timestamp = getattr(signal, "signal_timestamp_ms", None)
         if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
-            self._halt("directional_signal_timestamp_missing_or_invalid")
+            self._count("rejected_signal_timestamp_invalid")
             return None
         spread_pct = float(getattr(execution, "spread_pct", 0.0) or 0.0)
         slippage_pct = float(getattr(execution, "estimated_slippage_pct", 0.0) or 0.0)
@@ -303,6 +298,36 @@ class DirectionalRunner:
             execution_plan=execution_plan, signal_id=signal_id,
         )
 
+    def _evaluation_timestamp(self, signal: Any) -> Optional[int]:
+        """Return the durable signal-candle timestamp, or None when invalid.
+
+        The timestamp is the signal identity used for durable deduplication, so
+        a candidate without one cannot be executed. It is rejected on its own;
+        it does not halt every other symbol.
+        """
+        timestamp = getattr(signal, "signal_timestamp_ms", None)
+        if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
+            self._count("rejected_signal_timestamp_invalid")
+            return None
+        return int(timestamp)
+
+    def _newest_synchronized(self, confirmed: list, min_venues: int = 2) -> list:
+        """Keep the newest signal candle confirmed by enough venues.
+
+        A venue whose snapshot is one candle behind must not invalidate a
+        candle that two other venues already confirmed, so pick the newest
+        timestamp group that still reaches ``min_venues``.
+        """
+        groups: dict = {}
+        for item in confirmed:
+            timestamp = self._evaluation_timestamp(item[2])
+            if timestamp is not None:
+                groups.setdefault(timestamp, []).append(item)
+        for timestamp in sorted(groups, reverse=True):
+            if len(groups[timestamp]) >= min_venues:
+                return groups[timestamp]
+        return []
+
     def _count(self, field: str, delta: int = 1) -> None:
         """Best-effort scan diagnostics; never let metrics break trading."""
         try:
@@ -330,7 +355,11 @@ class DirectionalRunner:
         for symbol, routes in universe:
             spot_symbol = routes.get(DirectionalAction.SPOT_LONG, symbol)
             components = self.spot_candidates or (self.components[DirectionalAction.SPOT_LONG],)
-            eligible = []
+            # Cross-venue confirmation is a *signal* contract. Sizing, balance,
+            # and execution-plan rejection must not erase a venue's signal, or
+            # one under-funded venue silently blocks an otherwise confirmed
+            # entry on a healthy venue.
+            spot_confirmed = []
             spot_signal_seen = False
             for component in components:
                 route_symbol = component.get("symbol_routes", {}).get(symbol, spot_symbol)
@@ -345,41 +374,57 @@ class DirectionalRunner:
                         self._count("spot_no_signal:" + eval_reason[:60])
                     elif spot_signal.action == DirectionalAction.SPOT_LONG:
                         spot_signal_seen = True
-                    candidate = self._spot_candidate(symbol, spot_symbol, component, spot_signal)
+                        spot_confirmed.append((component, route_symbol, spot_signal))
                 except Exception as exc:
                     logger.warning("Directional Spot candidate evaluation failed for %s on %s: %s",
                                    route_symbol, component.get("exchange_name"), exc)
-                    continue
-                if candidate is not None:
-                    eligible.append(candidate)
                 if self._entries_halted():
                     break
             if self._entries_halted():
                 break
             min_venues = self.config.min_venues
-            if len(eligible) < min_venues:
+            if len(spot_confirmed) >= min_venues:
+                spot_confirmed = self._newest_synchronized(spot_confirmed, min_venues)
+                if self._entries_halted():
+                    break
+            if len(spot_confirmed) < min_venues:
                 self._count("spot_insufficient_venues")
-            if len(eligible) >= min_venues:
-                newest_timestamp = max(int(item["signal"].signal_timestamp_ms) for item in eligible)
-                eligible = [item for item in eligible if int(item["signal"].signal_timestamp_ms) == newest_timestamp]
-                if len(eligible) < min_venues:
-                    continue
-                execution_prices = [
-                    float(getattr(item["execution"], "estimated_execution_price", 0.0) or item["signal"].entry_price)
-                    for item in eligible
-                ]
-                reference_price = min(execution_prices)
-                for item, execution_price in zip(eligible, execution_prices):
-                    price_premium_pct = max(0.0, (execution_price / reference_price - 1.0) * 100.0)
-                    item["score"] = (
-                        item["score"][0] + price_premium_pct,
-                        item["score"][1],
-                        item["score"][2],
-                    )
-                selected = min(eligible, key=lambda item: item["score"])
-                execution_result = self._execute_spot_candidate(selected)
-                if execution_result is not None:
-                    results.append(execution_result)
+                if not spot_signal_seen:
+                    self._count("spot_no_signal_any_venue")
+            if len(spot_confirmed) >= min_venues:
+                eligible = []
+                for component, route_symbol, confirmed_signal in spot_confirmed:
+                    try:
+                        candidate = self._spot_candidate(
+                            symbol, spot_symbol, component, confirmed_signal
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Directional Spot sizing failed for %s on %s: %s",
+                            route_symbol, component.get("exchange_name"), exc,
+                        )
+                        continue
+                    if candidate is not None:
+                        eligible.append(candidate)
+                if not eligible:
+                    self._count("spot_confirmed_but_not_executable")
+                if eligible:
+                    execution_prices = [
+                        float(getattr(item["execution"], "estimated_execution_price", 0.0) or item["signal"].entry_price)
+                        for item in eligible
+                    ]
+                    reference_price = min(execution_prices)
+                    for item, execution_price in zip(eligible, execution_prices):
+                        price_premium_pct = max(0.0, (execution_price / reference_price - 1.0) * 100.0)
+                        item["score"] = (
+                            item["score"][0] + price_premium_pct,
+                            item["score"][1],
+                            item["score"][2],
+                        )
+                    selected = min(eligible, key=lambda item: item["score"])
+                    execution_result = self._execute_spot_candidate(selected)
+                    if execution_result is not None:
+                        results.append(execution_result)
                 if self._entries_halted():
                     break
                 continue
@@ -391,7 +436,7 @@ class DirectionalRunner:
             components = self.futures_candidates or (
                 self.components[DirectionalAction.FUTURES_SHORT],
             )
-            futures_eligible = []
+            futures_confirmed = []
             base = symbol.split("/", 1)[0]
             futures_symbol = routes.get(
                 DirectionalAction.FUTURES_SHORT, f"{base}/USDT:USDT"
@@ -407,31 +452,38 @@ class DirectionalRunner:
                     )
                     if signal is None:
                         self._count("futures_no_signal:" + eval_reason[:60])
-                    candidate = self._futures_candidate(
-                        symbol, futures_symbol, component, signal
-                    )
+                    elif signal.action == DirectionalAction.FUTURES_SHORT:
+                        futures_confirmed.append((component, route_symbol, signal))
                 except Exception as exc:
                     logger.warning("Directional Futures candidate evaluation failed for %s on %s: %s",
                                    route_symbol, component.get("exchange_name"), exc)
-                    continue
-                if candidate is not None:
-                    futures_eligible.append(candidate)
                 if self._entries_halted():
                     break
             if self._entries_halted():
                 break
-            min_venues = self.config.min_venues
-            if len(futures_eligible) < min_venues:
+            if len(futures_confirmed) >= min_venues:
+                futures_confirmed = self._newest_synchronized(futures_confirmed, min_venues)
+                if self._entries_halted():
+                    break
+            if len(futures_confirmed) < min_venues:
                 self._count("futures_insufficient_venues")
                 continue
-            newest_timestamp = max(
-                int(item["signal"].signal_timestamp_ms) for item in futures_eligible
-            )
-            futures_eligible = [
-                item for item in futures_eligible
-                if int(item["signal"].signal_timestamp_ms) == newest_timestamp
-            ]
-            if len(futures_eligible) < min_venues:
+            futures_eligible = []
+            for component, route_symbol, confirmed_signal in futures_confirmed:
+                try:
+                    candidate = self._futures_candidate(
+                        symbol, futures_symbol, component, confirmed_signal
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Directional Futures sizing failed for %s on %s: %s",
+                        route_symbol, component.get("exchange_name"), exc,
+                    )
+                    continue
+                if candidate is not None:
+                    futures_eligible.append(candidate)
+            if not futures_eligible:
+                self._count("futures_confirmed_but_not_executable")
                 continue
             selected = min(futures_eligible, key=lambda item: item["score"])
             execution_result = self._execute_futures_candidate(selected)

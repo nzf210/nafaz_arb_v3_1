@@ -11,6 +11,7 @@ from directional_emergency_close import emergency_close
 from directional_lifecycle import PositionState
 from directional_entry_recovery import resolve_unknown_entry
 from directional_order_records import record_close_order, record_unknown_entry
+from directional_entry_fill import await_entry_fill
 from directional_fees import extract_fee_usdt
 from directional_protection import ProtectionAdapter, ProtectionResult
 from directional_regime import DirectionalAction
@@ -41,6 +42,9 @@ class DirectionalOrderExecutor:
         protection_adapter: ProtectionAdapter,
         redis_client: Any,
         clock_ms=None,
+        entry_fill_wait_seconds: float = 0.0,
+        fill_poll_interval_seconds: float = 2.0,
+        sleeper=None,
     ):
         self.db_store = db_store
         self.position_manager = position_manager
@@ -49,6 +53,9 @@ class DirectionalOrderExecutor:
         self.protection_adapter = protection_adapter
         self.redis = redis_client
         self.clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self.entry_fill_wait_seconds = max(0.0, float(entry_fill_wait_seconds))
+        self.fill_poll_interval_seconds = max(0.05, float(fill_poll_interval_seconds))
+        self._sleep = sleeper or time.sleep
 
     def _halt(self, reason: str) -> None:
         current = self.redis.get("core:kill_switch_reason")
@@ -326,6 +333,10 @@ class DirectionalOrderExecutor:
                 "position %s exchange order %s", position_id, order.order_id,
             )
 
+        if order.status not in self.TERMINAL_ORDER_STATES:
+            order = await_entry_fill(
+                self, position_id, exchange, order, symbol, quantity
+            )
         if order.status not in self.TERMINAL_ORDER_STATES:
             cancel_error = None
             try:

@@ -211,12 +211,18 @@ class CCXTDirectionalMarketDataProvider:
         current_price = ticker.get("last") or ticker.get("close")
         if current_price is None or not math.isfinite(float(current_price)) or float(current_price) <= 0:
             raise ValueError("current ticker price is unavailable or invalid")
+        current_price = float(current_price)
+        # Anchor trailing levels to the live price. The newest swing can be on
+        # the wrong side of price and would otherwise tighten the stop through
+        # the market.
+        below = [level for level in lows if level < current_price]
+        above = [level for level in highs if level > current_price]
         return DirectionalPositionMarketSnapshot(
-            current_price=float(current_price),
+            current_price=current_price,
             regime=regime,
             atr_1h=float(atr_1h),
-            swing_low_1h=lows[-1] if lows else None,
-            swing_high_1h=highs[-1] if highs else None,
+            swing_low_1h=max(below) if below else None,
+            swing_high_1h=min(above) if above else None,
         )
 
 

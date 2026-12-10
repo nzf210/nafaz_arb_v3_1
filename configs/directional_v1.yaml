@@ -77,9 +77,17 @@ execution_5m:
   max_spread_pct: 0.2
   max_slippage_pct: 0.1
   min_depth_multiple: 2
-  market_urgency_threshold: 0.8
+  # 0.8 demanded a full-strength aligned candle (body >= 0.5% AND volume >=
+  # 1.2x) before taking liquidity, so almost every entry fell to a postOnly
+  # passive limit below the market on a breakout and could not fill. 0.5 still
+  # requires real momentum but lets confirmed breakouts take the ask.
+  market_urgency_threshold: 0.5
   funding_buffer_pct: 0.05
   passive_offset_ticks: 0
+  # Resting postOnly entries used to be cancelled immediately and could never
+  # fill. Poll for this long before cancelling and re-verifying.
+  entry_fill_wait_seconds: 20
+  entry_fill_poll_interval_seconds: 2
 
 runtime:
   scan_interval_seconds: 900

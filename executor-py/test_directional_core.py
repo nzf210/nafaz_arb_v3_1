@@ -52,6 +52,15 @@ def test_confirmed_swing_structure_and_validation():
     levels = find_confirmed_swings(candles, left_bars=1, right_bars=1)
     assert levels.swing_high == 15
     assert levels.swing_low == 6
+    # Anchored to a reference price, the levels must bracket that price: the
+    # nearest swing low below it and the nearest swing high above it. Picking
+    # the newest swing instead can place a LONG stop above entry.
+    anchored = find_confirmed_swings(candles, left_bars=1, right_bars=1, reference_price=10.5)
+    assert anchored.swing_low == 7
+    assert anchored.swing_high == 15
+
+    with pytest.raises(ValueError):
+        find_confirmed_swings(candles, left_bars=1, right_bars=1, reference_price=0)
     with pytest.raises(ValueError):
         find_confirmed_swings(candles, left_bars=0, right_bars=1)
 

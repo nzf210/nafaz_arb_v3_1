@@ -346,3 +346,50 @@ def _runner(signal, halted=False, accepted=True):
         },
     )
     return runner, spot_optimizer, perp_optimizer, spot_executor, perp_executor, provider
+
+
+def test_confirmation_survives_a_venue_that_cannot_size_or_fund():
+    """Two venues confirming the signal is the entry contract.
+
+    A venue that confirms the strategy but cannot size/fund the order must not
+    veto the entry on a healthy venue; previously sizing was part of the venue
+    count, so one empty balance blocked every Directional entry.
+    """
+    runner, _, _, spot_exec, _, _ = _runner(_signal_with_ts(1_700_000_000_000))
+    runner.spot_candidates = (
+        runner.spot_candidates[0],
+        {
+            "market_data_provider": FakeMarketProvider(_signal_with_ts(1_700_000_000_000)),
+            "exchange_name": "zbybit", "market_type": "spot",
+            "execution_optimizer": FakeOptimizer(True),
+            "order_executor": FakeExecutor(),
+        },
+    )
+
+    def snapshot(exchange, symbol, market_type):
+        if exchange == "zbybit":
+            return DirectionalRiskSnapshot(100, 2, 2, 0, 0)
+        return DirectionalRiskSnapshot(100, 2, 2, 50, 50)
+
+    runner.risk_snapshot_provider = SimpleNamespace(snapshot=snapshot)
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert spot_exec.calls and spot_exec.calls[0]["exchange"] == "okx"
+
+
+def test_newest_candle_group_needs_min_venues_but_behind_venue_does_not_veto():
+    """One venue lagging a candle must not block two venues confirming the same one."""
+    runner, _, _, spot_exec, _, _ = _runner(_signal_with_ts(1_700_000_000_000))
+    runner.spot_candidates = (
+        runner.spot_candidates[0],
+        runner.spot_candidates[1],
+        {
+            "market_data_provider": FakeMarketProvider(_signal_with_ts(1_700_000_900_000)),
+            "exchange_name": "zthird", "market_type": "spot",
+            "execution_optimizer": FakeOptimizer(True),
+            "order_executor": FakeExecutor(),
+        },
+    )
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert spot_exec.calls
