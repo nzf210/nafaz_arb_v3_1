@@ -13,6 +13,7 @@ from directional_targets import TargetPlan
 class FakeRedis:
     def __init__(self, halted=False):
         self.halted = halted
+        self.metrics = {}
 
     def get(self, key):
         return "true" if self.halted else "false"
@@ -20,6 +21,10 @@ class FakeRedis:
     def set(self, key, value):
         if key == "core:kill_switch":
             self.halted = str(value).lower() == "true"
+
+    def hincrby(self, key, field, amount):
+        self.metrics[field] = self.metrics.get(field, 0) + amount
+        return self.metrics[field]
 
 
 class FakeMarketProvider:
@@ -364,6 +369,8 @@ def test_spot_preflight_rejection_does_not_fall_back_to_another_venue():
     assert runner.scan_once() == []
     assert not selected_executor.calls
     assert not other_executor.calls
+    assert runner.redis.metrics["spot_rejected_preflight"] == 1
+    assert runner.redis.metrics["spot_rejected_preflight:live_price_moved"] == 1
 
 
 def test_futures_short_selects_best_eligible_venue_by_net_execution_cost():
@@ -461,6 +468,8 @@ def test_futures_live_preflight_rejection_does_not_fail_over():
     assert runner.scan_once() == []
     assert not selected_executor.calls
     assert not other_executor.calls
+    assert runner.redis.metrics["futures_rejected_preflight"] == 1
+    assert runner.redis.metrics["futures_rejected_preflight:live_book_stale"] == 1
 
 
 def test_runner_requires_two_spot_venues_on_the_same_signal_candle():

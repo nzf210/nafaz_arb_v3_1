@@ -147,6 +147,8 @@ class DirectionalRunner:
         )
         if not execution.plan.accepted:
             self._count("spot_rejected_execution_plan")
+            reason = str(getattr(execution.plan, "reason", "unknown"))[:60]
+            self._count("spot_rejected_execution_plan:" + reason)
             return None
         timestamp = getattr(signal, "signal_timestamp_ms", None)
         if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
@@ -183,7 +185,11 @@ class DirectionalRunner:
                 route_symbol, "BUY", candidate["size"].quantity, signal.entry_price
             )
             if not preflight.plan.accepted:
+                reason = str(getattr(preflight.plan, "reason", "unknown"))[:60]
+                self._count("spot_rejected_preflight")
+                self._count("spot_rejected_preflight:" + reason)
                 return None
+            self._count("spot_preflight_accepted")
             execution_plan = preflight.plan
         return candidate["component"]["order_executor"].execute(
             signal=signal, exchange=exchange_name, symbol=route_symbol,
@@ -245,6 +251,8 @@ class DirectionalRunner:
         )
         if not execution.plan.accepted:
             self._count("futures_rejected_execution_plan")
+            reason = str(getattr(execution.plan, "reason", "unknown"))[:60]
+            self._count("futures_rejected_execution_plan:" + reason)
             return None
         timestamp = getattr(signal, "signal_timestamp_ms", None)
         if timestamp is None or not math.isfinite(float(timestamp)) or float(timestamp) <= 0:
@@ -285,7 +293,11 @@ class DirectionalRunner:
                 route_symbol, "SELL", candidate["size"].quantity, signal.entry_price
             )
             if not preflight.plan.accepted:
+                reason = str(getattr(preflight.plan, "reason", "unknown"))[:60]
+                self._count("futures_rejected_preflight")
+                self._count("futures_rejected_preflight:" + reason)
                 return None
+            self._count("futures_preflight_accepted")
             execution_plan = preflight.plan
         timestamp = int(signal.signal_timestamp_ms)
         signal_id = _directional_signal_id(signal.action, route_symbol, timestamp)
