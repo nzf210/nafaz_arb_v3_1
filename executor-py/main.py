@@ -43,6 +43,36 @@ def _env_float(name: str, default: Optional[float] = None) -> Optional[float]:
     return float(val)
 
 
+def _preload_markets_with_retry(
+    client: Any, name: str, attempts: int = 3, base_delay_seconds: float = 1.0
+) -> bool:
+    """Load the CCXT market map, retrying transient startup failures.
+
+    A single failed preload leaves ``client.markets`` empty for the process
+    lifetime, which makes ``client.market(symbol)`` raise "markets not loaded"
+    and silently blocks every signal that reaches cost/constraint calculation.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            client.load_markets()
+            if attempt > 1:
+                logger.info("Preloaded markets for %s after %d attempts", name, attempt)
+            return True
+        except Exception as exc:
+            if attempt >= attempts:
+                logger.warning(
+                    "Failed to preload markets for %s after %d attempts: %s",
+                    name, attempts, exc,
+                )
+                return False
+            logger.warning(
+                "Market preload for %s failed (attempt %d/%d): %s; retrying",
+                name, attempt, attempts, exc,
+            )
+            time.sleep(base_delay_seconds * attempt)
+    return False
+
+
 def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) -> Dict[str, Any]:
     """Initialize ccxt exchange clients from ENV credentials (`OKX_*`, `BYBIT_*`, `MEXC_*`)."""
     import ccxt
@@ -105,10 +135,7 @@ def build_ccxt_exchanges(load_markets: bool = True, redis_client: Any = None) ->
             elif getattr(client, "sandbox", None) is not True:
                 raise RuntimeError(f"{name} sandbox state could not be verified; refusing Directional startup")
         if load_markets and hasattr(client, "load_markets"):
-            try:
-                client.load_markets()
-            except Exception as exc:
-                logger.warning("Failed to preload markets for %s: %s", name, exc)
+            _preload_markets_with_retry(client, name)
         install_shared_rate_limiter(client, redis_client, name)
         exchanges[name] = client
     return exchanges

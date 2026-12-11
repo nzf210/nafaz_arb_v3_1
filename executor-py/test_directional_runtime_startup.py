@@ -367,6 +367,85 @@ def test_main_stops_directional_workers_on_keyboard_interrupt(
     assert telegram_bots[0].directional_runtime is runtime
 
 
+def test_build_ccxt_exchanges_retries_transient_market_preload_failure(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, params):
+            self.params = params
+            self.sandbox = False
+            self.markets = {}
+
+        def set_sandbox_mode(self, enabled):
+            self.sandbox = enabled
+
+        def load_markets(self):
+            calls.append(1)
+            if len(calls) % 2 == 1:
+                raise RuntimeError("context deadline exceeded")
+            self.markets = {"BTC/USDT": {"active": True}}
+
+    fake_ccxt = SimpleNamespace(okx=FakeClient, bybit=FakeClient, mexc=FakeClient)
+    monkeypatch.setitem(sys.modules, "ccxt", fake_ccxt)
+    monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.setenv("OKX_API_KEY", "key")
+    monkeypatch.setenv("OKX_API_SECRET", "secret")
+    monkeypatch.setenv("OKX_PASSPHRASE", "pass")
+    monkeypatch.delenv("BYBIT_API_KEY", raising=False)
+    monkeypatch.delenv("BYBIT_API_SECRET", raising=False)
+    monkeypatch.setenv("MEXC_API_KEY", "mexc-key")
+    monkeypatch.setenv("MEXC_API_SECRET", "mexc-secret")
+    monkeypatch.setattr(main.time, "sleep", lambda _seconds: None)
+
+    exchanges = main.build_ccxt_exchanges(load_markets=True)
+
+    assert set(exchanges) == {"okx", "mexc"}
+    # Each exchange fails once, then succeeds on the retry.
+    assert len(calls) == 4
+    assert all(client.markets for client in exchanges.values())
+
+
+def test_build_ccxt_exchanges_continues_after_market_preload_retries_exhausted(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, params):
+            self.params = params
+            self.sandbox = False
+            self.markets = {}
+
+        def set_sandbox_mode(self, enabled):
+            self.sandbox = enabled
+
+        def load_markets(self):
+            calls.append(1)
+            raise RuntimeError("network down")
+
+    fake_ccxt = SimpleNamespace(okx=FakeClient, bybit=FakeClient, mexc=FakeClient)
+    monkeypatch.setitem(sys.modules, "ccxt", fake_ccxt)
+    monkeypatch.setenv("CEX_SANDBOX", "true")
+    monkeypatch.setenv("OKX_API_KEY", "key")
+    monkeypatch.setenv("OKX_API_SECRET", "secret")
+    monkeypatch.setenv("OKX_PASSPHRASE", "pass")
+    monkeypatch.delenv("BYBIT_API_KEY", raising=False)
+    monkeypatch.delenv("BYBIT_API_SECRET", raising=False)
+    monkeypatch.setenv("MEXC_API_KEY", "mexc-key")
+    monkeypatch.setenv("MEXC_API_SECRET", "mexc-secret")
+    monkeypatch.setattr(main.time, "sleep", lambda _seconds: None)
+
+    exchanges = main.build_ccxt_exchanges(load_markets=True)
+
+    # Startup stays degraded-but-alive instead of crashing the whole runtime.
+    assert set(exchanges) == {"okx", "mexc"}
+    assert len(calls) == 6  # 3 attempts per exchange
+
+
 def test_directional_runtime_auto_futures_requires_two_connected_cexs(monkeypatch):
     monkeypatch.setattr(main, "load_directional_config", lambda *a, **k: {
         "enabled": True,

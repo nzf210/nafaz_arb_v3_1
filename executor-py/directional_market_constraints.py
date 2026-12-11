@@ -1,6 +1,7 @@
 """CCXT market precision/minimum/cost constraints; unsupported precision fails closed."""
 
 import math
+import threading
 from typing import Any, Dict, Mapping
 
 from directional_runner import DirectionalMarketConstraints
@@ -20,6 +21,24 @@ class CCXTMarketConstraintsProvider:
         self.exchanges = dict(exchanges)
         self.max_slippage_pct = max_slippage_pct
         self.funding_buffer_pct = funding_buffer_pct
+        self._market_load_locks: Dict[int, threading.Lock] = {}
+
+    def _ensure_markets_loaded(self, exchange: Any) -> None:
+        """Recover a client whose startup market preload failed.
+
+        ``ccxt.market()`` raises "markets not loaded" when the map is empty and
+        does not retry, so reload once under a per-client lock before use.
+        """
+        if getattr(exchange, "markets", None):
+            return
+        loader = getattr(exchange, "load_markets", None)
+        if not callable(loader):
+            return
+        lock = self._market_load_locks.setdefault(id(exchange), threading.Lock())
+        with lock:
+            if getattr(exchange, "markets", None):
+                return
+            loader()
 
     def cost_per_base_unit(
         self, exchange_name: str, symbol: str, market_type: str, entry_price: float
@@ -37,6 +56,7 @@ class CCXTMarketConstraintsProvider:
             raise RuntimeError(f"market client missing for {(exchange_name, market_type)}")
         if not math.isfinite(entry_price) or entry_price <= 0:
             raise ValueError("entry_price must be finite and > 0")
+        self._ensure_markets_loaded(exchange)
         market = exchange.market(symbol)
         if not market or market.get("active") is False:
             raise RuntimeError(f"market is unavailable: {symbol}")

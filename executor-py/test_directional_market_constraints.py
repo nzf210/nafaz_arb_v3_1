@@ -53,6 +53,65 @@ def test_linear_perpetual_requires_linear_swap_and_contract_size():
     assert result.base_minimum_quantity == pytest.approx(0.001)
 
 
+def test_constraints_reloads_markets_when_preload_was_empty():
+    market = {
+        "active": True, "spot": True, "precision": {"amount": 3, "price": 2},
+        "limits": {"amount": {"min": 0.001}, "cost": {"min": 5}},
+        "taker": 0.001,
+    }
+
+    class RecoveringExchange(FakeExchange):
+        def __init__(self):
+            super().__init__(market)
+            self.markets = {}
+            self.load_calls = 0
+
+        def load_markets(self):
+            self.load_calls += 1
+            self.markets = {"BTC/USDT": market}
+
+        def market(self, symbol):
+            if not self.markets:
+                raise RuntimeError("okx markets not loaded")
+            return self.markets[symbol]
+
+    exchange = RecoveringExchange()
+    provider = CCXTMarketConstraintsProvider(
+        {("okx", "spot"): exchange}, max_slippage_pct=0.1, funding_buffer_pct=0
+    )
+
+    result = provider.constraints("okx", "BTC/USDT", "spot", 100)
+
+    assert exchange.load_calls == 1
+    assert result.quantity_step == pytest.approx(0.001)
+
+
+def test_constraints_does_not_reload_when_markets_present():
+    market = {
+        "active": True, "spot": True, "precision": {"amount": 3, "price": 2},
+        "limits": {"amount": {"min": 0.001}, "cost": {"min": 5}},
+        "taker": 0.001,
+    }
+
+    class ReadyExchange(FakeExchange):
+        def __init__(self):
+            super().__init__(market)
+            self.markets = {"BTC/USDT": market}
+            self.load_calls = 0
+
+        def load_markets(self):
+            self.load_calls += 1
+
+    exchange = ReadyExchange()
+    provider = CCXTMarketConstraintsProvider(
+        {("okx", "spot"): exchange}, max_slippage_pct=0.1, funding_buffer_pct=0
+    )
+
+    provider.constraints("okx", "BTC/USDT", "spot", 100)
+
+    assert exchange.load_calls == 0
+
+
 def test_unsupported_precision_mode_fails_closed():
     exchange = FakeExchange({
         "active": True, "spot": True, "precision": {"amount": 3, "price": 2},
