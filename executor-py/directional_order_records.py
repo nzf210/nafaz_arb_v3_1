@@ -44,10 +44,12 @@ def record_close_order(executor, position_id: str, exchange: str, symbol: str, s
         )
         return False
 
-def record_unknown_entry(executor, position_id: str, exchange: str, symbol: str, side: str,
-                         quantity: float, client_order_id: str, order_type: str, error: str) -> None:
+def _record_entry_failure(
+    executor, position_id: str, exchange: str, symbol: str, side: str,
+    quantity: float, client_order_id: str, order_type: str, error: str, status: str,
+) -> bool:
     try:
-        executor.db_store.upsert_directional_order({
+        return bool(executor.db_store.upsert_directional_order({
             "position_id": position_id,
             "exchange": exchange,
             "exchange_order_id": None,
@@ -59,11 +61,35 @@ def record_unknown_entry(executor, position_id: str, exchange: str, symbol: str,
             "filled_qty": 0,
             "reduce_only": False,
             "trigger_price": None,
-            "status": "SUBMISSION_UNKNOWN",
+            "status": status,
             "raw_response": {"error": error, "symbol": symbol},
-        })
+        }))
     except Exception as exc:
         logger.exception(
-            "failed to persist unknown directional ENTRY order %s for position %s: %s",
-            client_order_id, position_id, exc,
+            "failed to persist %s directional ENTRY order %s for position %s: %s",
+            status, client_order_id, position_id, exc,
         )
+        return False
+
+
+def record_unknown_entry(executor, position_id: str, exchange: str, symbol: str, side: str,
+                         quantity: float, client_order_id: str, order_type: str, error: str) -> None:
+    _record_entry_failure(
+        executor, position_id, exchange, symbol, side, quantity,
+        client_order_id, order_type, error, status="SUBMISSION_UNKNOWN",
+    )
+
+
+def record_rejected_entry(executor, position_id: str, exchange: str, symbol: str, side: str,
+                          quantity: float, client_order_id: str, order_type: str,
+                          error: str) -> bool:
+    """Persist a venue-refused entry as ``rejected`` so it is never retried.
+
+    ``load_unresolved_directional_entry_orders`` treats ``rejected`` as
+    terminal, so a definitive refusal cannot keep the reconciliation loop
+    marking the entry unresolved.
+    """
+    return _record_entry_failure(
+        executor, position_id, exchange, symbol, side, quantity,
+        client_order_id, order_type, error, status="rejected",
+    )

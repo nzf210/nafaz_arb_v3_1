@@ -75,6 +75,29 @@ class DirectionalReconciler:
             self.redis.set("core:kill_switch", "false")
             self.redis.set("core:kill_switch_reason", "")
 
+    def _kill_switch_reason_text(self) -> str:
+        reason = self.redis.get("core:kill_switch_reason")
+        if isinstance(reason, bytes):
+            reason = reason.decode("utf-8")
+        return str(reason or "")
+
+    def _clear_stale_execution_halt(self, reason_before_cycle: str) -> None:
+        """Resume entries after an execution halt whose cause is gone.
+
+        Called only from the clean-reconciliation branch, so no unresolved
+        entry order and no drifted/unprotected position remains. The halt must
+        predate this cycle, otherwise a halt raised concurrently by the
+        execution thread would be cleared before it could protect anything.
+        Only execution-owned reasons are eligible.
+        """
+        current = self._kill_switch_reason_text()
+        if not current.startswith("auto:directional_execution:"):
+            return
+        if current != reason_before_cycle:
+            return
+        self.redis.set("core:kill_switch", "false")
+        self.redis.set("core:kill_switch_reason", "")
+
     def _resolve_unresolved_entries(self, issues: List[ReconciliationIssue]) -> List[Dict[str, Any]]:
         """Attempt exchange-backed resolution of SUBMISSION_UNKNOWN entries.
 
@@ -109,6 +132,7 @@ class DirectionalReconciler:
 
     def reconcile(self) -> List[ReconciliationIssue]:
         issues: List[ReconciliationIssue] = []
+        halt_reason_before_cycle = self._kill_switch_reason_text()
         positions = self.db_store.load_open_directional_positions()
         for order in self._resolve_unresolved_entries(issues):
             issues.append(ReconciliationIssue(
@@ -205,4 +229,5 @@ class DirectionalReconciler:
             issues.extend(persistence_issues)
         else:
             self._clear_own_halt()
+            self._clear_stale_execution_halt(halt_reason_before_cycle)
         return issues

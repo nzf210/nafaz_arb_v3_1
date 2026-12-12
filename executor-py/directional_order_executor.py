@@ -11,6 +11,8 @@ from directional_emergency_close import emergency_close
 from directional_lifecycle import PositionState
 from directional_entry_recovery import resolve_unknown_entry
 from directional_order_records import record_close_order, record_unknown_entry
+from directional_order_rejection import finalize_rejected_entry
+from directional_rejection import is_definitive_rejection
 from directional_entry_fill import await_entry_fill
 from directional_fees import extract_fee_usdt
 from directional_protection import ProtectionAdapter, ProtectionResult
@@ -313,6 +315,11 @@ class DirectionalOrderExecutor:
                 symbol, order_side, quantity, execution_plan, client_order_id
             )
         except Exception as exc:
+            if is_definitive_rejection(exc):
+                return finalize_rejected_entry(
+                    self, position_id, exchange, symbol, order_side, quantity,
+                    client_order_id, execution_plan.order_type, str(exc),
+                )
             self._record_unknown_entry(
                 position_id, exchange, symbol, order_side, quantity,
                 client_order_id, execution_plan.order_type, str(exc),
