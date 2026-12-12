@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Dict, Mapping, Tuple
 
 from directional_account_risk import (
@@ -81,6 +82,58 @@ class DirectionalRuntime:
         self.stop_event.set()
         for thread in self.threads:
             thread.join(join_timeout)
+
+
+def build_unresolved_entry_resolver(
+    routes: Mapping[Tuple[str, str], Any],
+    db_store: Any,
+    position_manager: Any,
+    risk_manager: Any,
+    redis_client: Any,
+):
+    """Build the reconciler callback that settles SUBMISSION_UNKNOWN entries.
+
+    Order rows store neither symbol nor market_type, so read both from the
+    position. Missing metadata leaves the adapter unavailable, which keeps
+    resolution fail-closed unless the stored venue error is a definitive
+    refusal.
+    """
+
+    def resolve_unresolved_entry_callback(order_record: dict) -> str:
+        enriched = dict(order_record)
+        exchange = str(enriched.get("exchange") or "")
+        market_type = ""
+        try:
+            position = position_manager._load_position(
+                str(enriched.get("position_id") or "")
+            )
+            exchange = str(position.get("exchange") or exchange)
+            market_type = str(position.get("market_type") or "")
+            enriched["symbol"] = position.get("symbol")
+        except Exception:
+            logger.warning(
+                "cannot load position %s for entry resolution",
+                enriched.get("position_id"), exc_info=True,
+            )
+        adapter = None
+        if exchange and market_type:
+            try:
+                adapter = CCXTDirectionalOrderAdapter(
+                    routes.get((exchange, market_type)), market_type,
+                )
+            except Exception:
+                adapter = None
+        executor = SimpleNamespace(
+            order_adapter=adapter,
+            db_store=db_store,
+            position_manager=position_manager,
+            risk_manager=risk_manager,
+            redis=redis_client,
+            _halt=lambda reason: None,
+        )
+        return resolve_unknown_entry(executor, enriched)
+
+    return resolve_unresolved_entry_callback
 
 
 def build_directional_runtime(
@@ -432,45 +485,9 @@ def build_directional_runtime(
     )
     # SUBMISSION_UNKNOWN resolution is wired through a per-position adapter
     # lookup; the reconciler consults it before reporting unresolved entries.
-    # Order rows carry no symbol/market_type, so read both from the position.
-    # Missing metadata leaves the adapter unavailable, which keeps resolution
-    # fail-closed unless the stored venue error is a definitive refusal.
-    def resolve_unresolved_entry_callback(order_record: dict) -> str:
-        enriched = dict(order_record)
-        exchange = str(enriched.get("exchange") or "")
-        market_type = ""
-        try:
-            position = position_manager._load_position(
-                str(enriched.get("position_id") or "")
-            )
-            exchange = str(position.get("exchange") or exchange)
-            market_type = str(position.get("market_type") or "")
-            enriched["symbol"] = position.get("symbol")
-        except Exception:
-            logger.warning(
-                "cannot load position %s for entry resolution",
-                enriched.get("position_id"), exc_info=True,
-            )
-        adapter = None
-        if exchange and market_type:
-            try:
-                adapter = CCXTDirectionalOrderAdapter(
-                    routes.get((exchange, market_type)), market_type,
-                )
-            except Exception:
-                adapter = None
-
-        class _ExecutorShim:
-            order_adapter = adapter
-            db_store = db_store
-            position_manager = position_manager
-            risk_manager = risk_manager
-            redis = redis_client
-            _halt = staticmethod(lambda reason: None)
-
-        return resolve_unknown_entry(_ExecutorShim(), enriched)
-
-    reconciler.resolve_unresolved_entry_callback = resolve_unresolved_entry_callback
+    reconciler.resolve_unresolved_entry_callback = build_unresolved_entry_resolver(
+        routes, db_store, position_manager, risk_manager, redis_client,
+    )
     recovery = DirectionalRecovery(reconciler, db_store)
     configured_scan_interval = float(cfg["runtime"]["scan_interval_seconds"])
     candidate_poll_interval = float(cfg["runtime"].get("candidate_poll_interval_seconds", 30.0))

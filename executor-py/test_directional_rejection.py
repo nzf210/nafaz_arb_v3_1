@@ -13,6 +13,7 @@ from directional_rejection import (
     is_definitive_rejection_text,
     order_record_is_definitive_rejection,
 )
+from directional_runtime import build_unresolved_entry_resolver
 from directional_regime import DirectionalAction, MarketRegime
 from directional_targets import TargetPlan
 
@@ -408,3 +409,35 @@ def test_reconciliation_stays_halted_when_the_resolver_raises():
     assert len(unresolved) == 1
     assert "resolution outcome=RESOLVER_ERROR" in unresolved[0].details
     assert redis.get("core:kill_switch") == "true"
+
+
+# --- runtime resolver factory ---------------------------------------------
+
+
+def _runtime_resolver(store, redis=None, exchange=None):
+    return build_unresolved_entry_resolver(
+        {("okx", "linear_perpetual"): exchange or SimpleNamespace()},
+        store,
+        DirectionalPositionManager(store),
+        FakeRiskManager(),
+        redis or FakeRedis(),
+    )
+
+
+def test_runtime_resolver_settles_definitive_rejection_from_position_metadata():
+    # Order rows have no symbol/market_type; the resolver must read them from
+    # the position and must not raise a scope error while doing so.
+    store = _emergency_store()
+    outcome = _runtime_resolver(store)(_persisted_unknown_record(OKX_PERMISSION_ERROR))
+    assert outcome == "RESOLVED_REJECTED"
+    assert store.positions["pos-1"]["status"] == "CLOSED"
+    assert store.orders[0]["status"] == "rejected"
+
+
+def test_runtime_resolver_keeps_ambiguous_without_a_position_metadata():
+    store = FakeStore()
+    outcome = _runtime_resolver(store)(
+        _persisted_unknown_record("request timed out after submission")
+    )
+    assert outcome == "UNRESOLVED"
+    assert store.orders == []
