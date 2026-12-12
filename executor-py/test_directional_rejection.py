@@ -189,16 +189,24 @@ def test_ambiguous_submission_failure_still_halts_fail_closed():
 # --- recovery -------------------------------------------------------------
 
 
-def _emergency_store():
-    store = FakeStore()
-    store.positions["pos-1"] = {
+def _phantom_position():
+    return {
         "position_id": "pos-1",
+        "exchange": "okx",
+        "market_type": "linear_perpetual",
+        "symbol": "LINK/USDT:USDT",
+        "side": "SHORT",
         "status": "EMERGENCY_EXIT",
         "quantity": 0.0,
         "reserved_risk_usdt": 0.2,
         "risk_budget_usdt": 1.0,
         "notional_usdt": 0.0,
     }
+
+
+def _emergency_store():
+    store = FakeStore()
+    store.positions["pos-1"] = _phantom_position()
     return store
 
 
@@ -334,17 +342,7 @@ def test_reconciliation_does_not_clear_a_halt_raised_mid_cycle():
 
 def test_reconciliation_keeps_execution_halt_while_an_order_is_unresolved():
     store = ReconcileStore([_persisted_unknown_record("request timed out")])
-    store.positions["pos-1"] = {
-        "position_id": "pos-1",
-        "exchange": "okx",
-        "symbol": "LINK/USDT:USDT",
-        "side": "SHORT",
-        "status": "EMERGENCY_EXIT",
-        "quantity": 0.0,
-        "reserved_risk_usdt": 0.2,
-        "risk_budget_usdt": 1.0,
-        "notional_usdt": 0.0,
-    }
+    store.positions["pos-1"] = _phantom_position()
     redis = FakeRedis()
     redis.set("core:kill_switch", "true")
     redis.set(
@@ -357,6 +355,56 @@ def test_reconciliation_keeps_execution_halt_while_an_order_is_unresolved():
         _recovery_executor(store, halts), record
     )
     issues = reconciler.reconcile()
-    assert any(issue.issue_type == "ENTRY_ORDER_UNRESOLVED" for issue in issues)
+    unresolved = [
+        issue for issue in issues if issue.issue_type == "ENTRY_ORDER_UNRESOLVED"
+    ]
+    assert len(unresolved) == 1
+    # Proves the resolver on the reconciler actually ran; a duplicate issue or
+    # a silently ignored callback would fail here.
+    assert "resolution outcome=UNRESOLVED" in unresolved[0].details
     assert redis.get("core:kill_switch") == "true"
     assert redis.get("core:kill_switch_reason").startswith("auto:directional_execution:")
+
+
+def test_reconciliation_resolves_production_phantom_and_clears_execution_halt():
+    store = ReconcileStore([_persisted_unknown_record(OKX_PERMISSION_ERROR)])
+    store.positions["pos-1"] = _phantom_position()
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    redis.set(
+        "core:kill_switch_reason",
+        "auto:directional_execution:entry_submission_uncertain:" + OKX_PERMISSION_ERROR,
+    )
+    reconciler = _reconciler(store, redis)
+    reconciler.resolve_unresolved_entry_callback = lambda record: resolve_unknown_entry(
+        _recovery_executor(store, []), record
+    )
+    assert reconciler.reconcile() == []
+    assert store.positions["pos-1"]["status"] == "CLOSED"
+    assert store.orders[0]["status"] == "rejected"
+    assert redis.get("core:kill_switch") == "false"
+    assert redis.get("core:kill_switch_reason") == ""
+
+
+def test_reconciliation_stays_halted_when_the_resolver_raises():
+    store = ReconcileStore([_persisted_unknown_record(OKX_PERMISSION_ERROR)])
+    store.positions["pos-1"] = _phantom_position()
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    redis.set(
+        "core:kill_switch_reason",
+        "auto:directional_execution:entry_submission_uncertain:" + OKX_PERMISSION_ERROR,
+    )
+    reconciler = _reconciler(store, redis)
+
+    def _boom(_record):
+        raise RuntimeError("exchange lookup exploded")
+
+    reconciler.resolve_unresolved_entry_callback = _boom
+    issues = reconciler.reconcile()
+    unresolved = [
+        issue for issue in issues if issue.issue_type == "ENTRY_ORDER_UNRESOLVED"
+    ]
+    assert len(unresolved) == 1
+    assert "resolution outcome=RESOLVER_ERROR" in unresolved[0].details
+    assert redis.get("core:kill_switch") == "true"

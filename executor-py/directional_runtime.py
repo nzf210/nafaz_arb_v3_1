@@ -432,11 +432,34 @@ def build_directional_runtime(
     )
     # SUBMISSION_UNKNOWN resolution is wired through a per-position adapter
     # lookup; the reconciler consults it before reporting unresolved entries.
+    # Order rows carry no symbol/market_type, so read both from the position.
+    # Missing metadata leaves the adapter unavailable, which keeps resolution
+    # fail-closed unless the stored venue error is a definitive refusal.
     def resolve_unresolved_entry_callback(order_record: dict) -> str:
-        adapter = CCXTDirectionalOrderAdapter(
-            routes.get((str(order_record.get("exchange")), str(order_record.get("market_type")))),
-            str(order_record.get("market_type")),
-        )
+        enriched = dict(order_record)
+        exchange = str(enriched.get("exchange") or "")
+        market_type = ""
+        try:
+            position = position_manager._load_position(
+                str(enriched.get("position_id") or "")
+            )
+            exchange = str(position.get("exchange") or exchange)
+            market_type = str(position.get("market_type") or "")
+            enriched["symbol"] = position.get("symbol")
+        except Exception:
+            logger.warning(
+                "cannot load position %s for entry resolution",
+                enriched.get("position_id"), exc_info=True,
+            )
+        adapter = None
+        if exchange and market_type:
+            try:
+                adapter = CCXTDirectionalOrderAdapter(
+                    routes.get((exchange, market_type)), market_type,
+                )
+            except Exception:
+                adapter = None
+
         class _ExecutorShim:
             order_adapter = adapter
             db_store = db_store
@@ -444,7 +467,8 @@ def build_directional_runtime(
             risk_manager = risk_manager
             redis = redis_client
             _halt = staticmethod(lambda reason: None)
-        return resolve_unknown_entry(_ExecutorShim(), order_record)
+
+        return resolve_unknown_entry(_ExecutorShim(), enriched)
 
     reconciler.resolve_unresolved_entry_callback = resolve_unresolved_entry_callback
     recovery = DirectionalRecovery(reconciler, db_store)

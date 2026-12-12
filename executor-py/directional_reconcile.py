@@ -1,10 +1,13 @@
 """Fail-closed reconciliation of durable directional positions and exchange state."""
 
 from dataclasses import dataclass
+import logging
 import math
 from typing import Any, Dict, List, Protocol, Sequence
 
 from directional_protection import NormalizedProtectiveOrder, verify_protective_order
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -104,7 +107,11 @@ class DirectionalReconciler:
         Resolved orders are removed from the unresolved list; orders that stay
         unresolved are reported as issues so the fail-closed state is kept.
         """
-        resolver = getattr(self.db_store, "resolve_unresolved_entry_callback", None)
+        # The runtime wires the resolver onto the reconciler; keep the
+        # db_store fallback for older embeddings.
+        resolver = getattr(self, "resolve_unresolved_entry_callback", None)
+        if not callable(resolver):
+            resolver = getattr(self.db_store, "resolve_unresolved_entry_callback", None)
         if not callable(resolver):
             unresolved = []
             if hasattr(self.db_store, "load_unresolved_directional_entry_orders"):
@@ -119,7 +126,14 @@ class DirectionalReconciler:
             return unresolved
         remaining = []
         for order in self.db_store.load_unresolved_directional_entry_orders():
-            outcome = resolver(order)
+            try:
+                outcome = resolver(order)
+            except Exception:
+                logger.exception(
+                    "directional entry resolution failed for client_order_id=%s",
+                    order.get("client_order_id"),
+                )
+                outcome = "RESOLVER_ERROR"
             if outcome != "RESOLVED_FILLED" and outcome != "RESOLVED_REJECTED":
                 remaining.append(order)
                 issues.append(ReconciliationIssue(
@@ -134,13 +148,7 @@ class DirectionalReconciler:
         issues: List[ReconciliationIssue] = []
         halt_reason_before_cycle = self._kill_switch_reason_text()
         positions = self.db_store.load_open_directional_positions()
-        for order in self._resolve_unresolved_entries(issues):
-            issues.append(ReconciliationIssue(
-                str(order.get("position_id") or "unknown"),
-                "ENTRY_ORDER_UNRESOLVED",
-                f"exchange={order.get('exchange')}, symbol={order.get('symbol')}, "
-                f"order_id={order.get('exchange_order_id')}, status={order.get('status')}",
-            ))
+        self._resolve_unresolved_entries(issues)
         for position in positions:
             position_id = str(position["position_id"])
             exchange = str(position["exchange"])
