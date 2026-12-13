@@ -254,3 +254,158 @@ def test_partial_tp1_does_not_double_count_fees_or_pnl():
     assert abs(store.position["exit_fee_usdt"] - 0.01) < 1e-9
     # gross for 0.5 @ 109 from 100 = 4.5, minus 0.01 fee
     assert abs(store.position["realized_pnl_usdt"] - (4.5 - 0.01)) < 1e-9
+
+
+# --- emergency-exit accounting (production MEXC payloads) -------------------
+
+# Real fetch_order payload stored by the executor for a MEXC SOL/USDT:USDT
+# emergency exit on 2026-12-12: 1 contract of 0.1 SOL, closed at 57.3.
+MEXC_EMERGENCY_ORDER = {
+    "id": "886801329077776384",
+    "fee": {"cost": 0.004584, "currency": "USDT"},
+    "fees": [{"cost": 0.004584, "currency": "USDT"}],
+    "cost": 5.73,
+    "info": {
+        "vol": 1, "side": 2, "price": 57.3, "state": 3, "symbol": "SOL_USDT",
+        "dealVol": 1, "orderId": "886801329077776384", "dealAvgPrice": 57.3,
+        "profit": -0.002,
+    },
+    "side": "buy", "type": None, "price": 57.3, "amount": 1.0, "filled": 1.0,
+    "status": "closed", "symbol": "SOL/USDT:USDT", "average": 57.3,
+    "remaining": 0.0, "reduceOnly": None,
+}
+
+
+class FakeLinearOrderAdapter:
+    market_type = "linear_perpetual"
+
+    def __init__(self, order, flat=True):
+        self.order = order
+        self.flat = flat
+        self.calls = []
+
+    def _order_amount_to_base(self, symbol, amount):
+        return amount * 0.1
+
+    def _normalize_side(self, order, info, side_hint=None):
+        return "buy"
+
+    def close_position(self, symbol, side, quantity, pre_entry_base_balance=None):
+        self.calls.append((symbol, side, quantity))
+        return dict(self.order), self.flat
+
+
+def _linear_emergency_manager(order, flat=True, funding_value=0.0, quantity=0.1):
+    store = FakeStore("EMERGENCY_EXIT", quantity)
+    store.position.update({
+        "symbol": "SOL/USDT:USDT", "exchange": "mexc", "side": "SHORT",
+        "market_type": "linear_perpetual", "opened_at_ms": 1_000_000,
+        "protection_status": "FAILED", "entry_price": 57.28,
+        "realized_pnl_usdt": None,
+    })
+    position_manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    redis = FakeRedis()
+    manager = DirectionalExitManager(
+        store, position_manager, FakeRisk(), FakeLinearOrderAdapter(order, flat),
+        FakeProtection(), redis,
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        clock_ms=lambda: 123000000000,
+        funding_provider=lambda position, opened, closed: funding_value,
+    )
+    return manager, store, redis
+
+
+def test_emergency_exit_records_pnl_event_from_real_mexc_payload():
+    manager, store, redis = _linear_emergency_manager(dict(MEXC_EMERGENCY_ORDER))
+    result = manager.retry_emergency_exit("p1")
+    assert result.status == "CLOSED"
+    assert len(store.pnl_events) == 1
+    event = store.pnl_events[0]
+    assert event["exchange_order_id"] == "886801329077776384"
+    # short 0.1 SOL from 57.28 to 57.3 => -0.002 gross, 0.004584 fee
+    assert abs(event["gross_pnl_usdt"] - (-0.002)) < 1e-9
+    assert event["pnl_status"] == "VERIFIED"
+    assert abs(store.position["realized_pnl_usdt"] - (-0.006584)) < 1e-9
+    assert store.position["last_exit_price"] == 57.3
+    # The emergency path itself halts fail-closed; nothing was flagged about PnL.
+    assert redis.get("core:kill_switch_reason") == "auto:directional_exit:emergency_exit_recovery_retry"
+
+
+def test_emergency_exit_reads_venue_specific_average_price():
+    order = dict(MEXC_EMERGENCY_ORDER)
+    order.pop("average")
+    manager, store, redis = _linear_emergency_manager(order)
+    result = manager.retry_emergency_exit("p1")
+    assert result.status == "CLOSED"
+    assert store.position["last_exit_price"] == 57.3
+    assert len(store.pnl_events) == 1
+    assert store.pnl_events[0]["pnl_status"] == "VERIFIED"
+
+
+def test_emergency_exit_infers_quantity_when_venue_omits_fill_details():
+    order = dict(MEXC_EMERGENCY_ORDER)
+    order["filled"] = 0.0
+    order["remaining"] = 1.0
+    manager, store, redis = _linear_emergency_manager(order)
+    result = manager.retry_emergency_exit("p1")
+    assert result.status == "CLOSED"
+    assert len(store.pnl_events) == 1
+    event = store.pnl_events[0]
+    # Exchange confirmed flat, so the tracked 0.1 SOL is the closed quantity,
+    # but an inferred fill can never be reported as VERIFIED.
+    assert abs(event["gross_pnl_usdt"] - (-0.002)) < 1e-9
+    assert event["pnl_status"] == "ESTIMATED"
+    assert abs(store.position["realized_pnl_usdt"] - (-0.006584)) < 1e-9
+    assert store.position["pnl_status"] == "ESTIMATED"
+    # A recorded estimate is not itself a PnL failure.
+    assert redis.get("core:kill_switch_reason") == "auto:directional_exit:emergency_exit_recovery_retry"
+
+
+def test_emergency_exit_without_price_records_explicit_pnl_gap_event():
+    order = dict(MEXC_EMERGENCY_ORDER)
+    for field in ("average", "price"):
+        order.pop(field)
+    order["info"] = {k: v for k, v in order["info"].items()
+                     if k not in ("dealAvgPrice", "avgPrice", "price")}
+    manager, store, redis = _linear_emergency_manager(order)
+    result = manager.retry_emergency_exit("p1")
+    assert result.status == "CLOSED"
+    assert store.pnl_events == []
+    assert store.position["pnl_status"] == "INCOMPLETE"
+    assert store.position["realized_pnl_usdt"] is None
+    gap = [payload for kind, payload in store.events if kind == "EMERGENCY_CLOSE_PNL_UNAVAILABLE"]
+    assert len(gap) == 1
+    assert gap[0]["pnl_status"] == "INCOMPLETE"
+    assert gap[0]["quantity_inferred"] is False
+
+
+def test_pnl_event_is_never_verified_without_an_exit_price():
+    manager, store = _manager_with_funding(0.0, market_type="spot")
+    redis = manager.redis
+    raw = {"id": "exit-9", "fee": {"cost": 0.01, "currency": "USDT"}}
+    recorded = manager._record_pnl_event(store.position, "exit-9", None, 1.0, raw)
+    assert recorded is True
+    assert store.pnl_events[-1]["pnl_status"] == "INCOMPLETE"
+    assert store.pnl_events[-1]["gross_pnl_usdt"] == 0.0
+    assert redis.get("core:kill_switch") == "true"
+    assert redis.get("core:kill_switch_reason") == "auto:directional_exit:directional_pnl_exit_price_unverified"
+
+
+def test_pnl_event_falls_back_to_venue_price_when_normalized_average_is_missing():
+    manager, store = _manager_with_funding(0.0, market_type="spot")
+    redis = manager.redis
+    raw = {
+        "id": "exit-10",
+        "fee": {"cost": 0.01, "currency": "USDT"},
+        "info": {"dealAvgPrice": "89.5", "price": "90"},
+    }
+    # The normalized order object lost ``average``; the venue payload did not.
+    recorded = manager._record_pnl_event(store.position, "exit-10", None, 1.0, raw)
+    assert recorded is True
+    event = store.pnl_events[-1]
+    assert event["pnl_status"] == "VERIFIED"
+    # LONG from 100 closed at 89.5 => -10.5 gross
+    assert abs(event["gross_pnl_usdt"] - (-10.5)) < 1e-9
+    assert redis.get("core:kill_switch") is None
+
+
