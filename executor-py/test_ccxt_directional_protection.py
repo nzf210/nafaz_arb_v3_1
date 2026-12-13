@@ -1,6 +1,7 @@
 import pytest
 
 from ccxt_directional_protection import CCXTTriggerProtectionAdapter
+from directional_protection import verify_protective_order
 
 
 class FakeCCXTExchange:
@@ -77,6 +78,73 @@ def test_cancel_stop_order_requires_terminal_cancel_confirmation():
     assert not CCXTTriggerProtectionAdapter(
         CancelExchange("open"), "linear_perpetual"
     ).cancel_stop_order("stop-1", "BTC/USDT:USDT")
+
+
+def _ccxt_like_exchange(exchange_id, order):
+    """Mimics ccxt 4.5.x: triggerPrice is advertised, reduceOnly never is."""
+
+    class CcxtLike(FakeCCXTExchange):
+        id = exchange_id
+
+        def feature_value(self, symbol, method, feature):
+            return True if feature == "triggerPrice" else None
+
+    return CcxtLike(order=order)
+
+
+@pytest.mark.parametrize("exchange_id", ["okx", "mexc"])
+def test_linear_stop_places_on_exchanges_that_omit_reduce_only_feature(exchange_id):
+    exchange = _ccxt_like_exchange(exchange_id, {
+        "id": "stop-real", "symbol": "BTC/USDT:USDT", "type": "market",
+        "side": "sell", "amount": 10, "triggerPrice": 49000, "status": "open",
+    })
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    order = adapter.place_stop_market("BTC/USDT:USDT", "sell", 0.01, 49000, True, "cid-real")
+    assert exchange.created[5]["reduceOnly"] is True
+    assert order.order_id == "stop-real"
+    assert order.reduce_only is True
+
+
+def test_explicit_ccxt_reduce_only_denial_is_respected():
+    class Denied(FakeCCXTExchange):
+        id = "mexc"
+
+        def feature_value(self, symbol, method, feature):
+            return False if feature == "reduceOnly" else True
+
+    adapter = CCXTTriggerProtectionAdapter(Denied(), "linear_perpetual")
+    with pytest.raises(RuntimeError, match="reduceOnly support"):
+        adapter.place_stop_market("BTC/USDT:USDT", "sell", 0.01, 49000, True, "cid-denied")
+
+
+def test_linear_stop_still_fails_closed_for_unverified_exchange():
+    exchange = _ccxt_like_exchange("unknownvenue", {
+        "id": "stop-x", "symbol": "BTC/USDT:USDT", "type": "market",
+        "side": "sell", "amount": 10, "triggerPrice": 49000, "status": "open",
+    })
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    with pytest.raises(RuntimeError, match="reduceOnly support"):
+        adapter.place_stop_market("BTC/USDT:USDT", "sell", 0.01, 49000, True, "cid-x")
+
+
+def test_mexc_close_side_code_counts_as_reduce_only_on_fetch():
+    class MexcFetch(FakeCCXTExchange):
+        id = "mexc"
+
+        def feature_value(self, symbol, method, feature):
+            return feature == "triggerPrice"
+
+    exchange = MexcFetch(order={
+        "id": "stop-close", "symbol": "BTC/USDT:USDT", "type": "market",
+        "side": 2, "amount": 10, "triggerPrice": 49000, "status": "open",
+    })
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    fetched = adapter.fetch_stop_order("stop-close", "BTC/USDT:USDT")
+    assert fetched.reduce_only is True
+    verified, reason = verify_protective_order(
+        fetched, "SHORT", 0.01, 49000, price_tolerance=0.0
+    )
+    assert verified, reason
 
 
 def test_mexc_numeric_protective_order_side_is_normalized():

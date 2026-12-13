@@ -6,6 +6,19 @@ from typing import Any, Dict, Optional
 from directional_protection import NormalizedProtectiveOrder
 
 
+# ccxt does not advertise ``reduceOnly`` as a createOrder feature for every
+# exchange even when the exchange supports close-only trigger orders and ccxt
+# maps the parameter natively. Verified against ccxt 4.5.94:
+#   * okx  -> params.reduceOnly is forwarded on trigger/algo orders
+#   * mexc -> reduceOnly selects the close-short/close-long side codes (2/4)
+# Anything not listed here keeps failing closed until it is verified.
+REDUCE_ONLY_LINEAR_PERPETUAL_SUPPORTED = frozenset({"okx", "mexc"})
+
+# MEXC contract order side codes: 1 open long, 2 close short, 3 open short,
+# 4 close long. Only 2 and 4 are close-only.
+_MEXC_CLOSE_ONLY_SIDES = frozenset({2, 4})
+
+
 class CCXTTriggerProtectionAdapter:
     def __init__(
         self,
@@ -22,14 +35,19 @@ class CCXTTriggerProtectionAdapter:
         self.market_type = market_type
         self.extra_params = dict(extra_params or {})
 
-    def _supports(self, symbol: str, feature: str) -> bool:
+    def _feature_state(self, symbol: str, feature: str) -> Optional[bool]:
+        """True/False when ccxt declares the feature, None when it is unknown."""
         checker = getattr(self.exchange, "feature_value", None)
-        if callable(checker):
-            try:
-                return checker(symbol, "createOrder", feature) is True
-            except Exception:
-                return False
-        return False
+        if not callable(checker):
+            return None
+        try:
+            value = checker(symbol, "createOrder", feature)
+        except Exception:
+            return None
+        return value if isinstance(value, bool) else None
+
+    def _supports(self, symbol: str, feature: str) -> bool:
+        return self._feature_state(symbol, feature) is True
 
     @staticmethod
     def _as_bool(value: Any) -> bool:
@@ -38,6 +56,34 @@ class CCXTTriggerProtectionAdapter:
         if isinstance(value, (int, float)):
             return value == 1
         return str(value or "").strip().lower() in ("true", "1", "yes")
+
+    @property
+    def _exchange_id(self) -> str:
+        return str(getattr(self.exchange, "id", "") or "").strip().lower()
+
+    def _supports_reduce_only(self, symbol: str) -> bool:
+        declared = self._feature_state(symbol, "reduceOnly")
+        if declared is not None:
+            return declared
+        return self._exchange_id in REDUCE_ONLY_LINEAR_PERPETUAL_SUPPORTED
+
+    def _reduce_only_flag(self, order: Dict[str, Any], info: Dict[str, Any],
+                          hint: bool = False) -> bool:
+        raw = order.get("reduceOnly")
+        if raw is None:
+            raw = info.get("reduceOnly")
+        if self._as_bool(raw) or hint:
+            return True
+        if self.market_type == "linear_perpetual" and self._exchange_id == "mexc":
+            for candidate in (order.get("side"), info.get("side")):
+                if isinstance(candidate, bool):
+                    continue
+                try:
+                    if int(candidate) in _MEXC_CLOSE_ONLY_SIDES:
+                        return True
+                except (TypeError, ValueError):
+                    continue
+        return False
 
     def _normalize_side(self, order: Dict[str, Any], info: Dict[str, Any],
                         side_hint: Optional[str] = None) -> str:
@@ -66,7 +112,8 @@ class CCXTTriggerProtectionAdapter:
         raise ValueError("exchange returned an unrecognized protective order side")
 
     def _normalize(self, order: Dict[str, Any], symbol: str,
-                   side_hint: Optional[str] = None) -> NormalizedProtectiveOrder:
+                   side_hint: Optional[str] = None,
+                   reduce_only_hint: bool = False) -> NormalizedProtectiveOrder:
         if not isinstance(order, dict):
             raise ValueError("exchange returned a non-object order")
         info = order.get("info") if isinstance(order.get("info"), dict) else {}
@@ -101,10 +148,7 @@ class CCXTTriggerProtectionAdapter:
             if contract_size <= 0:
                 raise ValueError("invalid contract size for protective order fill")
             filled_quantity *= contract_size
-        reduce_only = order.get("reduceOnly")
-        if reduce_only is None:
-            reduce_only = info.get("reduceOnly", False)
-        reduce_only = self._as_bool(reduce_only)
+        reduce_only = self._reduce_only_flag(order, info, reduce_only_hint)
         if self.market_type == "spot":
             # Cash spot cannot open a short position; a sell stop is close-only.
             reduce_only = side == "sell"
@@ -142,7 +186,7 @@ class CCXTTriggerProtectionAdapter:
             raise RuntimeError("exchange does not declare CCXT triggerPrice support for this market")
         amount = quantity
         if self.market_type == "linear_perpetual":
-            if not reduce_only or not self._supports(symbol, "reduceOnly"):
+            if not reduce_only or not self._supports_reduce_only(symbol):
                 raise RuntimeError("linear perpetual protective stop requires reduceOnly support")
             market = self.exchange.market(symbol)
             contract_size = float(market.get("contractSize") or 0)
@@ -169,7 +213,12 @@ class CCXTTriggerProtectionAdapter:
                 params.pop("tdMode", None)
             params.pop("reduceOnly", None)
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
-        return self._normalize(order, symbol, side_hint=side)
+        # We explicitly requested a close-only order, so the placement response
+        # is close-only even when the venue omits a reduceOnly flag.
+        return self._normalize(
+            order, symbol, side_hint=side,
+            reduce_only_hint=self.market_type == "linear_perpetual",
+        )
 
     def fetch_stop_order(self, order_id: str, symbol: str) -> NormalizedProtectiveOrder:
         order = self.exchange.fetch_order(order_id, symbol)
