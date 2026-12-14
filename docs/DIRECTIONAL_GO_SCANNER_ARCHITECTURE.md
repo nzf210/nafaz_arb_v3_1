@@ -126,7 +126,7 @@ universes and per-symbol route overrides are rejected by the enabled runtime.
 | OHLCV snapshot pool | 60 seconds |
 | Hedge route orderbooks | Existing fast polling; do not weaken Hedge freshness |
 | Additional orderbooks for Hedge-selected Directional assets | 10 seconds |
-| Shared Redis orderbook publication | 5 seconds; 15-second TTL |
+| Shared Redis orderbook publication | 5 seconds; 60-second TTL (producer discards above 45 seconds) |
 | Go Directional candidate scan | 2 seconds by default |
 | Python Directional evaluation loop | 60 seconds configured; candidate polling may be sooner |
 
@@ -155,6 +155,27 @@ price. Immediately before entry, the selected CEX is queried again for current
 5M candles and orderbook. The preflight re-runs the configured spread,
 slippage, depth, and urgency rules. If it fails, Directional rejects the
 attempt and does not try a second CEX for the same signal.
+
+Two execution-side behaviours are explicit operator knobs, both defaulted to
+the previous behaviour:
+
+- `execution_5m.entry_liquidity_mode` (`passive` | `market`). `passive` takes
+  liquidity only when the 5M urgency score clears `market_urgency_threshold`
+  and otherwise rests a postOnly limit at the near touch. Production never
+  filled under `passive`: the entry rested away from the market on a breakout
+  and was cancelled after the fill window. `market` takes the touch whenever
+  the spread, slippage, and depth guards pass; the urgency score is still
+  computed and reported.
+- `execution_5m.max_orderbook_age_ms` bounds how old the shared scanner book
+  may be before the plan is rejected (default 15000; the producer republishes
+  every 5 seconds).
+
+A preflight read failure is not a strategy rejection. When the preflight
+cannot obtain venue data (`execution_data_unavailable`, for example MEXC
+rate-limit code 510), the executor keeps the plan that already passed the
+identical guards on the shared snapshot and records
+`<market>_preflight_data_unavailable_fallback`. Hard preflight rejects
+(spread, slippage, depth, chase distance) still block the entry.
 
 The current implementation's fee and market-constraint values remain sourced
 from the configured exchange market metadata and fee configuration. Fee

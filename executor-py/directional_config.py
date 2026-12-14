@@ -119,6 +119,21 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(allow_bias, bool):
         raise ValueError("regime.allow_bias_without_alignment must be a boolean")
     config["regime"]["allow_bias_without_alignment"] = allow_bias
+    execution_5m = config.get("execution_5m", {})
+    liquidity_mode = execution_5m.get("entry_liquidity_mode", "passive")
+    if liquidity_mode not in ("passive", "market"):
+        raise ValueError("execution_5m.entry_liquidity_mode must be passive or market")
+    execution_5m["entry_liquidity_mode"] = liquidity_mode
+    book_age_ms = execution_5m.get("max_orderbook_age_ms", 15_000)
+    if (
+        isinstance(book_age_ms, bool)
+        or not isinstance(book_age_ms, int)
+        or not 1_000 <= book_age_ms <= 60_000
+    ):
+        raise ValueError(
+            "execution_5m.max_orderbook_age_ms must be an integer between 1000 and 60000"
+        )
+    execution_5m["max_orderbook_age_ms"] = book_age_ms
     tp1_fraction = config.get("take_profit", {}).get("tp1_fraction")
     if tp1_fraction is not None and (
         isinstance(tp1_fraction, bool) or not isinstance(tp1_fraction, (int, float))

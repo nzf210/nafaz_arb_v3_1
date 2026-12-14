@@ -186,11 +186,22 @@ class DirectionalRunner:
             )
             if not preflight.plan.accepted:
                 reason = str(getattr(preflight.plan, "reason", "unknown"))[:60]
-                self._count("spot_rejected_preflight")
-                self._count("spot_rejected_preflight:" + reason)
-                return None
-            self._count("spot_preflight_accepted")
-            execution_plan = preflight.plan
+                if reason.startswith("execution_data_unavailable"):
+                    # The preflight only re-reads live venue data; the candidate
+                    # already passed the identical spread, slippage, depth and
+                    # chase guards on the shared snapshot. A transient venue
+                    # data error (for example MEXC rate-limit code 510) must
+                    # not drop an otherwise executable entry, so keep the
+                    # already-validated plan and record the fallback.
+                    self._count("spot_preflight_data_unavailable_fallback")
+                    self._count("spot_preflight_data_unavailable_fallback:" + reason)
+                else:
+                    self._count("spot_rejected_preflight")
+                    self._count("spot_rejected_preflight:" + reason)
+                    return None
+            else:
+                self._count("spot_preflight_accepted")
+                execution_plan = preflight.plan
         return candidate["component"]["order_executor"].execute(
             signal=signal, exchange=exchange_name, symbol=route_symbol,
             quantity=candidate["size"].quantity * candidate["constraints"].contract_multiplier,
@@ -294,11 +305,19 @@ class DirectionalRunner:
             )
             if not preflight.plan.accepted:
                 reason = str(getattr(preflight.plan, "reason", "unknown"))[:60]
-                self._count("futures_rejected_preflight")
-                self._count("futures_rejected_preflight:" + reason)
-                return None
-            self._count("futures_preflight_accepted")
-            execution_plan = preflight.plan
+                if reason.startswith("execution_data_unavailable"):
+                    # Same rule as spot: a transient read failure keeps the
+                    # plan that already passed every guard on the shared
+                    # snapshot, while hard rejects below still block.
+                    self._count("futures_preflight_data_unavailable_fallback")
+                    self._count("futures_preflight_data_unavailable_fallback:" + reason)
+                else:
+                    self._count("futures_rejected_preflight")
+                    self._count("futures_rejected_preflight:" + reason)
+                    return None
+            else:
+                self._count("futures_preflight_accepted")
+                execution_plan = preflight.plan
         timestamp = int(signal.signal_timestamp_ms)
         signal_id = _directional_signal_id(signal.action, route_symbol, timestamp)
         return component["order_executor"].execute(

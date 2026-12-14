@@ -52,6 +52,45 @@ def test_execution_rejects_invalid_side_and_urgency():
         choose_execution_plan("BUY", 1, book, CONFIG, 1.1)
 
 
+def test_market_liquidity_mode_takes_the_touch_even_with_weak_urgency():
+    book = ExecutionBook(99.9, 100.1, 10, 10, 0.05)
+    taking = ExecutionConfig(
+        max_spread_pct=0.2, max_slippage_pct=0.15, min_depth_multiple=2,
+        market_urgency_threshold=0.8, tick_size=0.1,
+        entry_liquidity_mode="market",
+    )
+    plan = choose_execution_plan("SELL", 1, book, taking, urgency=0.05)
+    assert plan.accepted and plan.order_type == "MARKET"
+    assert plan.reason == "liquidity_mode_market" and plan.limit_price is None
+
+
+def test_market_liquidity_mode_still_enforces_cost_and_depth_guards():
+    taking = ExecutionConfig(
+        max_spread_pct=0.2, max_slippage_pct=0.15, min_depth_multiple=2,
+        market_urgency_threshold=0.8, tick_size=0.1,
+        entry_liquidity_mode="market",
+    )
+    wide = choose_execution_plan(
+        "BUY", 1, ExecutionBook(99, 101, 10, 10, 0.05), taking, 0.05
+    )
+    thin = choose_execution_plan(
+        "BUY", 1, ExecutionBook(99.9, 100.1, 10, 0.2, 0.05), taking, 0.05
+    )
+    assert not wide.accepted and wide.reason == "spread_above_limit"
+    assert not thin.accepted and thin.reason == "insufficient_depth"
+
+
+def test_unknown_liquidity_mode_is_rejected():
+    book = ExecutionBook(99.9, 100.1, 10, 10, 0.05)
+    bad = ExecutionConfig(
+        max_spread_pct=0.2, max_slippage_pct=0.15, min_depth_multiple=2,
+        market_urgency_threshold=0.8, tick_size=0.1,
+        entry_liquidity_mode="aggressive",
+    )
+    with pytest.raises(ValueError, match="invalid execution book or configuration"):
+        choose_execution_plan("BUY", 1, book, bad, 0.2)
+
+
 
 def test_execution_book_estimates_side_specific_depth_and_slippage():
     orderbook = {

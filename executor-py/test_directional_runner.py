@@ -426,6 +426,52 @@ def test_futures_short_selects_best_eligible_venue_by_net_execution_cost():
     assert not okx["order_executor"].calls
 
 
+def test_spot_preflight_data_outage_keeps_the_validated_plan():
+    runner, *_ = _runner(_signal())
+    selected_executor = FakeExecutor()
+
+    class AcceptedOptimizer(FakeOptimizer):
+        def plan(self, symbol, side, quantity, entry_reference):
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=True, side=side, order_type="MARKET",
+                    limit_price=None, reason="shared_snapshot_accepted",
+                ),
+                spread_pct=0.01, estimated_slippage_pct=0.01,
+                available_depth_quote_usdt=1000,
+            )
+
+    class DataOutagePreflight:
+        def plan(self, symbol, side, quantity, entry_reference):
+            return SimpleNamespace(
+                plan=SimpleNamespace(
+                    accepted=False, side=side,
+                    reason='execution_data_unavailable:mexc {"success":false,"code":510}',
+                )
+            )
+
+    runner.spot_candidates = (
+        {
+            "market_data_provider": FakeMarketProvider(_signal()),
+            "exchange_name": "okx", "market_type": "spot",
+            "execution_optimizer": AcceptedOptimizer(),
+            "execution_preflight_optimizer": DataOutagePreflight(),
+            "order_executor": selected_executor,
+        },
+        {
+            "market_data_provider": FakeMarketProvider(_signal()),
+            "exchange_name": "zbybit", "market_type": "spot",
+            "execution_optimizer": AcceptedOptimizer(),
+            "execution_preflight_optimizer": DataOutagePreflight(),
+            "order_executor": selected_executor,
+        },
+    )
+    runner.scan_once()
+    assert len(selected_executor.calls) == 1
+    assert runner.redis.metrics.get("spot_preflight_accepted", 0) == 0
+    assert runner.redis.metrics["spot_preflight_data_unavailable_fallback"] == 1
+
+
 def test_futures_live_preflight_rejection_does_not_fail_over():
     runner, *_ = _runner(_signal(DirectionalAction.FUTURES_SHORT))
 

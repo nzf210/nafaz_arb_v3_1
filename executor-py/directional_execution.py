@@ -22,6 +22,13 @@ class ExecutionConfig:
     market_urgency_threshold: float
     tick_size: float
     passive_offset_ticks: int = 0
+    # "passive" keeps the original behaviour (take liquidity only when the 5M
+    # urgency score clears market_urgency_threshold, otherwise rest a postOnly
+    # limit at the touch). "market" always takes liquidity once the spread,
+    # slippage, and depth guards pass. Production produced zero fills with the
+    # passive default: a breakout entry rested at the near touch and was
+    # cancelled 20s later without trading.
+    entry_liquidity_mode: str = "passive"
 
 
 @dataclass(frozen=True)
@@ -112,6 +119,7 @@ def choose_execution_plan(
         or not 0 <= config.market_urgency_threshold <= 1
         or config.tick_size <= 0 or config.passive_offset_ticks < 0
         or not 0 <= urgency <= 1
+        or config.entry_liquidity_mode not in ("passive", "market")
     ):
         raise ValueError("invalid execution book or configuration")
 
@@ -124,6 +132,9 @@ def choose_execution_plan(
         return ExecutionPlan(False, "NONE", direction, quantity, None, "slippage_above_limit")
     if available_depth < quantity * config.min_depth_multiple:
         return ExecutionPlan(False, "NONE", direction, quantity, None, "insufficient_depth")
+
+    if config.entry_liquidity_mode == "market":
+        return ExecutionPlan(True, "MARKET", direction, quantity, None, "liquidity_mode_market")
 
     if urgency >= config.market_urgency_threshold:
         return ExecutionPlan(True, "MARKET", direction, quantity, None, "urgency_market")

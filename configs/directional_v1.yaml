@@ -106,6 +106,19 @@ execution_5m:
   # to 0.35 after zero fills in production: weaker-but-aligned 5m momentum now
   # takes liquidity instead of resting a passive order that expires unfilled.
   market_urgency_threshold: 0.35
+  # Production never filled an entry: a passive postOnly limit rested at the
+  # near touch on a breakout and was cancelled 20s later. Real snapshots show
+  # 7/8 validated signals are 5M-aligned, but an aligned-yet-moderate candle
+  # scores below market_urgency_threshold and fell into that passive path.
+  # "market" always takes liquidity once spread/slippage/depth guards pass;
+  # "passive" keeps the original urgency-gated behaviour.
+  entry_liquidity_mode: market
+  # The shared scanner book is republished every 5s (60s TTL) and the executor
+  # used to demand <= 15s, so three missed publishes rejected an entry with
+  # "shared scanner orderbook is stale". 30s tolerates six misses while staying
+  # inside the producer's own 45s max book age; the spread/slippage/depth
+  # guards still validate the book itself.
+  max_orderbook_age_ms: 30000
   funding_buffer_pct: 0.05
   passive_offset_ticks: 0
   # Resting postOnly entries used to be cancelled immediately and could never

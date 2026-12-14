@@ -47,10 +47,32 @@ def test_execution_optimizer_fails_closed_when_market_data_is_unavailable():
         BrokenExchange(),
         ExecutionUrgencyConfig(3, 0.2, 1.2, 1.0),
         ExecutionConfig(0.5, 0.5, 2, 0.8, 0.1),
+        sleep=lambda _: None,
     )
     result = optimizer.plan("BTC/USDT", "BUY", 1, 100)
     assert not result.plan.accepted
     assert result.plan.reason.startswith("execution_data_unavailable")
+
+
+def test_execution_optimizer_retries_a_transient_data_error():
+    class FlakyExchange(FakeExchange):
+        calls = 0
+
+        def fetch_ohlcv(self, symbol, timeframe, limit):
+            FlakyExchange.calls += 1
+            if FlakyExchange.calls == 1:
+                raise RuntimeError('mexc {"success":false,"code":510}')
+            return super().fetch_ohlcv(symbol, timeframe, limit)
+
+    optimizer = CCXTExecutionOptimizer(
+        FlakyExchange(),
+        ExecutionUrgencyConfig(3, 0.2, 1.2, 1.0),
+        ExecutionConfig(0.5, 0.5, 2, 0.8, 0.1),
+        sleep=lambda _: None,
+    )
+    result = optimizer.plan("BTC/USDT", "BUY", 1, 100)
+    assert FlakyExchange.calls == 2
+    assert result.plan.accepted
 
 
 

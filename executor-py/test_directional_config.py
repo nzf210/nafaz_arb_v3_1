@@ -133,6 +133,29 @@ def test_bias_fallback_is_an_explicit_boolean():
             validate_directional_config(config)
 
 
+def test_entry_liquidity_mode_and_orderbook_age_are_validated():
+    config = _valid_config()
+    config["execution_5m"]["entry_liquidity_mode"] = "market"
+    config["execution_5m"]["max_orderbook_age_ms"] = 30_000
+    validated = validate_directional_config(config)
+    assert validated["execution_5m"]["entry_liquidity_mode"] == "market"
+    assert validated["execution_5m"]["max_orderbook_age_ms"] == 30_000
+    config = _valid_config()
+    validated = validate_directional_config(config)
+    assert validated["execution_5m"]["entry_liquidity_mode"] == "passive"
+    assert validated["execution_5m"]["max_orderbook_age_ms"] == 15_000
+    for bad in ("aggressive", "MARKET", 1, None):
+        config = _valid_config()
+        config["execution_5m"]["entry_liquidity_mode"] = bad
+        with pytest.raises(ValueError, match="entry_liquidity_mode"):
+            validate_directional_config(config)
+    for bad in (0, 999, 60_001, True, "30000"):
+        config = _valid_config()
+        config["execution_5m"]["max_orderbook_age_ms"] = bad
+        with pytest.raises(ValueError, match="max_orderbook_age_ms"):
+            validate_directional_config(config)
+
+
 def test_enabled_config_requires_valid_futures_margin_buffer():
     config = _valid_config()
     config["risk"]["futures_margin_buffer_pct"] = None

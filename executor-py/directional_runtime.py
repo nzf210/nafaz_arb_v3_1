@@ -283,11 +283,12 @@ def build_directional_runtime(
                 market_urgency_threshold=float(urgency_cfg["market_urgency_threshold"]),
                 tick_size=market_constraints.price_tick_size,
                 passive_offset_ticks=int(urgency_cfg.get("passive_offset_ticks", 0)),
+                entry_liquidity_mode=str(urgency_cfg.get("entry_liquidity_mode", "passive")),
             )
 
         shared_market_data = RedisDirectionalExecutionMarketData(
             client, redis_client, exchange_name, market_type,
-            max_orderbook_age_ms=15_000,
+            max_orderbook_age_ms=int(urgency_cfg.get("max_orderbook_age_ms", 15_000)),
         )
         optimizer = CCXTExecutionOptimizer(
             shared_market_data, urgency, execution_config_for,
