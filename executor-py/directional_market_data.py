@@ -11,7 +11,7 @@ from directional_indicators import (
     confirmed_swing_levels, normalize_closed_ohlcv, validate_closed_candle_freshness, volume_ratio,
 )
 from directional_regime import (
-    DirectionalAction, RegimeThresholds, action_for_regime, classify_market_regime,
+    DirectionalAction, RegimeThresholds, classify_market_regime, resolve_entry_action,
 )
 
 
@@ -27,6 +27,8 @@ class DirectionalMarketDataConfig:
     stop_buffer_atr: float
     cost_per_unit_usdt: float
     minimum_net_reward_risk: float
+    structure_break_tolerance_pct: float = 0.0
+    allow_bias_without_alignment: bool = False
     candle_limit_4h: int = 120
     candle_limit_1h: int = 120
     candle_limit_15m: int = 120
@@ -43,6 +45,7 @@ class DirectionalMarketDataConfig:
         numeric_values = (
             self.minimum_volume_ratio_15m, self.stop_buffer_atr,
             self.cost_per_unit_usdt, self.minimum_net_reward_risk,
+            self.structure_break_tolerance_pct,
         )
         if not all(math.isfinite(value) for value in numeric_values):
             raise ValueError("directional market-data thresholds must be finite")
@@ -50,6 +53,10 @@ class DirectionalMarketDataConfig:
             raise ValueError("volume confirmation configuration is invalid")
         if self.stop_buffer_atr <= 0 or self.cost_per_unit_usdt < 0 or self.minimum_net_reward_risk <= 0:
             raise ValueError("stop, cost, or reward/risk configuration is invalid")
+        if not 0 <= self.structure_break_tolerance_pct <= 5:
+            raise ValueError("structure break tolerance must be between 0 and 5 percent")
+        if not isinstance(self.allow_bias_without_alignment, bool):
+            raise ValueError("allow_bias_without_alignment must be a boolean")
         if min(self.candle_limit_4h, self.candle_limit_1h, self.candle_limit_15m) < 10:
             raise ValueError("candle limits must be >= 10")
         if self.swing_left_bars < 1 or self.swing_right_bars < 1:
@@ -117,7 +124,9 @@ class CCXTDirectionalMarketDataProvider:
                 self.config.slope_lookback,
             )
             regime = classify_market_regime(metrics_4h, self.regime_thresholds)
-            action = action_for_regime(regime)
+            action = resolve_entry_action(
+                regime, metrics_4h, self.config.allow_bias_without_alignment
+            )
             if action == DirectionalAction.NO_ENTRY:
                 return SignalEvaluation(None, f"regime_blocks_entry:{regime.value}")
 
@@ -170,6 +179,8 @@ class CCXTDirectionalMarketDataProvider:
                 ),
                 minimum_net_reward_risk=self.config.minimum_net_reward_risk,
                 signal_timestamp_ms=int(candles_15m[-1][0]),
+                structure_break_tolerance_pct=self.config.structure_break_tolerance_pct,
+                allow_bias_without_alignment=self.config.allow_bias_without_alignment,
             )
         except Exception as exc:
             return SignalEvaluation(None, f"market_data_unavailable_or_invalid:{exc}")

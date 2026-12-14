@@ -136,8 +136,10 @@ execution. Each candidate must also have explicit per-venue
 This synchronized-signal requirement is a strategy-correctness and execution
 safety check, not a second Hedge eligibility decision. A single-venue market
 can be analyzed but cannot independently satisfy the current multi-venue
-entry confirmation. The template uses `spot_long: auto` and
-`futures_short: auto`.
+entry confirmation. It can be relaxed only through the explicit
+`min_venues: 1` single-venue opt-out in `configs/directional_v1.yaml`; that
+disables cross-venue confirmation and is never an implicit fallback. The
+template uses `spot_long: auto` and `futures_short: auto`.
 
 With `universe_mode: hedge_shared`, Python derives base assets and canonical
 Spot/Futures symbols only from the current active pool published for Hedge

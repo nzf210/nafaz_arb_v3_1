@@ -261,6 +261,8 @@ def _market_data_config(settings: DiagnosticSettings) -> DirectionalMarketDataCo
         stop_buffer_atr=settings.stop_buffer_atr,
         cost_per_unit_usdt=0.0,
         minimum_net_reward_risk=settings.minimum_net_reward_risk,
+        structure_break_tolerance_pct=settings.structure_break_tolerance_pct,
+        allow_bias_without_alignment=settings.allow_bias_without_alignment,
         candle_limit_4h=settings.candle_limit_4h,
         candle_limit_1h=settings.candle_limit_1h,
         candle_limit_15m=settings.candle_limit_15m,

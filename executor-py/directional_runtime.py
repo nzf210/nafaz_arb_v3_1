@@ -222,6 +222,12 @@ def build_directional_runtime(
         stop_buffer_atr=float(cfg["stop"]["buffer_atr"]),
         cost_per_unit_usdt=0.0,
         minimum_net_reward_risk=float(cfg["take_profit"]["minimum_net_reward_risk"]),
+        structure_break_tolerance_pct=float(
+            cfg["entry"].get("structure_break_tolerance_pct", 0.0)
+        ),
+        allow_bias_without_alignment=bool(
+            regime_cfg.get("allow_bias_without_alignment", False)
+        ),
         candle_limit_4h=int(indicators["candle_limit_4h"]),
         candle_limit_1h=int(indicators["candle_limit_1h"]),
         candle_limit_15m=int(indicators["candle_limit_15m"]),

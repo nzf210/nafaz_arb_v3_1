@@ -58,3 +58,29 @@ def test_directional_engine_blocks_missing_entry_and_unprofitable_targets():
     assert no_break.signal is None and no_break.reason.startswith("entry_not_confirmed")
     assert no_target.signal is None
     assert no_target.reason == "no_structure_target_meets_net_reward_risk"
+
+
+def _sideways_metrics():
+    # close is not stacked above both EMAs and ADX is below the sideways cap,
+    # so the strict classifier returns SIDEWAYS while the EMA fast/slow bias is
+    # still bullish.
+    return RegimeMetrics(100, 101, 99, 10, 1, 0.1)
+
+
+def test_bias_fallback_is_off_by_default():
+    result = _evaluate(_sideways_metrics())
+    assert result.signal is None and result.reason.startswith("regime_blocks_entry")
+
+
+def test_bias_fallback_allows_sideways_entry_when_explicitly_enabled():
+    result = _evaluate(_sideways_metrics(), allow_bias_without_alignment=True)
+    assert result.reason == "signal_validated"
+    assert result.signal is not None
+    assert result.signal.action == DirectionalAction.SPOT_LONG
+
+
+def test_bias_fallback_never_overrides_extreme_volatility():
+    extreme = RegimeMetrics(110, 108, 100, 35, 9, 0.5)
+    result = _evaluate(extreme, allow_bias_without_alignment=True)
+    assert result.signal is None
+    assert result.reason == "regime_blocks_entry:EXTREME_VOLATILITY"

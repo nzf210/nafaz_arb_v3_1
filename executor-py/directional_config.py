@@ -55,9 +55,13 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if universe_mode != "hedge_shared":
         raise ValueError("universe_mode must be hedge_shared; configured symbol universes are disabled")
     config["universe_mode"] = "hedge_shared"
+    # 2 keeps the documented cross-venue confirmation contract. 1 is an
+    # explicit operator opt-out for single-venue operation (for example when
+    # only one connected CEX actually serves a market type); it must never be
+    # an accidental default, so anything below 1 is still rejected.
     min_venues = config.get("min_venues", 2)
-    if isinstance(min_venues, bool) or not isinstance(min_venues, int) or min_venues < 2:
-        raise ValueError("min_venues must be an integer >= 2 for cross-venue confirmation")
+    if isinstance(min_venues, bool) or not isinstance(min_venues, int) or min_venues < 1:
+        raise ValueError("min_venues must be an integer >= 1")
     config["min_venues"] = min_venues
     symbols = config.get("symbols", [])
     if not isinstance(symbols, list) or any(not str(s).strip() for s in symbols):
@@ -101,6 +105,20 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
         <= config["regime"]["adx_strong_min"]
     ):
         raise ValueError("ADX thresholds must satisfy sideways < weak <= strong")
+    tolerance = config.get("entry", {}).get("structure_break_tolerance_pct", 0.0)
+    if (
+        isinstance(tolerance, bool)
+        or not isinstance(tolerance, (int, float))
+        or not math.isfinite(tolerance)
+        or not 0 <= tolerance <= 5
+    ):
+        raise ValueError(
+            "entry.structure_break_tolerance_pct must be a finite number between 0 and 5"
+        )
+    allow_bias = config["regime"].get("allow_bias_without_alignment", False)
+    if not isinstance(allow_bias, bool):
+        raise ValueError("regime.allow_bias_without_alignment must be a boolean")
+    config["regime"]["allow_bias_without_alignment"] = allow_bias
     tp1_fraction = config.get("take_profit", {}).get("tp1_fraction")
     if tp1_fraction is not None and (
         isinstance(tp1_fraction, bool) or not isinstance(tp1_fraction, (int, float))

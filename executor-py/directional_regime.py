@@ -99,3 +99,33 @@ def action_for_regime(regime: MarketRegime) -> DirectionalAction:
     if regime in (MarketRegime.BEARISH_STRONG, MarketRegime.BEARISH_WEAK):
         return DirectionalAction.FUTURES_SHORT
     return DirectionalAction.NO_ENTRY
+
+
+def resolve_entry_action(
+    regime: MarketRegime,
+    metrics: RegimeMetrics,
+    allow_bias_without_alignment: bool = False,
+) -> DirectionalAction:
+    """Return the entry side, optionally falling back to the 4H EMA bias.
+
+    The Go market screen only requires EMA fast/slow bias, so a stricter
+    Python classification of SIDEWAYS/UNCERTAIN used to veto candidates the
+    live scanner had already published. When explicitly enabled, the same EMA
+    bias decides the side instead of blocking. EXTREME_VOLATILITY always
+    blocks because it is a risk guard, not a direction call.
+    """
+    action = action_for_regime(regime)
+    if action != DirectionalAction.NO_ENTRY:
+        return action
+    if not allow_bias_without_alignment:
+        return DirectionalAction.NO_ENTRY
+    if regime not in (MarketRegime.SIDEWAYS, MarketRegime.UNCERTAIN):
+        return DirectionalAction.NO_ENTRY
+    values = (metrics.ema_fast, metrics.ema_slow)
+    if not all(math.isfinite(value) and value > 0 for value in values):
+        return DirectionalAction.NO_ENTRY
+    if metrics.ema_fast > metrics.ema_slow:
+        return DirectionalAction.SPOT_LONG
+    if metrics.ema_fast < metrics.ema_slow:
+        return DirectionalAction.FUTURES_SHORT
+    return DirectionalAction.NO_ENTRY

@@ -152,6 +152,27 @@ def test_single_venue_can_never_satisfy_cross_venue_confirmation():
     assert not spot_exec.calls
 
 
+def test_min_venues_one_allows_single_venue_signal_to_trade():
+    runner, _, _, spot_exec, _, _ = _runner(_signal_with_ts(1_700_000_000_000))
+    runner.config = DirectionalRunnerConfig(0.02, 2, min_venues=1)
+    # Only OKX produces a signal; single-venue opt-out must execute it.
+    runner.spot_candidates = (runner.spot_candidates[0],)
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert spot_exec.calls and spot_exec.calls[0]["exchange"] == "okx"
+
+
+def test_min_venues_one_allows_single_futures_venue_signal_to_trade():
+    runner, _, _, _, perp_exec, _ = _runner(
+        _signal_with_ts(1_700_000_000_000, DirectionalAction.FUTURES_SHORT)
+    )
+    runner.config = DirectionalRunnerConfig(0.02, 2, min_venues=1)
+    runner.futures_candidates = (runner.futures_candidates[0],)
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert perp_exec.calls and perp_exec.calls[0]["exchange"] == "mexc"
+
+
 def test_two_venue_config_still_blocks_single_venue_signal():
     runner, _, _, spot_exec, _, _ = _runner(_signal())
     runner.config = DirectionalRunnerConfig(0.02, 2, min_venues=2)

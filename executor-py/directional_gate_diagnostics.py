@@ -20,8 +20,8 @@ from directional_indicators import (
 from directional_regime import (
     DirectionalAction,
     RegimeThresholds,
-    action_for_regime,
     classify_market_regime,
+    resolve_entry_action,
 )
 from directional_stops import calculate_initial_stop
 from directional_structure import find_confirmed_swings
@@ -51,6 +51,8 @@ class DiagnosticSettings:
     max_ticker_staleness_ms: int
     execution_max_slippage_pct: float
     funding_buffer_pct: float
+    structure_break_tolerance_pct: float = 0.0
+    allow_bias_without_alignment: bool = False
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "DiagnosticSettings":
@@ -73,6 +75,12 @@ class DiagnosticSettings:
             minimum_volume_ratio_15m=float(config["entry"]["minimum_volume_ratio_15m"]),
             stop_buffer_atr=float(config["stop"]["buffer_atr"]),
             minimum_net_reward_risk=float(config["take_profit"]["minimum_net_reward_risk"]),
+            structure_break_tolerance_pct=float(
+                config["entry"].get("structure_break_tolerance_pct", 0.0)
+            ),
+            allow_bias_without_alignment=bool(
+                regime.get("allow_bias_without_alignment", False)
+            ),
             swing_left_bars=int(indicators["swing_left_bars"]),
             swing_right_bars=int(indicators["swing_right_bars"]),
             candle_limit_4h=int(indicators["candle_limit_4h"]),
@@ -130,6 +138,8 @@ def _engine_verdict(
             cost_per_unit_usdt=cost_per_unit,
             minimum_net_reward_risk=settings.minimum_net_reward_risk,
             signal_timestamp_ms=signal_timestamp_ms,
+            structure_break_tolerance_pct=settings.structure_break_tolerance_pct,
+            allow_bias_without_alignment=settings.allow_bias_without_alignment,
         )
     except (TypeError, ValueError) as exc:
         return "diagnostic_error:%s" % exc
@@ -157,7 +167,9 @@ def diagnose_candles(
         settings.slope_lookback,
     )
     regime = classify_market_regime(metrics_4h, settings.regime)
-    action = action_for_regime(regime)
+    action = resolve_entry_action(
+        regime, metrics_4h, settings.allow_bias_without_alignment
+    )
 
     structure_1h = build_structure_candles(candles_1h)
     highs_1h, lows_1h = confirmed_swing_levels(

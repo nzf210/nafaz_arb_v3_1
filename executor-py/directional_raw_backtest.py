@@ -163,6 +163,8 @@ def build_raw_candle_replay(
                 ),
                 minimum_net_reward_risk=cfg.minimum_net_reward_risk,
                 signal_timestamp_ms=int(c15[-1][0]),
+                structure_break_tolerance_pct=getattr(cfg, "structure_break_tolerance_pct", 0.0),
+                allow_bias_without_alignment=getattr(cfg, "allow_bias_without_alignment", False),
             )
             draft = evaluation.signal
             if draft is None:

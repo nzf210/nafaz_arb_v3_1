@@ -99,6 +99,40 @@ def test_valid_enabled_config_is_accepted_and_fixed_allocation_enforced():
         validate_directional_config(config)
 
 
+def test_min_venues_allows_single_venue_opt_out_but_rejects_zero():
+    config = _valid_config()
+    config["min_venues"] = 1
+    assert validate_directional_config(config)["min_venues"] == 1
+    config = _valid_config()
+    config["min_venues"] = 0
+    with pytest.raises(ValueError, match="min_venues"):
+        validate_directional_config(config)
+
+
+def test_structure_break_tolerance_is_validated():
+    config = _valid_config()
+    config["entry"]["structure_break_tolerance_pct"] = 1.0
+    assert validate_directional_config(config)["entry"]["structure_break_tolerance_pct"] == 1.0
+    for bad in (-0.1, 5.1, True, "1"):
+        config = _valid_config()
+        config["entry"]["structure_break_tolerance_pct"] = bad
+        with pytest.raises(ValueError, match="structure_break_tolerance_pct"):
+            validate_directional_config(config)
+
+
+def test_bias_fallback_is_an_explicit_boolean():
+    config = _valid_config()
+    config["regime"]["allow_bias_without_alignment"] = True
+    assert validate_directional_config(config)["regime"]["allow_bias_without_alignment"] is True
+    config = _valid_config()
+    assert validate_directional_config(config)["regime"]["allow_bias_without_alignment"] is False
+    for bad in ("true", 1, None):
+        config = _valid_config()
+        config["regime"]["allow_bias_without_alignment"] = bad
+        with pytest.raises(ValueError, match="allow_bias_without_alignment"):
+            validate_directional_config(config)
+
+
 def test_enabled_config_requires_valid_futures_margin_buffer():
     config = _valid_config()
     config["risk"]["futures_margin_buffer_pct"] = None

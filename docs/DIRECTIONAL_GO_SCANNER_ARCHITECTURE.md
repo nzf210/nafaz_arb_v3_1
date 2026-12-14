@@ -68,6 +68,12 @@ reported volume, and discovery timestamp. A canonical ticker match alone is
 not sufficient to infer a different market type. Inverse or non-USDT-settled
 contracts are not treated as linear USDT Futures.
 
+The two-venue rule for *signals* is controlled by `min_venues` in
+`configs/directional_v1.yaml` (default 2). Setting it to 1 is an explicit
+single-venue opt-out that disables cross-venue confirmation; the market
+eligibility rule above still requires the asset to be listed on at least two
+healthy connected CEXs.
+
 A shared market-registry record includes the eligible venue count and sorted
 eligible exchange names. The OHLCV pool includes every active venue/market
 record for Hedge-selected assets, including a one-venue record, so the Go

@@ -1,7 +1,12 @@
 # Directional Trading v1 - calibrated from test_directional_config.py _valid_config fixture.
 enabled: true
 allow_same_exchange: false
-min_venues: 2
+# 2 is the documented cross-venue confirmation contract. This deployment runs
+# on 1 because MEXC Futures markets never load on the scanner (so a Futures
+# signal can never reach two venues) and the two Spot venues almost never
+# agree on the exact same 15m candle timestamp. Single-venue mode still keeps
+# every risk, regime, structure, and execution guard below.
+min_venues: 1
 symbols: []
 symbol_routes: {}
 
@@ -33,19 +38,36 @@ indicators:
   max_ticker_staleness_ms: 30000
 
 regime:
-  adx_sideways_max: 15
-  adx_weak_min: 20
+  # ADX 15 is the conventional "trending" boundary. It used to be 20, which
+  # classified every aligned-but-moderate 4H trend as UNCERTAIN and blocked it.
+  adx_sideways_max: 12
+  adx_weak_min: 15
   adx_strong_min: 30
   atr_pct_extreme_min: 8
+  # The Go market screen only requires EMA fast/slow bias. Without this, the
+  # stricter Python label (SIDEWAYS/UNCERTAIN) vetoed those candidates and
+  # blocked 289/741 real-snapshot evaluations. Enable the same EMA bias as the
+  # entry side. EXTREME_VOLATILITY still blocks unconditionally.
+  allow_bias_without_alignment: true
 
 entry:
-  minimum_volume_ratio_15m: 1.2
+  # Measured on real Redis snapshots (81 markets, last 12 x 15m bars): 1.2
+  # blocked 208/741 evaluations and 1.0 still blocked 302/741. 0.7 keeps a
+  # real participation floor while letting normal-volume breakouts through.
+  minimum_volume_ratio_15m: 0.7
+  # The confirmed 15m swing lags by swing_right_bars, so requiring the close to
+  # clear it exactly rejected every real breakout in the same sample (0 valid
+  # signals). Allow an entry within 1% of the trigger on the correct side;
+  # 0 keeps the old strict rule.
+  structure_break_tolerance_pct: 1.0
 
 stop:
   buffer_atr: 0.5
 
 take_profit:
-  minimum_net_reward_risk: 1.2
+  # 1.2 rejected most structural targets after fees. 1.0 still requires the
+  # target to pay for costs and reach at least 1:1 net reward/risk.
+  minimum_net_reward_risk: 1.0
   tp1_fraction: null
 
 risk:
@@ -80,8 +102,10 @@ execution_5m:
   # 0.8 demanded a full-strength aligned candle (body >= 0.5% AND volume >=
   # 1.2x) before taking liquidity, so almost every entry fell to a postOnly
   # passive limit below the market on a breakout and could not fill. 0.5 still
-  # requires real momentum but lets confirmed breakouts take the ask.
-  market_urgency_threshold: 0.5
+  # requires real momentum but lets confirmed breakouts take the ask. Lowered
+  # to 0.35 after zero fills in production: weaker-but-aligned 5m momentum now
+  # takes liquidity instead of resting a passive order that expires unfilled.
+  market_urgency_threshold: 0.35
   funding_buffer_pct: 0.05
   passive_offset_ticks: 0
   # Resting postOnly entries used to be cancelled immediately and could never

@@ -25,3 +25,25 @@ def test_15m_entry_rejects_invalid_inputs():
         MarketRegime.BULLISH_STRONG, 101, 100, 1, 0
     )
     assert not invalid_threshold.confirmed and invalid_threshold.reason == "invalid_input"
+
+
+def test_structure_break_tolerance_admits_near_trigger_but_not_a_distant_price():
+    strict_long = confirm_15m_entry(MarketRegime.BULLISH_WEAK, 99.5, 100, 2, 1)
+    tolerant_long = confirm_15m_entry(MarketRegime.BULLISH_WEAK, 99.5, 100, 2, 1, 1.0)
+    far_long = confirm_15m_entry(MarketRegime.BULLISH_WEAK, 98, 100, 2, 1, 1.0)
+    strict_short = confirm_15m_entry(MarketRegime.BEARISH_WEAK, 100.5, 100, 2, 1)
+    tolerant_short = confirm_15m_entry(MarketRegime.BEARISH_WEAK, 100.5, 100, 2, 1, 1.0)
+    assert not strict_long.confirmed
+    assert strict_long.reason == "upside_structure_break_not_confirmed"
+    assert tolerant_long.confirmed and tolerant_long.action == DirectionalAction.SPOT_LONG
+    assert not far_long.confirmed and far_long.reason == "upside_structure_break_not_confirmed"
+    assert not strict_short.confirmed
+    assert strict_short.reason == "downside_structure_break_not_confirmed"
+    assert tolerant_short.confirmed and tolerant_short.action == DirectionalAction.FUTURES_SHORT
+
+
+def test_structure_break_tolerance_is_bounded():
+    negative = confirm_15m_entry(MarketRegime.BULLISH_STRONG, 101, 100, 1, 1, -1)
+    too_wide = confirm_15m_entry(MarketRegime.BULLISH_STRONG, 101, 100, 1, 1, 5.5)
+    assert not negative.confirmed and negative.reason == "invalid_input"
+    assert not too_wide.confirmed and too_wide.reason == "invalid_input"

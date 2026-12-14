@@ -6,7 +6,7 @@ from typing import Optional, Sequence
 from directional_entry import confirm_15m_entry
 from directional_regime import (
     DirectionalAction, MarketRegime, RegimeMetrics, RegimeThresholds,
-    classify_market_regime,
+    action_for_regime, classify_market_regime, resolve_entry_action,
 )
 from directional_stops import calculate_initial_stop
 from directional_structure import Candle, find_confirmed_swings
@@ -46,18 +46,30 @@ def evaluate_directional_signal(
     cost_per_unit_usdt: float,
     minimum_net_reward_risk: float,
     signal_timestamp_ms: Optional[int] = None,
+    structure_break_tolerance_pct: float = 0.0,
+    allow_bias_without_alignment: bool = False,
 ) -> SignalEvaluation:
     regime = classify_market_regime(regime_metrics_4h, regime_thresholds)
-    if regime in (
-        MarketRegime.SIDEWAYS,
-        MarketRegime.EXTREME_VOLATILITY,
-        MarketRegime.UNCERTAIN,
-    ):
+    action = resolve_entry_action(
+        regime, regime_metrics_4h, allow_bias_without_alignment
+    )
+    if action == DirectionalAction.NO_ENTRY:
         return SignalEvaluation(None, f"regime_blocks_entry:{regime.value}")
 
+    # confirm_15m_entry derives the side from the regime label, so a bias
+    # fallback maps the non-directional label onto the matching weak regime.
+    entry_regime = regime
+    if action_for_regime(regime) != action:
+        entry_regime = (
+            MarketRegime.BULLISH_WEAK
+            if action == DirectionalAction.SPOT_LONG
+            else MarketRegime.BEARISH_WEAK
+        )
+
     entry = confirm_15m_entry(
-        regime, close_15m, trigger_level_15m,
+        entry_regime, close_15m, trigger_level_15m,
         volume_ratio_15m, minimum_volume_ratio_15m,
+        structure_break_tolerance_pct,
     )
     if not entry.confirmed:
         return SignalEvaluation(None, f"entry_not_confirmed:{entry.reason}")
