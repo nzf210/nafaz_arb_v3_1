@@ -101,3 +101,9 @@ class CCXTDirectionalExchangeStateProvider:
         if adapter is None:
             raise RuntimeError(f"protection adapter unavailable for {exchange}:{market_type}")
         return adapter.fetch_stop_order(order_id, symbol)
+
+    def quantize_stop_price(self, exchange: str, symbol: str, price: float) -> float:
+        market_type = self._market_type(exchange, symbol)
+        adapter = self.protection_adapters.get((str(exchange), market_type))
+        quantizer = getattr(adapter, "quantize_trigger_price", None)
+        return float(quantizer(symbol, price)) if callable(quantizer) else float(price)

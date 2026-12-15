@@ -205,9 +205,13 @@ class DirectionalReconciler:
                 if stop_order.symbol != symbol:
                     verified, reason = False, "protective_order_symbol_mismatch"
                 else:
+                    expected_stop = float(stop_price)
+                    quantizer = getattr(self.exchange_provider, "quantize_stop_price", None)
+                    if callable(quantizer):
+                        expected_stop = float(quantizer(exchange, symbol, expected_stop))
                     verified, reason = verify_protective_order(
                         stop_order, expected_side, expected_qty,
-                        float(stop_price), self.stop_price_tolerance,
+                        expected_stop, self.stop_price_tolerance,
                     )
                 if not verified:
                     issues.append(ReconciliationIssue(position_id, "PROTECTIVE_STOP_INVALID", reason))
