@@ -279,7 +279,14 @@ class CCXTTriggerProtectionAdapter:
             "clientOrderId": client_order_id,
         })
         if self.market_type == "linear_perpetual":
-            params["reduceOnly"] = True
+            if str(getattr(self.exchange, "id", "")).lower() == "okx":
+                # Live 2026-12-15: OKX rejects reduceOnly conditional orders with
+                # sCode 51205 even with the position visible (10 contracts). The
+                # close-only contract comes from cxlOnClosePos: OKX cancels the
+                # algo order automatically once the position is closed.
+                params["cxlOnClosePos"] = "canceled"
+            else:
+                params["reduceOnly"] = True
         else:
             if str(params.get("tdMode", "cash")).lower() != "cash" or "marginMode" in params:
                 raise RuntimeError("cash spot protective stop cannot use margin mode")

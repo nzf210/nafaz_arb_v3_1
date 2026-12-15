@@ -144,7 +144,10 @@ def test_linear_stop_places_on_exchanges_that_omit_reduce_only_feature(exchange_
     })
     adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
     order = adapter.place_stop_market("BTC/USDT:USDT", "sell", 0.01, 49000, True, "cid-real")
-    assert exchange.created[5]["reduceOnly"] is True
+    if exchange_id == "okx":
+        assert exchange.created[5]["cxlOnClosePos"] == "canceled"
+    else:
+        assert exchange.created[5]["reduceOnly"] is True
     assert order.order_id == "stop-real"
     assert order.reduce_only is True
 
@@ -380,3 +383,26 @@ def test_quantize_quantity_contracts_converts_back_to_base():
     # 0.012571 base / 0.01 contractSize = 1.2571 contracts -> venue step 0.001
     # in the fake -> 1.257 contracts -> 0.01257 base.
     assert adapter.quantize_quantity("XAU/USDT:USDT", 0.012571) == pytest.approx(0.01257)
+
+
+class OkxFakeExchange(FakeCCXTExchange):
+    id = "okx"
+
+
+def test_okx_linear_stop_uses_cxl_on_close_pos_instead_of_reduce_only():
+    # OKX answers reduceOnly conditional orders with sCode 51205 even when the
+    # position is visible (live 2026-12-15). Close-only behaviour comes from
+    # cxlOnClosePos=canceled instead.
+    exchange = OkxFakeExchange(order={
+        "id": "algo-1", "symbol": "TQQQ/USDT:USDT", "type": "market",
+        "side": "buy", "amount": 9, "triggerPrice": 45.87,
+        "reduceOnly": False, "status": "open",
+        "info": {"cxlOnClosePos": "canceled"},
+    })
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    order = adapter.place_stop_market("TQQQ/USDT:USDT", "buy", 0.9, 45.87, True, "cid-okx")
+    params = exchange.created[5]
+    assert params["cxlOnClosePos"] == "canceled"
+    assert "reduceOnly" not in params
+    assert order.reduce_only is True
+    assert order.order_id == "algo-1"
