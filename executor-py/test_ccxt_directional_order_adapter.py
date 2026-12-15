@@ -132,6 +132,62 @@ def test_spot_close_sells_nothing_when_venue_omits_an_unheld_base():
     assert flat is True
 
 
+def test_spot_close_treats_unsellable_dust_as_flat_after_selling():
+    # Live evidence: OKX ENA sell left 0.00064 ENA against a 0.01 amount
+    # precision, which no market order can ever sell; that residue must not
+    # keep the close unverified forever.
+    class DustyFeeExchange(FakeExchange):
+        def market(self, symbol):
+            return {"contractSize": 0.001, "base": "BTC", "precision": {"amount": 0.01}}
+
+        def amount_to_precision(self, symbol, amount):
+            return str(round(amount, 2))
+
+        def create_order(self, symbol, order_type, side, amount, price, params):
+            order = super().create_order(symbol, order_type, side, amount, price, params)
+            self.spot_total = 0.00064  # fee/rounding residue
+            return order
+
+    adapter = CCXTDirectionalOrderAdapter(DustyFeeExchange(), "spot")
+    order, flat = adapter.close_position("BTC/USDT", "LONG", 0.5, 0.0)
+    assert order is not None and flat is True
+
+
+def test_spot_close_returns_already_flat_when_only_dust_remains():
+    class DustOnlyExchange(FakeExchange):
+        def market(self, symbol):
+            return {"contractSize": 0.001, "base": "BTC", "precision": {"amount": 0.01}}
+
+        def amount_to_precision(self, symbol, amount):
+            return str(round(amount, 2))
+
+    exchange = DustOnlyExchange()
+    exchange.spot_total = 0.00064
+    adapter = CCXTDirectionalOrderAdapter(exchange, "spot")
+    order, flat = adapter.close_position("BTC/USDT", "LONG", 0.5, 0.0)
+    # No order is placed for dust that cannot be sold; the position is flat.
+    assert order is None and flat is True
+    assert exchange.orders == []
+
+
+def test_spot_close_stays_unverified_when_sellable_balance_remains():
+    class PartialFillExchange(FakeExchange):
+        def market(self, symbol):
+            return {"contractSize": 0.001, "base": "BTC", "precision": {"amount": 0.01}}
+
+        def amount_to_precision(self, symbol, amount):
+            return str(round(amount, 2))
+
+        def create_order(self, symbol, order_type, side, amount, price, params):
+            order = super().create_order(symbol, order_type, side, amount, price, params)
+            self.spot_total = 0.02  # still one sellable step
+            return order
+
+    adapter = CCXTDirectionalOrderAdapter(PartialFillExchange(), "spot")
+    order, flat = adapter.close_position("BTC/USDT", "LONG", 0.5, 0.0)
+    assert order is not None and flat is False
+
+
 def test_reduce_position_is_close_only_and_normalizes_partial_quantity():
     exchange = FakeExchange()
     adapter = CCXTDirectionalOrderAdapter(exchange, "linear_perpetual")

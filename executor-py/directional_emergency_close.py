@@ -34,7 +34,14 @@ def emergency_close(
             current_position.get("pre_entry_base_balance"),
         )
     except Exception as exc:
-        executor._halt(f"emergency_close_uncertain:{exc}")
+        halt_reason = f"emergency_close_uncertain:{exc}"
+        executor._halt(halt_reason)
+        try:
+            executor.db_store.record_directional_event(
+                position_id, "EMERGENCY_CLOSE_UNCERTAIN", {"reason": halt_reason}
+            )
+        except Exception:
+            pass
         return DirectionalExecutionResult(
             position_id, "EMERGENCY_EXIT", "emergency_close_uncertain",
             quantity, entry_order_id, protection, False,

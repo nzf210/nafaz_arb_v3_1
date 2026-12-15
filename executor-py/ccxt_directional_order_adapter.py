@@ -262,6 +262,23 @@ class CCXTDirectionalOrderAdapter:
             raise ValueError("base balance snapshot is only available for cash spot")
         return self._spot_total_balance(symbol)
 
+    def _spot_dust_threshold(self, symbol: str) -> float:
+        """Residue that is too small to sell, not inventory worth protecting.
+
+        Venues leave fee or rounding leftovers (0.00064 ENA against a 0.01
+        precision) that no market order can ever close. Treating that as an
+        open position blocked every close from verifying flat.
+        """
+        try:
+            step = float(self.exchange.amount_to_precision(symbol, 0.0))
+        except Exception:
+            step = 0.0
+        if math.isfinite(step) and step > 0:
+            return step
+        market = self.exchange.market(symbol)
+        precision = (market.get("precision") or {}).get("amount")
+        return float(precision) if isinstance(precision, (int, float)) and precision > 0 else 1e-8
+
     def _bot_owned_spot_balance(self, symbol: str, baseline_base_balance: Optional[float]) -> float:
         if baseline_base_balance is None:
             raise RuntimeError("spot position baseline is required to protect pre-existing holdings")
@@ -356,7 +373,9 @@ class CCXTDirectionalOrderAdapter:
             owned_quantity = self._bot_owned_spot_balance(
                 symbol, baseline_base_balance
             )
-            if owned_quantity <= 1e-8:
+            # A fee/rounding residue below one tradable step cannot be sold;
+            # it is dust, not an open position.
+            if owned_quantity < self._spot_dust_threshold(symbol):
                 return None, True
             close_quantity = min(quantity, owned_quantity) if quantity else owned_quantity
         else:
@@ -399,17 +418,15 @@ class CCXTDirectionalOrderAdapter:
 
         if not callable(getattr(self.exchange, "fetch_balance", None)):
             return final_order, False
-        market = self.exchange.market(symbol)
-        base = market.get("base")
-        if not base:
+        try:
+            remaining = self._spot_total_balance(symbol)
+            baseline = float(baseline_base_balance)
+        except Exception:
             return final_order, False
-        balance = self.exchange.fetch_balance()
-        total = balance.get("total", {}) if isinstance(balance, dict) else {}
-        if base not in total or total[base] is None:
-            return final_order, False
-        remaining = float(total[base])
-        baseline = float(baseline_base_balance)
         if not math.isfinite(baseline) or baseline < 0 or remaining < baseline - 1e-8:
             return final_order, False
+        # Whatever the venue rounded or charged as a fee stays below one
+        # tradable step, so it can never be sold and must not keep the
+        # position open forever.
         bot_owned_remaining = max(0.0, remaining - baseline)
-        return final_order, bot_owned_remaining <= 1e-8
+        return final_order, bot_owned_remaining < self._spot_dust_threshold(symbol)

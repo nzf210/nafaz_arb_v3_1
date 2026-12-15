@@ -300,10 +300,31 @@ class CCXTTriggerProtectionAdapter:
                 return candidate
         return None
 
+    @staticmethod
+    def _is_order_not_found_error(exc: Exception) -> bool:
+        text = str(exc).lower()
+        return "51603" in text or "does not exist" in text or "not found" in text
+
+    def _fetch_okx_stop_order(self, order_id: str, symbol: str):
+        """OKX indexes a freshly placed algo order slightly after the
+        placement echo; an immediate read-back can answer 51603 for a live
+        stop, so the algo endpoint is retried before failing protection."""
+        last_error: Optional[Exception] = None
+        for attempt in range(self.retry_attempts):
+            try:
+                return self.exchange.fetch_order(order_id, symbol, {"stop": True})
+            except Exception as exc:
+                if not self._is_order_not_found_error(exc):
+                    raise
+                last_error = exc
+                if attempt + 1 < self.retry_attempts:
+                    self._sleep(self.retry_backoff_seconds)
+        raise last_error
+
     def fetch_stop_order(self, order_id: str, symbol: str) -> NormalizedProtectiveOrder:
         if self._exchange_id == "okx":
             # OKX exposes algo/trigger orders on a separate trade endpoint.
-            order = self.exchange.fetch_order(order_id, symbol, {"stop": True})
+            order = self._fetch_okx_stop_order(order_id, symbol)
         elif self._exchange_id == "mexc" and self.market_type == "linear_perpetual":
             if not callable(getattr(self.exchange, "fetch_open_orders", None)):
                 order = self.exchange.fetch_order(order_id, symbol)

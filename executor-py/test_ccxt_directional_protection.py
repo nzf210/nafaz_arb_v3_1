@@ -291,3 +291,56 @@ def test_okx_trigger_stop_is_fetched_from_the_algo_endpoint():
         fetched, "LONG", 0.01, 49000, price_tolerance=0.0
     )
     assert verified, reason
+
+
+def test_okx_algo_read_back_retries_a_lagging_order_index():
+    # Live evidence: ENA stop 4187483527073660928 answered 51603 ~200 ms
+    # after placement while the algo order was actually live.
+    class LaggingOkx(FakeCCXTExchange):
+        id = "okx"
+
+        def __init__(self):
+            super().__init__(order={
+                "id": "algo-1", "symbol": "BTC/USDT", "type": "trigger",
+                "side": "sell", "amount": 0.01, "triggerPrice": 49000,
+                "status": "open",
+            })
+            self.calls = 0
+
+        def fetch_order(self, order_id, symbol, params=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError('okx {"code":"51603","msg":"Order does not exist"}')
+            return self.order
+
+    exchange = LaggingOkx()
+    adapter = CCXTTriggerProtectionAdapter(exchange, "spot", sleeper=lambda _: None)
+    fetched = adapter.fetch_stop_order("algo-1", "BTC/USDT")
+    assert fetched.order_id == "algo-1"
+    assert exchange.calls == 2
+
+
+def test_okx_algo_read_back_does_not_retry_genuine_errors_and_gives_up_after_attempts():
+    class BrokenOkx(FakeCCXTExchange):
+        id = "okx"
+
+        def __init__(self, error):
+            super().__init__(order={})
+            self.error = error
+            self.calls = 0
+
+        def fetch_order(self, order_id, symbol, params=None):
+            self.calls += 1
+            raise self.error
+
+    genuine = BrokenOkx(RuntimeError('okx {"code":"51008","msg":"insufficient balance"}'))
+    adapter = CCXTTriggerProtectionAdapter(genuine, "spot", sleeper=lambda _: None)
+    with pytest.raises(RuntimeError, match="51008"):
+        adapter.fetch_stop_order("algo-1", "BTC/USDT")
+    assert genuine.calls == 1
+
+    missing = BrokenOkx(RuntimeError('okx {"code":"51603","msg":"Order does not exist"}'))
+    adapter = CCXTTriggerProtectionAdapter(missing, "spot", sleeper=lambda _: None)
+    with pytest.raises(RuntimeError, match="51603"):
+        adapter.fetch_stop_order("algo-1", "BTC/USDT")
+    assert missing.calls == adapter.retry_attempts

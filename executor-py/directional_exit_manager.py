@@ -218,7 +218,14 @@ class DirectionalExitManager:
                 current_position.get("pre_entry_base_balance"),
             )
         except Exception as exc:
-            self._halt(f"emergency_close_uncertain:{exc}")
+            halt_reason = f"emergency_close_uncertain:{exc}"
+            self._halt(halt_reason)
+            try:
+                self._event(position["position_id"], "EMERGENCY_CLOSE_UNCERTAIN", {
+                    "reason": halt_reason,
+                })
+            except Exception:
+                pass
             return ExitExecutionResult(
                 position["position_id"], "EMERGENCY_CLOSE", "EMERGENCY_EXIT",
                 f"emergency_close_uncertain:{exc}", quantity,
