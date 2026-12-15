@@ -42,10 +42,11 @@ class FakeStore:
 
 
 class FakeExchangeProvider:
-    def __init__(self, positions, stop_order=None, error=None):
+    def __init__(self, positions, stop_order=None, error=None, stop_error=None):
         self.positions = positions
         self.stop_order = stop_order
         self.error = error
+        self.stop_error = stop_error
 
     def fetch_positions(self, exchange, symbol, baseline_base_balance=None):
         if self.error:
@@ -53,8 +54,8 @@ class FakeExchangeProvider:
         return self.positions
 
     def fetch_stop_order(self, exchange, order_id, symbol):
-        if self.error:
-            raise RuntimeError(self.error)
+        if self.error or self.stop_error:
+            raise RuntimeError(self.error or self.stop_error)
         return self.stop_order
 
 
@@ -109,6 +110,24 @@ def test_directional_recovery_halts_entries_if_exchange_state_is_unavailable():
     assert report.ready_for_new_entries is False
     assert report.issues[0].issue_type == "EXCHANGE_POSITION_UNAVAILABLE"
     assert redis.get("core:kill_switch") == "true"
+    # A transient venue/network failure must not flip a protected position to
+    # EMERGENCY_EXIT; otherwise it is market-closed when the network returns.
+    assert store.positions[0]["status"] == "PROTECTED"
+    assert store.positions[0]["protection_status"] == "VERIFIED"
+
+
+def test_directional_recovery_does_not_flip_on_unreadable_stop():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    provider = FakeExchangeProvider(
+        [ExchangePosition("BTC/USDT", "LONG", 0.01)], _stop(), stop_error="timeout"
+    )
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is False
+    assert report.issues[0].issue_type == "PROTECTIVE_STOP_UNAVAILABLE"
+    assert redis.get("core:kill_switch") == "true"
+    assert store.positions[0]["status"] == "PROTECTED"
+    assert store.positions[0]["protection_status"] == "VERIFIED"
 
 
 def test_directional_recovery_halts_entries_if_stop_is_missing_or_wrong():

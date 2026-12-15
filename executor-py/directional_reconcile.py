@@ -253,14 +253,23 @@ class DirectionalReconciler:
             self._halt_new_entries(issues[0].issue_type)
             persistence_issues = []
             for issue in issues:
-                updates = {"status": "EMERGENCY_EXIT"}
-                if issue.issue_type.startswith("PROTECTIVE_STOP") or issue.issue_type == "POSITION_NOT_PROTECTED":
-                    updates["protection_status"] = "FAILED"
-                if not self.db_store.update_directional_position(issue.position_id, updates):
-                    persistence_issues.append(ReconciliationIssue(
-                        issue.position_id, "RECONCILIATION_STATE_PERSISTENCE_FAILED",
-                        "failed to persist EMERGENCY_EXIT state",
-                    ))
+                # A failed read from the venue (network timeout, 5xx) is not
+                # evidence that the position or its stop is gone. Halt new
+                # entries, but do not flip a healthy position to EMERGENCY_EXIT
+                # (which would market-close it once the network returns).
+                # Live 2026-12-15: MEXC/OKX became unreachable from the VPS and
+                # reconcile flipped a PROTECTED SOXL short to EMERGENCY_EXIT.
+                if issue.issue_type not in (
+                    "EXCHANGE_POSITION_UNAVAILABLE", "PROTECTIVE_STOP_UNAVAILABLE",
+                ):
+                    updates = {"status": "EMERGENCY_EXIT"}
+                    if issue.issue_type.startswith("PROTECTIVE_STOP") or issue.issue_type == "POSITION_NOT_PROTECTED":
+                        updates["protection_status"] = "FAILED"
+                    if not self.db_store.update_directional_position(issue.position_id, updates):
+                        persistence_issues.append(ReconciliationIssue(
+                            issue.position_id, "RECONCILIATION_STATE_PERSISTENCE_FAILED",
+                            "failed to persist EMERGENCY_EXIT state",
+                        ))
                 if not self.db_store.record_directional_event(
                     issue.position_id, "RECONCILIATION_ISSUE",
                     {"issue_type": issue.issue_type, "details": issue.details},
