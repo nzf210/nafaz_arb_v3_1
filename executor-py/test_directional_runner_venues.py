@@ -21,6 +21,7 @@ from directional_targets import TargetPlan
 class FakeRedis:
     def __init__(self, halted=False):
         self.halted = halted
+        self.counters = {}
 
     def get(self, key):
         return "true" if self.halted else "false"
@@ -28,6 +29,17 @@ class FakeRedis:
     def set(self, key, value):
         if key == "core:kill_switch":
             self.halted = str(value).lower() == "true"
+
+    def hincrby(self, key, field, delta=1):
+        bucket = self.counters.setdefault(key, {})
+        bucket[field] = bucket.get(field, 0) + delta
+        return bucket[field]
+
+    def hset(self, key, mapping=None, **kwargs):
+        self.counters.setdefault(key, {}).update(mapping or kwargs)
+
+    def expire(self, key, seconds):
+        return True
 
 class FakeMarketProvider:
     def __init__(self, signal):
@@ -162,6 +174,44 @@ def test_min_venues_one_allows_single_venue_signal_to_trade():
     assert spot_exec.calls and spot_exec.calls[0]["exchange"] == "okx"
 
 
+class UnsupportedProtection:
+    def supports_protective_stop(self, symbol):
+        return False
+
+
+def test_spot_venue_without_trigger_stop_support_is_not_routed():
+    runner, _, _, spot_exec, _, _ = _runner(_signal_with_ts(1_700_000_000_000))
+    runner.config = DirectionalRunnerConfig(0.02, 2, min_venues=1)
+    venue = dict(
+        runner.spot_candidates[0], protection_adapter=UnsupportedProtection()
+    )
+    runner.spot_candidates = (venue,)
+    assert runner.scan_once() == []
+    assert not spot_exec.calls
+    # The unsupported venue is dropped before evaluation, so it cannot even
+    # produce a signal that would later need an emergency close.
+    assert venue["market_data_provider"].calls == []
+    metrics = runner.redis.counters["directional:executor:metrics"]
+    assert metrics["spot_protection_unsupported:okx"] == 1
+
+
+def test_spot_venue_with_trigger_stop_support_still_routes():
+    runner, _, _, spot_exec, _, _ = _runner(_signal_with_ts(1_700_000_000_000))
+    runner.config = DirectionalRunnerConfig(0.02, 2, min_venues=1)
+
+    class SupportedProtection:
+        def supports_protective_stop(self, symbol):
+            return True
+
+    venue = dict(
+        runner.spot_candidates[0], protection_adapter=SupportedProtection()
+    )
+    runner.spot_candidates = (venue,)
+    results = runner.scan_once()
+    assert len(results) == 1
+    assert spot_exec.calls and spot_exec.calls[0]["exchange"] == "okx"
+
+
 def test_min_venues_one_allows_single_futures_venue_signal_to_trade():
     runner, _, _, _, perp_exec, _ = _runner(
         _signal_with_ts(1_700_000_000_000, DirectionalAction.FUTURES_SHORT)
@@ -260,6 +310,7 @@ from directional_targets import TargetPlan
 class FakeRedis:
     def __init__(self, halted=False):
         self.halted = halted
+        self.counters = {}
 
     def get(self, key):
         return "true" if self.halted else "false"
@@ -267,6 +318,17 @@ class FakeRedis:
     def set(self, key, value):
         if key == "core:kill_switch":
             self.halted = str(value).lower() == "true"
+
+    def hincrby(self, key, field, delta=1):
+        bucket = self.counters.setdefault(key, {})
+        bucket[field] = bucket.get(field, 0) + delta
+        return bucket[field]
+
+    def hset(self, key, mapping=None, **kwargs):
+        self.counters.setdefault(key, {}).update(mapping or kwargs)
+
+    def expire(self, key, seconds):
+        return True
 
 
 class FakeMarketProvider:

@@ -3,13 +3,15 @@
 from dataclasses import dataclass
 import math
 import time
-from datetime import datetime, timezone
 from typing import Any, Optional
 
 from directional_exit_dispatch import process_update_dispatch
 from directional_exit_policy import ExitAction, ExitExecutionResult, evaluate_directional_exit
-from directional_fees import extract_fee_usdt, resolve_funding_usdt
+from directional_fees import extract_fee_usdt
 from directional_lifecycle import PositionState
+from directional_pnl_accounting import (
+    finalize_pnl, order_reference_price, record_pnl_event,
+)
 from directional_protection import place_and_verify_protective_stop
 
 
@@ -195,67 +197,7 @@ class DirectionalExitManager:
 
     @staticmethod
     def _order_reference_price(raw_order: Any) -> Optional[float]:
-        """Best available execution price from a CCXT order payload.
-
-        Venues normalize fills inconsistently: some only expose ``average``,
-        MEXC keeps the realized price in ``info.dealAvgPrice`` and may leave
-        ``average`` unset, and rejected/unsigned payloads only carry the last
-        quoted ``price``. Never fabricate a price, but do not discard a
-        reported one just because it lives in a venue-specific field.
-        """
-        if not isinstance(raw_order, dict):
-            return None
-        info = raw_order.get("info") if isinstance(raw_order.get("info"), dict) else {}
-        for candidate in (
-            raw_order.get("average"), raw_order.get("avgPrice"),
-            info.get("dealAvgPrice"), info.get("avgPrice"),
-            raw_order.get("price"), info.get("price"),
-        ):
-            if candidate in (None, ""):
-                continue
-            try:
-                value = float(candidate)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(value) and value > 0:
-                return value
-        return None
-
-    @staticmethod
-    def _pnl_status(
-        fee_known: bool, funding_known: bool, price_known: bool, fill_verified: bool,
-    ) -> str:
-        """VERIFIED only when every PnL input is exchange-confirmed.
-
-        An inferred closed quantity (venue omitted fill details while the
-        exchange balance confirmed flat) is recorded as ESTIMATED so the loss
-        still reaches the daily ledger, and never as VERIFIED.
-        """
-        if fee_known and funding_known and price_known:
-            return "VERIFIED" if fill_verified else "ESTIMATED"
-        return "INCOMPLETE"
-
-    @staticmethod
-    def _pnl_incomplete_reason(
-        fee_known: bool, funding_known: bool, price_known: bool,
-    ) -> str:
-        if not price_known:
-            return "directional_pnl_exit_price_unverified"
-        if not fee_known:
-            return "directional_pnl_fee_unverified"
-        return "directional_funding_unreconciled"
-
-    @staticmethod
-    def _gross_pnl(position: dict, exit_price: Optional[float], quantity: float) -> float:
-        entry = position.get("entry_price")
-        if entry is None or exit_price is None:
-            return 0.0
-        entry, exit_price = float(entry), float(exit_price)
-        if not math.isfinite(entry) or not math.isfinite(exit_price):
-            return 0.0
-        if position["side"] == "LONG":
-            return (exit_price - entry) * quantity
-        return (entry - exit_price) * quantity
+        return order_reference_price(raw_order)
 
     def _mark_emergency(self, position_id: str, reason: str) -> None:
         try:
@@ -418,40 +360,20 @@ class DirectionalExitManager:
         )
 
     def _resolve_funding(self, position: dict, closed_at_ms: int) -> tuple[float, bool]:
+        from directional_fees import resolve_funding_usdt
         return resolve_funding_usdt(self.funding_provider, position, closed_at_ms)
 
     def _record_pnl_event(
         self, position: dict, order_id: str, exit_price: Optional[float],
         quantity: float, raw_order: dict, quantity_inferred: bool = False,
     ) -> bool:
-        if not order_id:
-            return False
-        if exit_price is None:
-            exit_price = self._order_reference_price(raw_order)
-        fee, fee_known = self._fee_usdt(raw_order)
-        gross = self._gross_pnl(position, exit_price, quantity)
-        recorder = getattr(self.db_store, "record_directional_pnl_event", None)
-        if not callable(recorder):
-            return False
-        # Never treat absent fees/funding as zero-cost verified PnL. Funding is
-        # only known when the provider returns a finite value; otherwise the
-        # event is persisted as INCOMPLETE and entries stay halted.
-        funding, funding_known = self._resolve_funding(position, self.clock_ms())
-        price_known = exit_price is not None
-        status = self._pnl_status(
-            fee_known, funding_known, price_known, not quantity_inferred
+        persisted, _status, halt_reason = record_pnl_event(
+            self.db_store, position, order_id, exit_price, quantity, raw_order,
+            self.funding_provider, self.clock_ms,
+            quantity_inferred=quantity_inferred,
         )
-        persisted = bool(recorder(
-            position_id=position["position_id"],
-            exchange_order_id=str(order_id),
-            utc_date=datetime.now(timezone.utc).date(),
-            gross_pnl_usdt=gross,
-            fee_usdt=fee,
-            funding_usdt=funding,
-            pnl_status=status,
-        ))
-        if persisted and status == "INCOMPLETE":
-            self._halt(self._pnl_incomplete_reason(fee_known, funding_known, price_known))
+        if halt_reason:
+            self._halt(halt_reason)
         return persisted
 
     def _finalize_pnl(
@@ -459,29 +381,11 @@ class DirectionalExitManager:
         raw_order: dict, exit_reason: str, remaining_quantity: float,
         fill_verified: bool = True,
     ) -> dict:
-        if exit_price is None:
-            exit_price = self._order_reference_price(raw_order)
-        fee, fee_known = self._fee_usdt(raw_order)
-        closed_at_ms = self.clock_ms()
-        funding, funding_known = self._resolve_funding(position, closed_at_ms)
-        realized = float(position.get("realized_pnl_usdt") or 0.0)
-        realized += self._gross_pnl(position, exit_price, quantity) - fee + funding
-        exit_fees = float(position.get("exit_fee_usdt") or 0.0) + fee
-        total_funding = float(position.get("funding_usdt") or 0.0) + funding
-        fully_closed = remaining_quantity <= 1e-10
-        return {
-            "realized_pnl_usdt": realized,
-            "exit_fee_usdt": exit_fees,
-            "funding_usdt": total_funding,
-            "last_exit_price": exit_price,
-            "pnl_status": self._pnl_status(
-                fee_known, funding_known, exit_price is not None, fill_verified
-            ),
-            "quantity": remaining_quantity,
-            "unrealized_pnl_usdt": 0.0 if fully_closed else position.get("unrealized_pnl_usdt"),
-            "exit_reason": exit_reason if fully_closed else position.get("exit_reason"),
-            "closed_at_ms": closed_at_ms if fully_closed else position.get("closed_at_ms"),
-        }
+        return finalize_pnl(
+            position, exit_price, quantity, raw_order, exit_reason,
+            remaining_quantity, self.funding_provider, self.clock_ms,
+            fill_verified=fill_verified,
+        )
 
     def process_update(
         self,

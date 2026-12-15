@@ -177,6 +177,28 @@ identical guards on the shared snapshot and records
 `<market>_preflight_data_unavailable_fallback`. Hard preflight rejects
 (spread, slippage, depth, chase distance) still block the entry.
 
+Protective stops are venue trigger orders, and the placement echo is never
+treated as proof. MEXC swap returns only the plan-order id, so the adapter
+reads the trigger order back from the plan-order list; OKX algo orders are
+read with `stop: true`. If the trigger order cannot be observed as open,
+reduce-only, and at the expected trigger price, the entry is emergency-closed
+instead of left unprotected.
+
+Every close path shares one accounting module. A verified close records a
+`directional_pnl_events` row and populates `realized_pnl_usdt`, `exit_fee_usdt`,
+and `last_exit_price`; without a trustworthy exit price the position is left
+`INCOMPLETE` with an explicit `EMERGENCY_CLOSE_PNL_UNAVAILABLE` event rather
+than a NULL PnL and no audit trail.
+
+Cash Spot entries snapshot the base-currency balance first so the bot never
+sells pre-existing holdings. OKX, Bybit, and MEXC omit assets with a zero
+balance from the totals map, so an absent base is read as zero holdings, not as
+a snapshot failure; the baseline still fails closed if the balance later drops
+below it. Because MEXC cash spot does not declare trigger-price stops, the
+runner skips that venue for Spot LONG (`spot_protection_unsupported:<exchange>`)
+and the executor refuses any Spot entry on a market that cannot hold a
+trigger stop (`protective_stop_unsupported`) instead of entering unprotected.
+
 The current implementation's fee and market-constraint values remain sourced
 from the configured exchange market metadata and fee configuration. Fee
 schedule refresh, authenticated account-specific fee discovery, and exchange

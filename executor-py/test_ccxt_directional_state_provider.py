@@ -49,6 +49,17 @@ def test_spot_reconciliation_fails_closed_without_baseline_or_if_balance_below_b
         provider.fetch_positions("okx", "BTC/USDT", 0.3)
 
 
+def test_spot_reconciliation_treats_omitted_base_currency_as_zero_holdings():
+    # MEXC/OKX omit assets with a zero balance; an unheld base is not a failure.
+    exchange = FakeExchange({"base": "ENA"}, {"total": {"USDT": 50.0}})
+    provider = CCXTDirectionalExchangeStateProvider(
+        {("mexc", "spot"): exchange}, {}, {("mexc", "ENA/USDT"): "spot"},
+    )
+    assert provider.fetch_positions("mexc", "ENA/USDT", 0.0) == []
+    with pytest.raises(RuntimeError, match="below"):
+        provider.fetch_positions("mexc", "ENA/USDT", 5.0)
+
+
 def test_perpetual_positions_convert_contracts_to_base_quantity():
     exchange = FakeExchange(
         {"contractSize": 0.001},

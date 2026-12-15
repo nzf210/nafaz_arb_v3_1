@@ -15,7 +15,9 @@ from directional_order_rejection import finalize_rejected_entry
 from directional_rejection import is_definitive_rejection
 from directional_entry_fill import await_entry_fill
 from directional_fees import extract_fee_usdt
-from directional_protection import ProtectionAdapter, ProtectionResult
+from directional_protection import (
+    ProtectionAdapter, ProtectionResult, protection_supported,
+)
 from directional_regime import DirectionalAction
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ class DirectionalOrderExecutor:
         entry_fill_wait_seconds: float = 0.0,
         fill_poll_interval_seconds: float = 2.0,
         sleeper=None,
+        funding_provider=None,
     ):
         self.db_store = db_store
         self.position_manager = position_manager
@@ -58,6 +61,9 @@ class DirectionalOrderExecutor:
         self.entry_fill_wait_seconds = max(0.0, float(entry_fill_wait_seconds))
         self.fill_poll_interval_seconds = max(0.05, float(fill_poll_interval_seconds))
         self._sleep = sleeper or time.sleep
+        # Optional callable(position, opened_at_ms, closed_at_ms) -> funding.
+        # Without it, futures emergency-close PnL stays INCOMPLETE.
+        self.funding_provider = funding_provider
 
     def _halt(self, reason: str) -> None:
         current = self.redis.get("core:kill_switch_reason")
@@ -240,6 +246,14 @@ class DirectionalOrderExecutor:
             raise ValueError("execution plan is not accepted for the requested directional side")
         if quantity <= 0 or risk_amount_usdt <= 0 or notional_usdt <= 0 or group_budget_usdt <= 0:
             raise ValueError("directional quantity and risk/allocation values must be > 0")
+        if market_type == "spot" and not protection_supported(
+            self.protection_adapter, symbol
+        ):
+            # Cash spot on a venue without trigger stops can never be protected;
+            # refuse before any order (and before reserving risk budget).
+            return DirectionalExecutionResult(
+                "", "CANCELLED", "protective_stop_unsupported"
+            )
 
         position_id = str(uuid.uuid4())
         risk_group_id = position_id

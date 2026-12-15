@@ -2,7 +2,7 @@ import pytest
 
 from directional_lifecycle import PositionState
 from directional_position_manager import DirectionalPositionManager
-from directional_protection import NormalizedProtectiveOrder
+from directional_protection import NormalizedProtectiveOrder, protection_supported
 
 
 class FakeStore:
@@ -191,6 +191,25 @@ def test_position_manager_releases_shared_budget_only_after_closed_state():
     assert store.positions["pos-1"]["status"] == "CLOSED"
     assert risk_manager.released == ["pos-1"]
 
+
+
+def test_protection_supported_defaults_true_for_adapters_without_a_capability_probe():
+    # Historic adapters place and verify the stop; only venues that declare the
+    # capability are checked up front.
+    assert protection_supported(object(), "BTC/USDT") is True
+
+
+def test_protection_supported_follows_venue_capability_and_fails_closed_on_error():
+    class Unsupported:
+        def supports_protective_stop(self, symbol):
+            return False
+
+    class Broken:
+        def supports_protective_stop(self, symbol):
+            raise RuntimeError("markets not loaded")
+
+    assert protection_supported(Unsupported(), "ENA/USDT") is False
+    assert protection_supported(Broken(), "ENA/USDT") is False
 
 
 def test_position_manager_cancels_unfilled_entry_and_releases_reservation():

@@ -9,6 +9,7 @@ import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from directional_position_sizer import PositionSizingRejected, size_directional_position
+from directional_protection import protection_supported
 from directional_universe import resolve_active_universe
 from directional_runner_types import (
     DirectionalMarketConstraints,
@@ -394,6 +395,19 @@ class DirectionalRunner:
             spot_signal_seen = False
             for component in components:
                 route_symbol = component.get("symbol_routes", {}).get(symbol, spot_symbol)
+                if not protection_supported(
+                    component.get("protection_adapter"), route_symbol
+                ):
+                    # The venue cannot hold a trigger stop for this market, so a
+                    # Spot LONG here would only enter and be emergency-closed.
+                    self._record_evaluation(
+                        str(component.get("exchange_name")), route_symbol,
+                        "SPOT_LONG", "protection_unsupported",
+                    )
+                    self._count(
+                        f"spot_protection_unsupported:{component.get('exchange_name')}"
+                    )
+                    continue
                 try:
                     evaluation = component["market_data_provider"].evaluate(route_symbol)
                     spot_signal = evaluation.signal

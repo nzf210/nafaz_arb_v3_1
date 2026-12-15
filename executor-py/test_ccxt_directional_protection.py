@@ -23,8 +23,11 @@ class FakeCCXTExchange:
         self.created = (symbol, order_type, side, amount, price, params)
         return self.order
 
-    def fetch_order(self, order_id, symbol):
+    def fetch_order(self, order_id, symbol, params=None):
         return self.order
+
+    def cancel_order(self, order_id, symbol, params=None):
+        return {"id": order_id}
 
 
 def test_mexc_style_linear_perpetual_stop_uses_contracts_and_reduce_only():
@@ -54,6 +57,26 @@ def test_cash_spot_stop_is_sell_only_and_normalized_close_only():
     assert exchange.created[5]["triggerDirection"] == "descending"
 
 
+def test_protective_stop_capability_is_reported_per_market():
+    class MexcSpotShape(FakeCCXTExchange):
+        def feature_value(self, symbol, method, feature):
+            # MEXC cash spot declares triggerPrice: False but supports reduceOnly.
+            return feature != "triggerPrice"
+
+    class NoCreate(FakeCCXTExchange):
+        create_order = None
+
+    assert CCXTTriggerProtectionAdapter(
+        MexcSpotShape(), "spot"
+    ).supports_protective_stop("ENA/USDT") is False
+    assert CCXTTriggerProtectionAdapter(
+        FakeCCXTExchange(), "spot"
+    ).supports_protective_stop("BTC/USDT") is True
+    assert CCXTTriggerProtectionAdapter(
+        NoCreate(), "spot"
+    ).supports_protective_stop("BTC/USDT") is False
+
+
 def test_protection_adapter_fails_closed_when_trigger_feature_is_not_supported():
     class Unsupported(FakeCCXTExchange):
         def feature_value(self, symbol, method, feature):
@@ -67,9 +90,13 @@ def test_protection_adapter_fails_closed_when_trigger_feature_is_not_supported()
 def test_cancel_stop_order_requires_terminal_cancel_confirmation():
     class CancelExchange(FakeCCXTExchange):
         def __init__(self, status):
-            super().__init__(order={"id": "stop-1", "status": status})
+            super().__init__(order={
+                "id": "stop-1", "symbol": "BTC/USDT:USDT", "type": "market",
+                "side": "sell", "amount": 10, "triggerPrice": 49000,
+                "status": status,
+            })
 
-        def cancel_order(self, order_id, symbol):
+        def cancel_order(self, order_id, symbol, params=None):
             return {"id": order_id}
 
     assert CCXTTriggerProtectionAdapter(
@@ -159,3 +186,108 @@ def test_mexc_numeric_protective_order_side_is_normalized():
     adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
     order = adapter.fetch_stop_order("stop-num", "BTC/USDT:USDT")
     assert order.side == "sell"
+
+
+PLAN_ORDER = {
+    "id": "plan-1",
+    "symbol": "BTC/USDT:USDT",
+    "side": "buy",
+    "type": None,
+    "amount": 10,
+    "triggerPrice": 49000,
+    "status": "open",
+    "info": {
+        "id": "plan-1", "symbol": "BTC_USDT", "side": "2", "vol": "10",
+        "state": "1", "orderType": "5", "triggerType": "1",
+        "triggerPrice": "49000",
+    },
+}
+
+
+class MexcPlanExchange(FakeCCXTExchange):
+    id = "mexc"
+
+    def __init__(self, open_orders=None):
+        super().__init__(order={"id": "plan-1"})
+        self.open_orders = list(open_orders if open_orders is not None else [PLAN_ORDER])
+        self.fetch_open_calls = []
+
+    def fetch_open_orders(self, symbol=None, since=None, limit=None, params=None):
+        self.fetch_open_calls.append((symbol, params))
+        return list(self.open_orders)
+
+
+def test_mexc_bare_plan_order_echo_is_read_back_before_verification():
+    exchange = MexcPlanExchange()
+    adapter = CCXTTriggerProtectionAdapter(
+        exchange, "linear_perpetual", sleeper=lambda _: None,
+    )
+    placed = adapter.place_stop_market(
+        "BTC/USDT:USDT", "buy", 0.01, 49000, True, "cid-plan"
+    )
+    # The placement echo only carried an id, so it must not be trusted.
+    assert placed.order_id == "plan-1"
+    assert placed.status == "pending"
+    fetched = adapter.fetch_stop_order("plan-1", "BTC/USDT:USDT")
+    assert exchange.fetch_open_calls[-1][1] == {"trigger": True}
+    assert fetched.order_type == "stop_market"
+    assert fetched.reduce_only is True
+    verified, reason = verify_protective_order(
+        fetched, "SHORT", 0.01, 49000, price_tolerance=0.0
+    )
+    assert verified, reason
+
+
+def test_mexc_plan_order_fetch_retries_a_lagging_trigger_list():
+    class Lagging(MexcPlanExchange):
+        def __init__(self):
+            super().__init__(open_orders=[])
+            self.calls = 0
+
+        def fetch_open_orders(self, symbol=None, since=None, limit=None, params=None):
+            self.calls += 1
+            return [] if self.calls == 1 else [PLAN_ORDER]
+
+    exchange = Lagging()
+    adapter = CCXTTriggerProtectionAdapter(
+        exchange, "linear_perpetual", sleeper=lambda _: None,
+    )
+    fetched = adapter.fetch_stop_order("plan-1", "BTC/USDT:USDT")
+    assert fetched.order_id == "plan-1"
+    assert exchange.calls == 2
+
+
+def test_mexc_plan_order_cancel_is_confirmed_by_leaving_the_trigger_list():
+    exchange = MexcPlanExchange()
+    adapter = CCXTTriggerProtectionAdapter(
+        exchange, "linear_perpetual", sleeper=lambda _: None,
+    )
+    exchange.open_orders = []
+    assert adapter.cancel_stop_order("plan-1", "BTC/USDT:USDT") is True
+
+
+def test_okx_trigger_stop_is_fetched_from_the_algo_endpoint():
+    class OkxAlgo(FakeCCXTExchange):
+        id = "okx"
+
+        def __init__(self):
+            super().__init__(order={
+                "id": "algo-1", "symbol": "BTC/USDT", "type": "trigger",
+                "side": "sell", "amount": 0.01, "triggerPrice": 49000,
+                "status": "open",
+            })
+            self.fetch_params = None
+
+        def fetch_order(self, order_id, symbol, params=None):
+            self.fetch_params = params
+            return self.order
+
+    exchange = OkxAlgo()
+    adapter = CCXTTriggerProtectionAdapter(exchange, "spot")
+    fetched = adapter.fetch_stop_order("algo-1", "BTC/USDT")
+    assert exchange.fetch_params == {"stop": True}
+    assert fetched.order_type == "stop_market"
+    verified, reason = verify_protective_order(
+        fetched, "LONG", 0.01, 49000, price_tolerance=0.0
+    )
+    assert verified, reason

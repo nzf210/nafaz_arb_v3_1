@@ -55,10 +55,11 @@ class CCXTDirectionalExchangeStateProvider:
             if not base:
                 raise RuntimeError("spot base currency unavailable")
             balance = client.fetch_balance()
-            total = balance.get("total", {}) if isinstance(balance, dict) else {}
-            if base not in total or total[base] is None:
-                raise RuntimeError(f"spot total balance missing for {base}")
-            total_base = float(total[base])
+            total = balance.get("total") if isinstance(balance, dict) else None
+            raw = total.get(base) if isinstance(total, dict) else None
+            # Venues omit zero balances, so absent means the account holds none
+            # of the base currency: a valid zero starting point.
+            total_base = 0.0 if raw is None else float(raw)
             baseline = float(baseline_base_balance)
             if (
                 not math.isfinite(total_base) or not math.isfinite(baseline)

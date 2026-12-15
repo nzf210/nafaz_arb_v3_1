@@ -25,6 +25,7 @@ class FakeStore:
         self.positions = {}
         self.orders = []
         self.events = []
+        self.pnl_events = []
         self.claimed_signals = set()
         self.signal_outcomes = []
 
@@ -57,6 +58,10 @@ class FakeStore:
 
     def upsert_directional_order(self, order):
         self.orders.append(order)
+        return True
+
+    def record_directional_pnl_event(self, **event):
+        self.pnl_events.append(event)
         return True
 
 
@@ -152,6 +157,21 @@ def _plan():
     return ExecutionPlan(True, "MARKET", "BUY", 0.01, None, "urgency_market")
 
 
+def test_spot_entry_is_refused_when_venue_cannot_hold_a_trigger_stop():
+    executor, store, risk, adapter, redis = _executor()
+    executor.protection_adapter.supports_protective_stop = lambda symbol: False
+    result = executor.execute(
+        _signal(), "mexc", "ENA/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "CANCELLED"
+    assert result.reason == "protective_stop_unsupported"
+    # Nothing was reserved, created, or sent to the venue.
+    assert store.positions == {}
+    assert store.orders == []
+    assert risk.released == []
+    assert redis.get("core:kill_switch") is None
+
+
 def test_directional_order_executor_opens_and_protects_single_leg_position():
     executor, store, risk, adapter, redis = _executor()
     result = executor.execute(
@@ -206,7 +226,8 @@ def test_directional_order_executor_emergency_closes_partial_fill_if_entry_order
     assert result.close_verified is True
     assert redis.get("core:kill_switch") == "true"
     assert store.positions[result.position_id]["status"] == "CLOSED"
-    assert store.positions[result.position_id]["quantity"] == 0.002
+    # The close flattened the whole tracked quantity.
+    assert store.positions[result.position_id]["quantity"] == 0.0
 
 
 def test_directional_order_executor_emergency_closes_if_protection_fails():
@@ -218,6 +239,115 @@ def test_directional_order_executor_emergency_closes_if_protection_fails():
     assert result.close_verified is True
     assert store.positions[result.position_id]["status"] == "CLOSED"
     assert risk.released == [result.position_id]
+
+
+def test_emergency_close_records_verified_pnl_instead_of_leaving_null():
+    order = NormalizedEntryOrder(
+        "entry-fee", "BTC/USDT", "buy", "market", 0.01, 0.01, 50000, "closed",
+        "cid-fee", {
+            "status": "closed",
+            "fee": {"cost": 0.005, "currency": "USDT"},
+            "fees": [{"cost": 0.005, "currency": "USDT"}],
+        },
+    )
+    executor, store, risk, adapter, redis = _executor(
+        order=order, protection=False
+    )
+    adapter.close_position = lambda symbol, side, quantity, pre_entry_base_balance=None: (
+        {
+            "id": "emergency-fee", "type": "market", "side": "sell",
+            "amount": quantity, "filled": quantity, "average": 49900,
+            "status": "closed",
+            "fee": {"cost": 0.01, "currency": "USDT"},
+            "fees": [{"cost": 0.01, "currency": "USDT"}],
+        },
+        True,
+    )
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "CLOSED"
+    position = store.positions[result.position_id]
+    assert position["quantity"] == 0.0
+    assert position["last_exit_price"] == 49900
+    # LONG 0.01 from 50000 to 49900 = -1.0 gross, minus 0.01 exit fee.
+    assert abs(position["realized_pnl_usdt"] - (-1.01)) < 1e-9
+    assert position["pnl_status"] == "VERIFIED"
+    assert len(store.pnl_events) == 1
+    assert store.pnl_events[0]["exchange_order_id"] == "emergency-fee"
+    assert store.pnl_events[0]["pnl_status"] == "VERIFIED"
+
+
+def test_emergency_close_without_a_price_leaves_an_explicit_pnl_gap():
+    executor, store, risk, adapter, redis = _executor(protection=False)
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "CLOSED"
+    assert store.pnl_events == []
+    assert store.positions[result.position_id]["pnl_status"] == "INCOMPLETE"
+    assert store.positions[result.position_id].get("realized_pnl_usdt") is None
+    gap = [payload for _, kind, payload in store.events
+           if kind == "EMERGENCY_CLOSE_PNL_UNAVAILABLE"]
+    assert len(gap) == 1
+    assert gap[0]["pnl_status"] == "INCOMPLETE"
+
+
+class LinearFakeOrderAdapter(FakeOrderAdapter):
+    market_type = "linear_perpetual"
+
+    def _order_amount_to_base(self, symbol, amount):
+        return amount * 0.1
+
+    def close_position(self, symbol, position_side, quantity, pre_entry_base_balance=None):
+        self.close_calls.append((symbol, position_side, quantity))
+        return {
+            "id": "em-fut", "type": "market", "side": "buy",
+            "amount": 1, "filled": 1, "average": 99, "status": "closed",
+            "fee": {"cost": 0.01, "currency": "USDT"},
+            "fees": [{"cost": 0.01, "currency": "USDT"}],
+        }, True
+
+
+def test_futures_emergency_close_converts_contracts_and_uses_funding_provider():
+    store = FakeStore()
+    manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    risk = FakeRiskManager()
+    adapter = LinearFakeOrderAdapter(order=NormalizedEntryOrder(
+        "entry-fut", "BTC/USDT:USDT", "sell", "market", 0.1, 0.1, 100,
+        "closed", "cid-fut", {
+            "status": "closed",
+            "fee": {"cost": 0.005, "currency": "USDT"},
+            "fees": [{"cost": 0.005, "currency": "USDT"}],
+        },
+    ))
+    redis = FakeRedis()
+    executor = DirectionalOrderExecutor(
+        store, manager, risk, adapter, FakeProtectionAdapter(False), redis,
+        clock_ms=lambda: 123,
+        funding_provider=lambda position, opened, closed: 0.0,
+    )
+    signal = SimpleNamespace(
+        action=DirectionalAction.FUTURES_SHORT,
+        initial_stop=101,
+        targets=TargetPlan(98, 97, 1.5, 2.0),
+        atr_1h_snapshot=1,
+        regime=MarketRegime.BULLISH_STRONG,
+    )
+    result = executor.execute(
+        signal, "mexc", "BTC/USDT:USDT", 0.1, 1.0, 0.2, 10,
+        ExecutionPlan(True, "MARKET", "SELL", 0.1, None, "liquidity_mode_market"),
+    )
+    assert result.status == "CLOSED"
+    position = store.positions[result.position_id]
+    assert position["quantity"] == 0.0
+    assert position["last_exit_price"] == 99
+    # SHORT 0.1 from 100 to 99 = +0.1 gross, minus 0.01 exit fee.
+    assert abs(position["realized_pnl_usdt"] - 0.09) < 1e-9
+    assert position["pnl_status"] == "VERIFIED"
+    assert len(store.pnl_events) == 1
+    assert store.pnl_events[0]["pnl_status"] == "VERIFIED"
+    assert store.pnl_events[0]["funding_usdt"] == 0.0
 
 
 
@@ -246,7 +376,8 @@ def test_directional_order_executor_emergency_closes_overfill():
     )
     assert result.status == "CLOSED"
     assert result.close_verified
-    assert store.positions[result.position_id]["quantity"] == 0.02
+    # Closing the overfill flattens the position.
+    assert store.positions[result.position_id]["quantity"] == 0.0
     assert risk.released == [result.position_id]
 
 

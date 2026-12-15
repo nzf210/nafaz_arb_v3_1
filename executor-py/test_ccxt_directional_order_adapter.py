@@ -101,6 +101,37 @@ def test_spot_close_verifies_base_balance_and_fails_closed_without_balance_api()
         )
 
 
+def test_spot_base_balance_treats_omitted_currency_as_zero_and_rejects_invalid_values():
+    class OmittedBase(FakeExchange):
+        def fetch_balance(self):
+            return {"total": {"USDT": 25.0}}
+
+    adapter = CCXTDirectionalOrderAdapter(OmittedBase(), "spot")
+    # Venues omit zero balances, so an absent base is a zero baseline.
+    assert adapter.fetch_spot_base_balance("BTC/USDT") == 0.0
+
+    class NegativeBase(FakeExchange):
+        def fetch_balance(self):
+            return {"total": {"BTC": -1.0}}
+
+    with pytest.raises(RuntimeError, match="invalid spot total balance"):
+        CCXTDirectionalOrderAdapter(NegativeBase(), "spot").fetch_spot_base_balance(
+            "BTC/USDT"
+        )
+
+
+def test_spot_close_sells_nothing_when_venue_omits_an_unheld_base():
+    class OmittedBase(FakeExchange):
+        def fetch_balance(self):
+            return {"total": {"USDT": 25.0}}
+
+    order, flat = CCXTDirectionalOrderAdapter(OmittedBase(), "spot").close_position(
+        "BTC/USDT", "LONG", 0.01, 0.0
+    )
+    assert order is None
+    assert flat is True
+
+
 def test_reduce_position_is_close_only_and_normalizes_partial_quantity():
     exchange = FakeExchange()
     adapter = CCXTDirectionalOrderAdapter(exchange, "linear_perpetual")

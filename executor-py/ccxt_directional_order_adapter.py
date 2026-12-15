@@ -236,9 +236,8 @@ class CCXTDirectionalOrderAdapter:
             return None
         return self._normalize(result, symbol, requested_quantity)
 
-    def fetch_spot_base_balance(self, symbol: str) -> float:
-        if self.market_type != "spot":
-            raise ValueError("base balance snapshot is only available for cash spot")
+    def _spot_total_balance(self, symbol: str) -> float:
+        """Cash balance for a spot base currency; absent means the venue holds none."""
         if not callable(getattr(self.exchange, "fetch_balance", None)):
             raise RuntimeError("spot balance endpoint unavailable")
         market = self.exchange.market(symbol)
@@ -246,13 +245,22 @@ class CCXTDirectionalOrderAdapter:
         if not base:
             raise RuntimeError("spot market base currency unavailable")
         balance = self.exchange.fetch_balance()
-        total = balance.get("total", {}) if isinstance(balance, dict) else {}
-        if base not in total or total[base] is None:
-            raise RuntimeError(f"spot total balance missing for {base}")
-        value = float(total[base])
+        total = balance.get("total") if isinstance(balance, dict) else None
+        raw = total.get(base) if isinstance(total, dict) else None
+        # OKX, Bybit, and MEXC omit assets with a zero balance from the totals
+        # map, so an absent entry is a zero balance, not a read failure. The
+        # pre-entry baseline protects pre-existing holdings, and a zero
+        # baseline is the correct snapshot for an asset the account does not
+        # hold yet.
+        value = 0.0 if raw is None else float(raw)
         if not math.isfinite(value) or value < 0:
             raise RuntimeError(f"invalid spot total balance for {base}")
         return value
+
+    def fetch_spot_base_balance(self, symbol: str) -> float:
+        if self.market_type != "spot":
+            raise ValueError("base balance snapshot is only available for cash spot")
+        return self._spot_total_balance(symbol)
 
     def _bot_owned_spot_balance(self, symbol: str, baseline_base_balance: Optional[float]) -> float:
         if baseline_base_balance is None:

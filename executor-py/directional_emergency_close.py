@@ -3,6 +3,9 @@
 Extracted from ``directional_order_executor.py`` to keep that module under the
 SonarQube 500-line limit. The helper drives the exchange close through the
 executor's order adapter and owns the position/risk finalization contract.
+
+A verified close must never leave the position with a NULL realised PnL and no
+PnL event: this path uses the same accounting module as the exit manager.
 """
 
 from typing import Optional
@@ -20,6 +23,9 @@ def emergency_close(
 ):
     # Imported lazily: directional_order_executor imports this module.
     from directional_order_executor import DirectionalExecutionResult
+    from directional_pnl_accounting import (
+        finalize_pnl, order_reference_price, record_pnl_event,
+    )
 
     try:
         current_position = executor.position_manager._load_position(position_id)
@@ -65,25 +71,94 @@ def emergency_close(
     recorded = executor._record_close_order(
         position_id, exchange, symbol, close_side, quantity, close_order
     )
-    if flat and recorded:
+    if not (flat and recorded):
+        executor._halt("emergency_close_not_verified_or_not_persisted")
+        return DirectionalExecutionResult(
+            position_id, "EMERGENCY_EXIT", "emergency_close_not_verified_or_not_persisted",
+            quantity, entry_order_id, protection, False,
+        )
+
+    exit_price = order_reference_price(close_order)
+    filled_raw = float(close_order.get("filled") or 0.0)
+    closed_quantity = (
+        executor.order_adapter._order_amount_to_base(symbol, filled_raw)
+        if executor.order_adapter.market_type == "linear_perpetual"
+        else filled_raw
+    )
+    quantity_inferred = False
+    if closed_quantity <= 1e-12:
+        # The exchange confirmed the position is flat, so the tracked quantity
+        # was closed even when the order payload omits fill details. Record it
+        # as ESTIMATED instead of closing with no PnL record at all.
+        tracked = float(current_position.get("quantity") or 0.0)
+        if tracked > 1e-12:
+            closed_quantity = tracked
+            quantity_inferred = True
+
+    halt_reason = None
+    if closed_quantity > 0 and exit_price is not None:
+        persisted, _status, halt_reason = record_pnl_event(
+            executor.db_store, current_position, str(close_order.get("id") or ""),
+            exit_price, closed_quantity, close_order,
+            executor.funding_provider, executor.clock_ms,
+            quantity_inferred=quantity_inferred,
+        )
+        if not persisted:
+            executor._halt("emergency_close_pnl_event_persistence_failed")
+            return DirectionalExecutionResult(
+                position_id, "EMERGENCY_EXIT",
+                "exchange_flat_but_pnl_event_persistence_failed",
+                quantity, entry_order_id, protection, False,
+            )
+        updates = finalize_pnl(
+            current_position, exit_price, closed_quantity, close_order,
+            "emergency_close_verified", 0.0,
+            executor.funding_provider, executor.clock_ms,
+            fill_verified=not quantity_inferred,
+        )
+    else:
+        # No trustworthy exit price or quantity: keep the position PnL
+        # INCOMPLETE, but leave an explicit audit trail instead of a NULL
+        # realized PnL with no explanation.
         try:
-            executor.position_manager.close_position(
-                position_id, executor.risk_manager,
-                {"exit_reason": "emergency_close_verified"},
+            executor.db_store.record_directional_event(
+                position_id, "EMERGENCY_CLOSE_PNL_UNAVAILABLE", {
+                    "reason": "emergency_close_verified",
+                    "exit_price": exit_price,
+                    "closed_quantity": closed_quantity,
+                    "quantity_inferred": quantity_inferred,
+                    "pnl_status": "INCOMPLETE",
+                },
             )
         except Exception as exc:
-            executor._halt(f"risk_release_after_close_failed:{exc}")
-            return DirectionalExecutionResult(
-                position_id, "CLOSED_RISK_RELEASE_PENDING",
-                "position_flat_but_budget_release_failed",
-                quantity, entry_order_id, protection, True,
-            )
+            executor._halt(f"emergency_close_pnl_gap_unrecorded:{exc}")
+        updates = {
+            "quantity": 0.0, "pnl_status": "INCOMPLETE",
+            "unrealized_pnl_usdt": 0.0,
+            "exit_reason": "emergency_close_verified",
+            "last_exit_price": exit_price,
+        }
+    updates.update({
+        "protection_status": "NOT_REQUIRED",
+        "exchange_stop_order_id": None,
+    })
+    try:
+        if not executor.db_store.update_directional_position(position_id, updates):
+            raise RuntimeError("emergency-close position update could not be persisted")
+        executor.position_manager.close_position(
+            position_id, executor.risk_manager,
+            {"exit_reason": "emergency_close_verified"},
+        )
+    except Exception as exc:
+        executor._halt(f"emergency_close_database_finalize_failed:{exc}")
         return DirectionalExecutionResult(
-            position_id, "CLOSED", "emergency_close_verified",
+            position_id, "CLOSED_RISK_RELEASE_PENDING",
+            "exchange_flat_but_database_finalize_failed",
             quantity, entry_order_id, protection, True,
         )
-    executor._halt("emergency_close_not_verified_or_not_persisted")
+    if halt_reason:
+        executor._halt(halt_reason)
     return DirectionalExecutionResult(
-        position_id, "EMERGENCY_EXIT", "emergency_close_not_verified_or_not_persisted",
-        quantity, entry_order_id, protection, False,
+        position_id, "CLOSED", "emergency_close_verified",
+        quantity, entry_order_id, protection, True,
     )

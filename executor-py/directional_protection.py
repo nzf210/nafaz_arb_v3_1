@@ -37,6 +37,23 @@ class ProtectionAdapter(Protocol):
     def fetch_stop_order(self, order_id: str, symbol: str) -> NormalizedProtectiveOrder: ...
 
 
+def protection_supported(adapter: Optional[ProtectionAdapter], symbol: str) -> bool:
+    """True unless the adapter explicitly declares protective stops unsupported.
+
+    Adapters that do not expose the capability probe keep the historic
+    fail-closed behaviour of placing the stop and verifying it. Venues that do
+    expose it (the CCXT adapter) are checked before any order is routed, so a
+    market that cannot hold a trigger stop never receives an unprotected entry.
+    """
+    checker = getattr(adapter, "supports_protective_stop", None)
+    if not callable(checker):
+        return True
+    try:
+        return bool(checker(symbol))
+    except Exception:
+        return False
+
+
 def verify_protective_order(
     order: NormalizedProtectiveOrder,
     position_side: str,

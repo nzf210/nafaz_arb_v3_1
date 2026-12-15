@@ -272,6 +272,10 @@ def build_directional_runtime(
             fill_poll_interval_seconds=float(
                 urgency_cfg.get("entry_fill_poll_interval_seconds", 2)
             ),
+            funding_provider=(
+                CCXTFundingProvider(client)
+                if market_type == "linear_perpetual" else None
+            ),
         )
 
         def execution_config_for(symbol, entry_price, ex=exchange_name, mt=market_type):
@@ -306,6 +310,7 @@ def build_directional_runtime(
             "market_data_provider": market_data_provider,
             "exchange_name": exchange_name,
             "market_type": market_type,
+            "protection_adapter": protection_adapter,
             "execution_optimizer": optimizer,
             "execution_preflight_optimizer": preflight_optimizer,
             "order_executor": order_executor,

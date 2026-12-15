@@ -1,6 +1,7 @@
 """CCXT adapter for normalized trigger-stop placement; unsupported features fail closed."""
 
 import math
+import time
 from typing import Any, Dict, Optional
 
 from directional_protection import NormalizedProtectiveOrder
@@ -26,6 +27,9 @@ class CCXTTriggerProtectionAdapter:
         market_type: str,
         extra_params: Optional[Dict[str, Any]] = None,
         spot_margin: bool = False,
+        retry_attempts: int = 4,
+        retry_backoff_seconds: float = 0.5,
+        sleeper=None,
     ):
         if market_type not in ("spot", "linear_perpetual"):
             raise ValueError("market_type must be spot or linear_perpetual")
@@ -34,6 +38,11 @@ class CCXTTriggerProtectionAdapter:
         self.exchange = exchange
         self.market_type = market_type
         self.extra_params = dict(extra_params or {})
+        # MEXC publishes trigger orders through a separate plan-order list that
+        # can lag the placement response by a moment.
+        self.retry_attempts = max(1, int(retry_attempts))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
+        self._sleep = sleeper or time.sleep
 
     def _feature_state(self, symbol: str, feature: str) -> Optional[bool]:
         """True/False when ccxt declares the feature, None when it is unknown."""
@@ -48,6 +57,17 @@ class CCXTTriggerProtectionAdapter:
 
     def _supports(self, symbol: str, feature: str) -> bool:
         return self._feature_state(symbol, feature) is True
+
+    def supports_protective_stop(self, symbol: str) -> bool:
+        """True only when CCXT declares trigger-price stops for this market.
+
+        MEXC cash spot declares ``triggerPrice: False``; routing a Spot LONG
+        there could only end in a protection failure, so the entry is refused
+        before any order is placed.
+        """
+        if not callable(getattr(self.exchange, "create_order", None)):
+            return False
+        return self._supports(symbol, "triggerPrice")
 
     @staticmethod
     def _as_bool(value: Any) -> bool:
@@ -154,10 +174,16 @@ class CCXTTriggerProtectionAdapter:
             reduce_only = side == "sell"
         if trigger is None or not math.isfinite(float(trigger)) or not math.isfinite(quantity):
             raise ValueError("non-finite exchange protective order values")
+        if order_type in ("market", "conditional", "trigger"):
+            order_type = "stop_market"
+        elif order_type == "" and str(info.get("orderType") or "").strip() in ("", "5"):
+            # MEXC plan/trigger orders carry no unified ``type``; ``orderType``
+            # 5 is the market execution this adapter places.
+            order_type = "stop_market"
         return NormalizedProtectiveOrder(
             order_id=str(order.get("id") or info.get("algoId") or ""),
             symbol=str(order.get("symbol") or symbol),
-            order_type="stop_market" if order_type in ("market", "conditional", "trigger") else order_type,
+            order_type=order_type,
             side=side,
             quantity=quantity,
             trigger_price=float(trigger),
@@ -215,21 +241,103 @@ class CCXTTriggerProtectionAdapter:
         order = self.exchange.create_order(symbol, "market", side, amount, None, params)
         # We explicitly requested a close-only order, so the placement response
         # is close-only even when the venue omits a reduceOnly flag.
+        order_id = self._response_order_id(order)
+        if order_id and not self._response_has_fill_details(order):
+            # MEXC answers plan orders with the bare trigger order id. The real
+            # state must be read back before verification; fabricating the
+            # placement echo would defeat the verification contract.
+            return NormalizedProtectiveOrder(
+                order_id=order_id,
+                symbol=symbol,
+                order_type="stop_market",
+                side=side,
+                quantity=quantity,
+                trigger_price=float(trigger_price),
+                reduce_only=True,
+                status="pending",
+            )
         return self._normalize(
             order, symbol, side_hint=side,
             reduce_only_hint=self.market_type == "linear_perpetual",
         )
 
+    @staticmethod
+    def _response_order_id(order: Any) -> str:
+        if not isinstance(order, dict):
+            return ""
+        info = order.get("info") if isinstance(order.get("info"), dict) else {}
+        return str(
+            order.get("id") or info.get("algoId") or info.get("orderId") or ""
+        )
+
+    @staticmethod
+    def _response_has_fill_details(order: Any) -> bool:
+        if not isinstance(order, dict):
+            return False
+        info = order.get("info") if isinstance(order.get("info"), dict) else {}
+        amount = order.get("amount")
+        if amount is None:
+            amount = info.get("sz") or info.get("vol")
+        trigger = (
+            order.get("triggerPrice") or order.get("stopPrice")
+            or info.get("triggerPrice") or info.get("stopPrice")
+            or info.get("slTriggerPx")
+        )
+        return amount is not None and trigger is not None
+
+    def _fetch_mexc_trigger_order(self, order_id: str, symbol: str) -> Optional[Dict[str, Any]]:
+        fetch_open = getattr(self.exchange, "fetch_open_orders", None)
+        if not callable(fetch_open):
+            return None
+        try:
+            orders = fetch_open(symbol, None, None, {"trigger": True})
+        except TypeError:
+            orders = fetch_open(symbol, params={"trigger": True})
+        for candidate in orders or []:
+            if not isinstance(candidate, dict):
+                continue
+            if str(candidate.get("id") or "") == str(order_id):
+                return candidate
+        return None
+
     def fetch_stop_order(self, order_id: str, symbol: str) -> NormalizedProtectiveOrder:
-        order = self.exchange.fetch_order(order_id, symbol)
+        if self._exchange_id == "okx":
+            # OKX exposes algo/trigger orders on a separate trade endpoint.
+            order = self.exchange.fetch_order(order_id, symbol, {"stop": True})
+        elif self._exchange_id == "mexc" and self.market_type == "linear_perpetual":
+            if not callable(getattr(self.exchange, "fetch_open_orders", None)):
+                order = self.exchange.fetch_order(order_id, symbol)
+            else:
+                order = None
+                for attempt in range(self.retry_attempts):
+                    order = self._fetch_mexc_trigger_order(order_id, symbol)
+                    if order is not None:
+                        break
+                    if attempt + 1 < self.retry_attempts:
+                        self._sleep(self.retry_backoff_seconds)
+                if order is None:
+                    raise LookupError(f"trigger order {order_id} is not open")
+        else:
+            order = self.exchange.fetch_order(order_id, symbol)
         return self._normalize(order, symbol)
+
+    def _stop_cancel_params(self) -> Dict[str, Any]:
+        if self._exchange_id == "okx":
+            return {"stop": True}
+        if self._exchange_id == "mexc" and self.market_type == "linear_perpetual":
+            return {"trigger": True}
+        return {}
 
     def cancel_stop_order(self, order_id: str, symbol: str) -> bool:
         if not callable(getattr(self.exchange, "cancel_order", None)) or not callable(
             getattr(self.exchange, "fetch_order", None)
         ):
             return False
-        self.exchange.cancel_order(order_id, symbol)
-        final = self.exchange.fetch_order(order_id, symbol)
-        status = str(final.get("status") or "").lower()
+        self.exchange.cancel_order(order_id, symbol, self._stop_cancel_params())
+        try:
+            final = self.fetch_stop_order(order_id, symbol)
+        except LookupError:
+            # MEXC plan orders leave the open list once cancelled.
+            return True
+        status = str(final.status or "").lower()
         return status in ("canceled", "cancelled", "closed", "expired", "rejected")
