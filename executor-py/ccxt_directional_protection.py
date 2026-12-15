@@ -144,6 +144,10 @@ class CCXTTriggerProtectionAdapter:
             raw = info.get("reduceOnly")
         if self._as_bool(raw) or hint:
             return True
+        # OKX close-only algo orders echo cxlOnClosePos instead of reduceOnly
+        # (live 2026-12-15); the flag proves the stop cannot open a position.
+        if info.get("cxlOnClosePos"):
+            return True
         if self.market_type == "linear_perpetual" and self._exchange_id == "mexc":
             for candidate in (order.get("side"), info.get("side")):
                 if isinstance(candidate, bool):

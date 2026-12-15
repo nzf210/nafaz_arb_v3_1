@@ -406,3 +406,16 @@ def test_okx_linear_stop_uses_cxl_on_close_pos_instead_of_reduce_only():
     assert "reduceOnly" not in params
     assert order.reduce_only is True
     assert order.order_id == "algo-1"
+
+
+def test_okx_algo_readback_cxl_on_close_pos_counts_as_reduce_only():
+    # fetch_stop_order normalizes without a hint; OKX echoes cxlOnClosePos on
+    # the algo order instead of reduceOnly, and verification must accept it.
+    order = OkxFakeExchange(order={
+        "id": "algo-1", "symbol": "TQQQ/USDT:USDT", "type": "market",
+        "side": "buy", "amount": 9, "triggerPrice": 45.87,
+        "status": "live", "info": {"cxlOnClosePos": "canceled"},
+    })
+    adapter = CCXTTriggerProtectionAdapter(order, "linear_perpetual")
+    normalized = adapter.fetch_stop_order("algo-1", "TQQQ/USDT:USDT")
+    assert normalized.reduce_only is True
