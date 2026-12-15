@@ -1,11 +1,20 @@
 """Durable directional position lifecycle and protection gate."""
 
+import time
 from typing import Any, Dict, List, Optional
 
 from directional_lifecycle import PositionState, transition_position
 from directional_protection import (
     ProtectionAdapter, ProtectionResult, place_and_verify_protective_stop,
 )
+
+# OKX answers a reduceOnly stop with sCode 51205 until the entry fill is
+# visible as a position. Nothing is created on that rejection, so a short
+# retry is safe. Live 2026-12-15: a TQQQ entry was emergency-closed one second
+# after the fill for exactly this race.
+OKX_REDUCE_ONLY_RACE_CODE = "51205"
+PROTECTION_RETRY_ATTEMPTS = 3
+PROTECTION_RETRY_DELAY_SECONDS = 1.0
 
 
 class DirectionalPositionManager:
@@ -142,15 +151,26 @@ class DirectionalPositionManager:
         position = self._load_position(position_id)
         if PositionState(position["status"]) != PositionState.PROTECTION_PENDING:
             raise ValueError("position must be in PROTECTION_PENDING before stop placement")
-        result = place_and_verify_protective_stop(
-            adapter=adapter,
-            symbol=position["symbol"],
-            position_side=position["side"],
-            quantity=quantity,
-            trigger_price=stop_price,
-            client_order_id=client_order_id,
-            price_tolerance=price_tolerance,
-        )
+        result = None
+        for attempt in range(1, PROTECTION_RETRY_ATTEMPTS + 1):
+            result = place_and_verify_protective_stop(
+                adapter=adapter,
+                symbol=position["symbol"],
+                position_side=position["side"],
+                quantity=quantity,
+                trigger_price=stop_price,
+                client_order_id=client_order_id,
+                price_tolerance=price_tolerance,
+            )
+            if result.protected or result.order is not None:
+                break
+            if (
+                attempt < PROTECTION_RETRY_ATTEMPTS
+                and OKX_REDUCE_ONLY_RACE_CODE in str(result.error or "")
+            ):
+                time.sleep(PROTECTION_RETRY_DELAY_SECONDS)
+                continue
+            break
         if result.order is not None:
             order = result.order
             if not self.db_store.upsert_directional_order({

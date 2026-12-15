@@ -81,18 +81,23 @@ class CCXTDirectionalExchangeStateProvider:
         for item in positions:
             if item.get("symbol") != symbol:
                 continue
-            side = str(item.get("side") or "").upper()
-            if side not in ("LONG", "SHORT"):
-                raise RuntimeError(f"position side missing for {symbol}")
             contracts = item.get("contracts")
             if contracts is None:
                 raise RuntimeError(f"position contracts missing for {symbol}")
             contracts = abs(float(contracts))
             if not math.isfinite(contracts):
                 raise RuntimeError(f"invalid position contracts for {symbol}")
+            if contracts <= 0:
+                # OKX answers with a zero-contract placeholder row (pos='0',
+                # side=None) for a flat symbol. Treating it as an error kept a
+                # flat position stuck in EMERGENCY_EXIT for 22 minutes and
+                # halted entries (live 2026-12-15).
+                continue
+            side = str(item.get("side") or "").upper()
+            if side not in ("LONG", "SHORT"):
+                raise RuntimeError(f"position side missing for {symbol}")
             quantity = contracts * contract_size
-            if quantity > 1e-8:
-                result.append(ExchangePosition(symbol, side, quantity))
+            result.append(ExchangePosition(symbol, side, quantity))
         return result
 
     def fetch_stop_order(self, exchange: str, order_id: str, symbol: str):

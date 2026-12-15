@@ -684,3 +684,66 @@ def test_passive_limit_entry_gets_bounded_fill_wait_before_cancel():
     assert result.status == "PROTECTED"
     assert adapter.fetches == 1
     assert adapter.cancel_calls == 0
+
+class OkxRaceProtectionAdapter(FakeProtectionAdapter):
+    """OKX rejects reduceOnly with 51205 until the fill shows up as a position."""
+
+    def __init__(self, rejections=1):
+        super().__init__(True)
+        self.rejections = rejections
+        self.attempts = 0
+
+    def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
+        self.attempts += 1
+        if self.attempts <= self.rejections:
+            raise RuntimeError(
+                'okx {"code":"1","data":[{"sCode":"51205","sMsg":"Reduce Only is not available."}]}'
+            )
+        return super().place_stop_market(
+            symbol, side, quantity, trigger_price, reduce_only, client_order_id
+        )
+
+
+def _race_executor(rejections):
+    store = FakeStore()
+    manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    adapter = FakeOrderAdapter()
+    protection = OkxRaceProtectionAdapter(rejections)
+    executor = DirectionalOrderExecutor(
+        store, manager, FakeRiskManager(True), adapter, protection, FakeRedis(),
+        clock_ms=lambda: 123,
+    )
+    return executor, store, adapter, protection
+
+
+def test_stop_placement_retries_the_okx_reduce_only_position_race(monkeypatch):
+    # Live 2026-12-15: a TQQQ entry was emergency-closed one second after the
+    # fill because OKX rejected the reduceOnly stop with 51205.
+    sleeps = []
+    monkeypatch.setattr(
+        "directional_position_manager.time.sleep", sleeps.append
+    )
+    executor, store, adapter, protection = _race_executor(rejections=1)
+
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+
+    assert result.status == "PROTECTED"
+    assert protection.attempts == 2
+    assert sleeps == [1.0]
+    assert adapter.close_calls == []
+
+
+def test_stop_placement_gives_up_after_three_okx_race_rejections(monkeypatch):
+    monkeypatch.setattr(
+        "directional_position_manager.time.sleep", lambda _s: None
+    )
+    executor, store, adapter, protection = _race_executor(rejections=99)
+
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+
+    assert protection.attempts == 3
+    assert result.status == "CLOSED"

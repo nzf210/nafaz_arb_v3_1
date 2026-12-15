@@ -60,6 +60,34 @@ def test_spot_reconciliation_treats_omitted_base_currency_as_zero_holdings():
         provider.fetch_positions("mexc", "ENA/USDT", 5.0)
 
 
+def test_flat_placeholder_row_without_side_is_flat_not_an_error():
+    # OKX returns one row per requested symbol even when flat: contracts=0,
+    # side=None. Live 2026-12-15 that raised "position side missing" and kept
+    # a flat position stuck in EMERGENCY_EXIT, halting entries.
+    exchange = FakeExchange(
+        {"contractSize": 1.0},
+        positions=[{"symbol": "TQQQ/USDT:USDT", "side": None, "contracts": 0.0}],
+    )
+    provider = CCXTDirectionalExchangeStateProvider(
+        {("okx", "linear_perpetual"): exchange}, {},
+        {("okx", "TQQQ/USDT:USDT"): "linear_perpetual"},
+    )
+    assert provider.fetch_positions("okx", "TQQQ/USDT:USDT") == []
+
+
+def test_open_row_without_side_still_fails_closed():
+    exchange = FakeExchange(
+        {"contractSize": 1.0},
+        positions=[{"symbol": "TQQQ/USDT:USDT", "side": None, "contracts": 0.9}],
+    )
+    provider = CCXTDirectionalExchangeStateProvider(
+        {("okx", "linear_perpetual"): exchange}, {},
+        {("okx", "TQQQ/USDT:USDT"): "linear_perpetual"},
+    )
+    with pytest.raises(RuntimeError, match="position side missing"):
+        provider.fetch_positions("okx", "TQQQ/USDT:USDT")
+
+
 def test_perpetual_positions_convert_contracts_to_base_quantity():
     exchange = FakeExchange(
         {"contractSize": 0.001},
