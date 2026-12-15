@@ -11,13 +11,19 @@ from typing import Any
 
 STABLE_QUOTE_CURRENCIES = ("USDT", "USDC")
 
+# MEXC rejects funding-history pageSize above 100 with code=600 "pageSize
+# error". The call then raised, funding counted as unknown, and every futures
+# close was persisted INCOMPLETE and halted entries (live 2026-12-15).
+FUNDING_HISTORY_MAX_LIMIT = {"mexc": 100}
+
 
 class CCXTFundingProvider:
     def __init__(self, exchange: Any, limit: int = 1000):
         if limit <= 0:
             raise ValueError("funding history limit must be > 0")
         self.exchange = exchange
-        self.limit = int(limit)
+        exchange_id = str(getattr(exchange, "id", "") or "").lower()
+        self.limit = min(int(limit), FUNDING_HISTORY_MAX_LIMIT.get(exchange_id, int(limit)))
 
     def __call__(
         self, position: dict, opened_at_ms: int, closed_at_ms: int
@@ -32,6 +38,10 @@ class CCXTFundingProvider:
         except Exception:
             return None
         if not isinstance(rows, (list, tuple)):
+            return None
+        # A full page means more settlements may exist beyond it; report
+        # unknown rather than silently understated funding.
+        if len(rows) >= self.limit:
             return None
 
         total = 0.0
