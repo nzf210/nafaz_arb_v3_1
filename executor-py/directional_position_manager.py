@@ -192,9 +192,13 @@ class DirectionalPositionManager:
                 continue
             break
         if not result.protected and OKX_REDUCE_ONLY_RACE_CODE in str(result.error or ""):
-            result.error = (
-                f"{result.error} attempts={PROTECTION_RETRY_ATTEMPTS} "
-                f"position_contracts={visible_contracts}"
+            result = ProtectionResult(
+                result.protected, result.order, result.reason,
+                error=(
+                    f"{result.error} attempts={PROTECTION_RETRY_ATTEMPTS} "
+                    f"position_contracts={visible_contracts}"
+                ),
+                emergency_exit_required=result.emergency_exit_required,
             )
         if result.order is not None:
             order = result.order

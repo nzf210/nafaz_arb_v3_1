@@ -790,3 +790,21 @@ def test_stop_is_placed_at_quantized_quantity_instead_of_failing_verification():
     # Tracked quantity is rounded to the same venue precision so reconcile
     # never sees stop quantity below the DB position quantity.
     assert store.positions[result.position_id]["quantity"] == pytest.approx(0.0099)
+
+
+def test_protection_failure_report_includes_retry_diagnostics(monkeypatch):
+    monkeypatch.setattr("directional_position_manager.time.sleep", lambda _s: None)
+    store = FakeStore()
+    manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    executor = DirectionalOrderExecutor(
+        store, manager, FakeRiskManager(True), FakeOrderAdapter(),
+        OkxRaceProtectionAdapter(rejections=99), FakeRedis(), clock_ms=lambda: 123,
+    )
+
+    result = executor.execute(_signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan())
+
+    failed = [event for event in store.events if event[1] == "PROTECTION_FAILED"]
+    assert result.status == "CLOSED"
+    assert len(failed) == 1
+    error = failed[0][2].get("error") or ""
+    assert "attempts=6" in error and "position_contracts=" in error
