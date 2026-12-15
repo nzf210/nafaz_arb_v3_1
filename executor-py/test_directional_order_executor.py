@@ -732,7 +732,7 @@ def test_stop_placement_retries_the_okx_reduce_only_position_race(monkeypatch):
 
     assert result.status == "PROTECTED"
     assert protection.attempts == 2
-    assert sleeps == [1.0]
+    assert sleeps == [2.0]
     assert adapter.close_calls == []
 
 
@@ -746,7 +746,7 @@ def test_stop_placement_gives_up_after_three_okx_race_rejections(monkeypatch):
         _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
     )
 
-    assert protection.attempts == 3
+    assert protection.attempts == 6
     assert result.status == "CLOSED"
 
 

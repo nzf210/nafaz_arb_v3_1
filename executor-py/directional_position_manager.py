@@ -14,8 +14,11 @@ from directional_protection import (
 # retry is safe. Live 2026-12-15: a TQQQ entry was emergency-closed one second
 # after the fill for exactly this race.
 OKX_REDUCE_ONLY_RACE_CODE = "51205"
-PROTECTION_RETRY_ATTEMPTS = 3
-PROTECTION_RETRY_DELAY_SECONDS = 1.0
+# Live 2026-12-15: OKX kept answering 51205 for the full 3x1s retry window;
+# the entry was emergency-closed for pure fee churn. The rejection places
+# nothing, so a longer in-process wait is safe.
+PROTECTION_RETRY_ATTEMPTS = 6
+PROTECTION_RETRY_DELAY_SECONDS = 2.0
 
 
 class DirectionalPositionManager:
