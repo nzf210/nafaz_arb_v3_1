@@ -68,7 +68,10 @@ take_profit:
   # 1.2 rejected most structural targets after fees. 1.0 still requires the
   # target to pay for costs and reach at least 1:1 net reward/risk.
   minimum_net_reward_risk: 1.0
-  tp1_fraction: null
+  # null = TP1 hanya mengaktifkan trailing, tidak pernah mengunci profit; setiap
+  # trade yang tidak mencapai target penuh berakhir sebagai stop-out penuh.
+  # 0.5 mengunci separuh posisi di TP1 dan menyisakan separuh untuk trailing.
+  tp1_fraction: 0.5
 
 risk:
   risk_pct: 0.02

@@ -354,14 +354,28 @@ def format_history(trades: List[Dict[str, Any]], summary: Optional[Dict[str, Any
             f"(win {summary.get('wins', 0)} / loss {summary.get('losses', 0)} / n/a {summary.get('unpriced_trades', 0)})\n"
         )
     for i, tr in enumerate(trades, 1):
-        asset = html.escape(str(tr.get("base_asset", ""))).upper()
+        directional = bool(tr.get("directional"))
+        asset = html.escape(str(tr.get("symbol") if directional else tr.get("base_asset", ""))).upper()
         qty = float(tr.get("qty", 0.0))
-        ex_a = html.escape(str(tr.get("leg_a_exchange") or "?").upper())
-        ex_b = html.escape(str(tr.get("leg_b_exchange") or "?").upper())
+        if directional:
+            venue = str(tr.get("exchange") or "?")
+        else:
+            venue = f"{tr.get('leg_a_exchange') or '?'}/{tr.get('leg_b_exchange') or '?'}"
+        venue = html.escape(venue).upper()
         reason = html.escape(str(tr.get("close_reason") or "-"))
         t = str(tr.get("closed_at", ""))[:19]
+        # Closed directional rows keep quantity=0 by design (flat), so show the
+        # real exit evidence: entry vs exit price.
+        entry_price, exit_price = tr.get("entry_price"), tr.get("exit_price")
+        if directional and entry_price is not None and exit_price is not None:
+            detail = (
+                f"entry <code>{float(entry_price):g}</code> "
+                f"exit <code>{float(exit_price):g}</code>"
+            )
+        else:
+            detail = f"qty <code>{qty:.4f}</code>"
         lines.append(
-            f"<b>{i}. {asset}</b> <code>{ex_a}/{ex_b}</code> — qty <code>{qty:.4f}</code>\n"
+            f"<b>{i}. {asset}</b> <code>{venue}</code> — {detail}\n"
             f"• {_format_pnl_value(tr)}\n"
             f"• Alasan: <i>{reason}</i> | {t}\n"
         )

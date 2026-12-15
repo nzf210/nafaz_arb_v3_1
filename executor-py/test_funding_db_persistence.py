@@ -100,6 +100,7 @@ def test_postgres_store_record_closed_trade_idempotency():
                     self.conn.last_select = (
                         len(self.conn.rows),
                         len(v_rows),
+                        len(self.conn.rows) - len(v_rows),
                         1.0,
                         0.1,
                         v_net,
@@ -109,6 +110,7 @@ def test_postgres_store_record_closed_trade_idempotency():
                         len(est_rows),
                         0.0,
                         len(inc_rows),
+                        0,
                     )
                 elif "FROM closed_trades" in q:
                     pass

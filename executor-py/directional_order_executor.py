@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import logging
+import math
 import time
 import uuid
 from typing import Any, Optional
@@ -450,10 +451,19 @@ class DirectionalOrderExecutor:
 
         average = float(order.average_price)
         entry_fee, entry_fee_known = extract_fee_usdt(order.raw_response)
+        net_filled = filled
+        raw_fee = order.raw_response.get("fee") if isinstance(order.raw_response, dict) else None
+        if isinstance(raw_fee, dict) and str(raw_fee.get("currency") or "").upper() == str(symbol.split("/")[0]).upper():
+            try:
+                base_fee = float(raw_fee.get("cost") or 0.0)
+                if math.isfinite(base_fee) and 0.0 <= base_fee < filled:
+                    net_filled = filled - base_fee
+            except (TypeError, ValueError):
+                pass
         entry_updates = {
             "entry_price": average,
-            "quantity": filled,
-            "notional_usdt": filled * average,
+            "quantity": net_filled,
+            "notional_usdt": net_filled * average,
             "opened_at_ms": self.clock_ms(),
         }
         if entry_fee_known:
@@ -488,7 +498,7 @@ class DirectionalOrderExecutor:
             )
         try:
             protection = self.position_manager.protect_position(
-                position_id, self.protection_adapter, filled,
+                position_id, self.protection_adapter, net_filled,
                 signal.initial_stop, new_client_order_id("sl"), price_tolerance,
             )
         except Exception as exc:

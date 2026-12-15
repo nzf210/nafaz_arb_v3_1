@@ -1270,6 +1270,38 @@ class PostgresStore:
                     for r in rows
                 ]
 
+    def list_directional_closed_positions(self, limit: int = 10) -> List[Dict[str, Any]]:
+        conn = self._get_conn()
+        if conn is None:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT position_id, symbol, exchange, side, quantity, entry_price,
+                       last_exit_price, realized_pnl_usdt, entry_fee_usdt,
+                       exit_fee_usdt, pnl_status, exit_reason, updated_at
+                FROM directional_positions
+                WHERE status = 'CLOSED'
+                ORDER BY updated_at DESC
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            rows = cur.fetchall()
+        return [
+            {
+                "position_id": row[0], "symbol": row[1], "exchange": row[2],
+                "side": row[3], "qty": float(row[4] or 0.0),
+                "entry_price": row[5], "exit_price": row[6],
+                "realized_pnl_usdt": float(row[7]) if row[7] is not None else None,
+                "net_pnl_usdt": float(row[7]) if row[7] is not None else None,
+                "fees_usdt": float(row[8] or 0.0) + float(row[9] or 0.0),
+                "pnl_status": row[10], "close_reason": row[11],
+                "closed_at": str(row[12]), "directional": True,
+            }
+            for row in rows
+        ]
+
     def realized_pnl_summary(self) -> Dict[str, Any]:
         conn = self._get_conn()
         if conn is None:
@@ -1279,22 +1311,37 @@ class PostgresStore:
                 """
                 SELECT COUNT(*),
                        COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN 1 ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN realized_pnl_usdt ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN fees_usdt ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN net_pnl_usdt ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND net_pnl_usdt > 0 THEN 1 ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND net_pnl_usdt < 0 THEN 1 ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND closed_at >= NOW() - INTERVAL '24 hours' THEN net_pnl_usdt ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status != 'verified' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN gross ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN fees ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' THEN net ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND net > 0 THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND net < 0 THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND closed_at >= NOW() - INTERVAL '24 hours' THEN net ELSE 0 END), 0),
                        COALESCE(SUM(CASE WHEN pnl_status = 'estimated' THEN 1 ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status = 'estimated' THEN net_pnl_usdt ELSE 0 END), 0),
-                       COALESCE(SUM(CASE WHEN pnl_status NOT IN ('verified', 'estimated') THEN 1 ELSE 0 END), 0)
-                FROM closed_trades
+                       COALESCE(SUM(CASE WHEN pnl_status = 'estimated' THEN net ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status NOT IN ('verified', 'estimated') THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN pnl_status = 'verified' AND directional THEN 1 ELSE 0 END), 0)
+                FROM (
+                    SELECT pnl_status, realized_pnl_usdt AS gross, fees_usdt AS fees,
+                           net_pnl_usdt AS net, closed_at, FALSE AS directional
+                    FROM closed_trades
+                    UNION ALL
+                    SELECT LOWER(pnl_status),
+                           realized_pnl_usdt + COALESCE(entry_fee_usdt, 0) + COALESCE(exit_fee_usdt, 0),
+                           COALESCE(entry_fee_usdt, 0) + COALESCE(exit_fee_usdt, 0),
+                           realized_pnl_usdt, updated_at, TRUE
+                    FROM directional_positions
+                    WHERE status = 'CLOSED' AND realized_pnl_usdt IS NOT NULL
+                ) t
                 """
             )
-            row = cur.fetchone() or (0, 0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0, 0.0, 0)
+
+            row = cur.fetchone() or (0, 0, 0, 0.0, 0.0, 0.0, 0, 0, 0.0, 0, 0.0, 0, 0)
         (
             total_count,
             v_count,
+            non_v_count,
             v_gross,
             v_fees,
             v_net,
@@ -1304,7 +1351,9 @@ class PostgresStore:
             est_count,
             est_net,
             inc_count,
+            dir_verified,
         ) = row
+
 
         return {
             "trades": int(total_count),
@@ -1325,6 +1374,7 @@ class PostgresStore:
             "wins": int(v_wins),
             "losses": int(v_losses),
             "unpriced_trades": int(inc_count),
+            "directional_verified_trades": int(dir_verified),
         }
 
     def update_profile_setting(self, profile_id: str, field: str, value: Any) -> bool:

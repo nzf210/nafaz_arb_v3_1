@@ -387,9 +387,9 @@ class TelegramBot:
         return []
 
     def get_closed_trades(self, limit: int = 10) -> List[Dict[str, Any]]:
-        if self.db_store and hasattr(self.db_store, "list_closed_trades"):
-            return self.db_store.list_closed_trades(limit)
-        return []
+        trades = self.db_store.list_closed_trades(limit) if self.db_store and hasattr(self.db_store, "list_closed_trades") else []
+        directional = self.db_store.list_directional_closed_positions(limit) if self.db_store and hasattr(self.db_store, "list_directional_closed_positions") else []
+        return sorted(trades + directional, key=lambda item: str(item.get("closed_at") or ""), reverse=True)[:limit]
 
     def get_pnl_summary(self) -> Dict[str, Any]:
         if self.db_store and hasattr(self.db_store, "realized_pnl_summary"):

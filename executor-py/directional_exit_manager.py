@@ -231,6 +231,21 @@ class DirectionalExitManager:
                 f"emergency_close_uncertain:{exc}", quantity,
             )
         if flat and order is None:
+            stop_backfill = self._backfill_stop_fill_pnl(position, current_position, reason)
+            if stop_backfill:
+                stop_backfill.update({
+                    "quantity": 0.0, "protection_status": "NOT_REQUIRED",
+                    "exchange_stop_order_id": None,
+                })
+                self._update(position["position_id"], stop_backfill)
+                self.position_manager.close_position(
+                    position["position_id"], self.risk_manager,
+                    {"exit_reason": reason, "exchange_flat_verified": True, "pnl_status": "VERIFIED"},
+                )
+                return ExitExecutionResult(
+                    position["position_id"], "EMERGENCY_CLOSE", "CLOSED",
+                    "protective_stop_fill_backfilled", quantity, float(stop_backfill.get("realized_pnl_usdt") or 0.0),
+                )
             try:
                 self._event(position["position_id"], "EMERGENCY_POSITION_ALREADY_FLAT", {
                     "reason": reason, "pnl_status": "INCOMPLETE",
@@ -392,6 +407,61 @@ class DirectionalExitManager:
             position, exit_price, quantity, raw_order, exit_reason,
             remaining_quantity, self.funding_provider, self.clock_ms,
             fill_verified=fill_verified,
+        )
+
+    def _backfill_stop_fill_pnl(self, position: dict, current_position: dict, reason: str) -> dict:
+        """Recover exit PnL when the protective stop itself closed the position.
+
+        Reconcile flips a position to EMERGENCY_EXIT on the quantity drift the
+        venue stop fill creates, before anyone observes the fill. The stop
+        order read-back still carries the real fill (quantity + average price),
+        so the close can be recorded with exchange-verified PnL instead of the
+        blanket INCOMPLETE that used to hide every stop-out.
+        """
+        stop_id = position.get("exchange_stop_order_id")
+        if not stop_id:
+            return {}
+        try:
+            stop_order = self.protection_adapter.fetch_stop_order(str(stop_id), position["symbol"])
+        except Exception:
+            return {}
+        filled = float(getattr(stop_order, "filled_quantity", 0.0) or 0.0)
+        exit_price = getattr(stop_order, "average_price", None)
+        if filled <= 1e-12 or exit_price is None:
+            return {}
+        raw_order = {"id": getattr(stop_order, "order_id", stop_id), "filled": filled, "average": float(exit_price)}
+        # The normalized stop payload carries no fee; the venue order does, and
+        # without it the close could never be VERIFIED. Keep the stop fill as
+        # the fallback so an unavailable re-fetch still records the exit.
+        fetch_order = getattr(self.order_adapter, "fetch_order", None)
+        if callable(fetch_order):
+            try:
+                venue_order = fetch_order(str(raw_order["id"]), position["symbol"], filled)
+                raw_filled = float(venue_order.filled_quantity or 0.0)
+                raw_price = venue_order.average_price
+                if raw_filled > 1e-12 and raw_price is not None:
+                    raw_order = {
+                        "id": venue_order.order_id or str(raw_order["id"]),
+                        "filled": raw_filled, "average": float(raw_price),
+                    }
+                    if isinstance(venue_order.raw_response, dict) and venue_order.raw_response.get("fee"):
+                        raw_order["fee"] = venue_order.raw_response["fee"]
+            except Exception:
+                pass
+        tracked = float(current_position.get("quantity") or 0.0)
+        close_qty = min(filled, tracked) if tracked > 1e-12 else filled
+        if not self._record_pnl_event(current_position, str(raw_order["id"]), float(exit_price), close_qty, raw_order):
+            return {}
+        try:
+            self._event(position["position_id"], "PROTECTIVE_STOP_FILL_BACKFILLED", {
+                "reason": reason, "exit_price": float(exit_price), "closed_quantity": close_qty,
+                "stop_order_id": str(raw_order["id"]),
+            })
+        except Exception:
+            pass
+        return self._finalize_pnl(
+            current_position, float(exit_price), close_qty, raw_order, reason, 0.0,
+            fill_verified=True,
         )
 
     def process_update(
