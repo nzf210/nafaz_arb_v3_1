@@ -479,6 +479,17 @@ class DirectionalOrderExecutor:
                     net_filled = filled - base_fee
             except (TypeError, ValueError):
                 pass
+        # Round the tracked quantity to the same venue precision the protective
+        # stop will use; otherwise reconcile sees stop=1.026676 vs DB
+        # 1.026676296 and flags the stop invalid (live 2026-12-15).
+        quantizer = getattr(self.protection_adapter, "quantize_quantity", None)
+        if callable(quantizer):
+            try:
+                quantized = float(quantizer(symbol, net_filled))
+                if math.isfinite(quantized) and 0 < quantized <= filled:
+                    net_filled = quantized
+            except Exception:
+                pass
         entry_updates = {
             "entry_price": average,
             "quantity": net_filled,

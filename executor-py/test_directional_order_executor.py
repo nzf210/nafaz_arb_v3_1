@@ -758,7 +758,9 @@ class QuantizingProtectionAdapter(FakeProtectionAdapter):
         self.placed_quantity = None
 
     def quantize_quantity(self, symbol, quantity):
-        return round(quantity - 0.0005, 6)
+        # Idempotent venue-style floor to a 0.0003 step.
+        import math as _m
+        return _m.floor(quantity / 0.0003) * 0.0003
 
     def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
         self.placed_quantity = quantity
@@ -784,4 +786,7 @@ def test_stop_is_placed_at_quantized_quantity_instead_of_failing_verification():
     )
 
     assert result.status == "PROTECTED"
-    assert protection.placed_quantity == pytest.approx(0.01 - 0.0005)
+    assert protection.placed_quantity == pytest.approx(0.0099)
+    # Tracked quantity is rounded to the same venue precision so reconcile
+    # never sees stop quantity below the DB position quantity.
+    assert store.positions[result.position_id]["quantity"] == pytest.approx(0.0099)
