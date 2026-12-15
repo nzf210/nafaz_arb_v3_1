@@ -144,9 +144,15 @@ class CCXTTriggerProtectionAdapter:
             raw = info.get("reduceOnly")
         if self._as_bool(raw) or hint:
             return True
-        # OKX close-only algo orders echo cxlOnClosePos instead of reduceOnly
-        # (live 2026-12-15); the flag proves the stop cannot open a position.
-        if info.get("cxlOnClosePos"):
+        # An explicit reduceOnly=false must never be overridden by an
+        # associated-position flag; that is the live OKX orphan-stop shape
+        # where a plain trigger order could open a new reverse position.
+        if raw is not None:
+            return False
+        # OKX associated TP/SL orders (ordType=conditional) may echo
+        # cxlOnClosePos=true; OKX requires reduceOnly=true alongside it, so
+        # only accept it when reduceOnly was not explicitly false.
+        if self._as_bool(info.get("cxlOnClosePos")):
             return True
         if self.market_type == "linear_perpetual" and self._exchange_id == "mexc":
             for candidate in (order.get("side"), info.get("side")):
@@ -193,6 +199,7 @@ class CCXTTriggerProtectionAdapter:
         info = order.get("info") if isinstance(order.get("info"), dict) else {}
         trigger = (
             order.get("triggerPrice") or order.get("stopPrice")
+            or order.get("stopLossPrice")
             or info.get("triggerPrice") or info.get("stopPrice")
             or info.get("slTriggerPx")
         )
@@ -284,11 +291,20 @@ class CCXTTriggerProtectionAdapter:
         })
         if self.market_type == "linear_perpetual":
             if str(getattr(self.exchange, "id", "")).lower() == "okx":
-                # Live 2026-12-15: OKX rejects reduceOnly conditional orders with
-                # sCode 51205 even with the position visible (10 contracts). The
-                # close-only contract comes from cxlOnClosePos: OKX cancels the
-                # algo order automatically once the position is closed.
-                params["cxlOnClosePos"] = "canceled"
+                # OKX trigger orders (ordType=trigger) reject reduceOnly with
+                # sCode 51205 and are NOT close-only. The close-only stop is a
+                # TP/SL order (ordType=conditional) with reduceOnly=true;
+                # cxlOnClosePos=true auto-cancels it when the position closes
+                # (live 2026-12-15: an orphan sell-side stop stayed live after
+                # the position was flat and could have opened a reverse leg).
+                params.pop("triggerPrice", None)
+                params.pop("triggerDirection", None)
+                params.pop("stopPrice", None)
+                params.update({
+                    "stopLossPrice": trigger_price,
+                    "reduceOnly": True,
+                    "cxlOnClosePos": True,
+                })
             else:
                 params["reduceOnly"] = True
         else:
@@ -341,6 +357,7 @@ class CCXTTriggerProtectionAdapter:
             amount = info.get("sz") or info.get("vol")
         trigger = (
             order.get("triggerPrice") or order.get("stopPrice")
+            or order.get("stopLossPrice")
             or info.get("triggerPrice") or info.get("stopPrice")
             or info.get("slTriggerPx")
         )

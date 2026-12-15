@@ -285,7 +285,8 @@ def _full_exit(manager, position_id: str, decision, current_state) -> ExitExecut
     average = order.get("average") or order.get("avgPrice") or raw_info.get("avgPrice")
     exit_price = float(average) if average not in (None, "") else None
     if not manager._record_pnl_event(
-        position, str(order.get("id") or ""), exit_price, quantity, order
+        position, str(order.get("id") or ""), exit_price, quantity, order,
+        include_entry_fee=True,
     ):
         manager._mark_emergency(position_id, "full_exit_pnl_event_persistence_failed")
         return ExitExecutionResult(

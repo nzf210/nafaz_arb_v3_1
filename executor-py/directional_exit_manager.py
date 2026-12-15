@@ -296,6 +296,7 @@ class DirectionalExitManager:
                 if not self._record_pnl_event(
                     current_position, str(order.get("id") or ""), exit_price,
                     filled_quantity, order, quantity_inferred=quantity_inferred,
+                    include_entry_fee=True,
                 ):
                     self._halt("emergency_close_pnl_event_persistence_failed")
                     return ExitExecutionResult(
@@ -391,11 +392,13 @@ class DirectionalExitManager:
     def _record_pnl_event(
         self, position: dict, order_id: str, exit_price: Optional[float],
         quantity: float, raw_order: dict, quantity_inferred: bool = False,
+        include_entry_fee: bool = False,
     ) -> bool:
         persisted, _status, halt_reason = record_pnl_event(
             self.db_store, position, order_id, exit_price, quantity, raw_order,
             self.funding_provider, self.clock_ms,
             quantity_inferred=quantity_inferred,
+            include_entry_fee=include_entry_fee,
         )
         if halt_reason:
             self._halt(halt_reason)
@@ -440,7 +443,7 @@ class DirectionalExitManager:
                 continue
             if not self._record_pnl_event(
                 current_position, str(order.get("exchange_order_id") or ""),
-                float(exit_price), filled, raw_order,
+                float(exit_price), filled, raw_order, include_entry_fee=True,
             ):
                 return {}
             try:
@@ -498,7 +501,10 @@ class DirectionalExitManager:
                 pass
         tracked = float(current_position.get("quantity") or 0.0)
         close_qty = min(filled, tracked) if tracked > 1e-12 else filled
-        if not self._record_pnl_event(current_position, str(raw_order["id"]), float(exit_price), close_qty, raw_order):
+        if not self._record_pnl_event(
+            current_position, str(raw_order["id"]), float(exit_price),
+            close_qty, raw_order, include_entry_fee=True,
+        ):
             return {}
         try:
             self._event(position["position_id"], "PROTECTIVE_STOP_FILL_BACKFILLED", {

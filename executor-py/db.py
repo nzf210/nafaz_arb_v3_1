@@ -573,7 +573,8 @@ class PostgresStore:
             "risk_budget_usdt", "reserved_risk_usdt", "quantity", "notional_usdt",
             "realized_pnl_usdt", "unrealized_pnl_usdt", "exchange_stop_order_id",
             "protection_status", "trailing_active", "tp1_hit", "last_exit_price",
-            "entry_fee_usdt", "exit_fee_usdt", "funding_usdt", "pnl_status",
+            "entry_fee_usdt", "exit_fee_usdt", "funding_usdt",
+            "entry_fee_in_realized", "pnl_status",
             "pre_entry_base_balance", "exit_reason", "opened_at_ms", "closed_at_ms",
         }
         fields = [key for key in updates if key in allowed]
@@ -1300,7 +1301,8 @@ class PostgresStore:
                 """
                 SELECT position_id, symbol, exchange, side, quantity, entry_price,
                        last_exit_price, realized_pnl_usdt, entry_fee_usdt,
-                       exit_fee_usdt, pnl_status, exit_reason, updated_at
+                       exit_fee_usdt, funding_usdt, entry_fee_in_realized,
+                       pnl_status, exit_reason, updated_at
                 FROM directional_positions
                 WHERE status = 'CLOSED'
                 ORDER BY updated_at DESC
@@ -1309,19 +1311,34 @@ class PostgresStore:
                 (limit,),
             )
             rows = cur.fetchall()
-        return [
-            {
+        positions = []
+        for row in rows:
+            realized = float(row[7]) if row[7] is not None else None
+            entry_fee = float(row[8] or 0.0)
+            exit_fee = float(row[9] or 0.0)
+            funding = float(row[10] or 0.0)
+            entry_included = bool(row[11])
+            if realized is None:
+                net_pnl = None
+                gross_pnl = None
+            elif entry_included:
+                net_pnl = realized
+                gross_pnl = realized + exit_fee - funding + entry_fee
+            else:
+                net_pnl = realized - entry_fee
+                gross_pnl = realized + exit_fee - funding
+            positions.append({
                 "position_id": row[0], "symbol": row[1], "exchange": row[2],
                 "side": row[3], "qty": float(row[4] or 0.0),
                 "entry_price": row[5], "exit_price": row[6],
-                "realized_pnl_usdt": float(row[7]) if row[7] is not None else None,
-                "net_pnl_usdt": float(row[7]) if row[7] is not None else None,
-                "fees_usdt": float(row[8] or 0.0) + float(row[9] or 0.0),
-                "pnl_status": row[10], "close_reason": row[11],
-                "closed_at": str(row[12]), "directional": True,
-            }
-            for row in rows
-        ]
+                "realized_pnl_usdt": gross_pnl,
+                "gross_pnl_usdt": gross_pnl,
+                "net_pnl_usdt": net_pnl,
+                "fees_usdt": entry_fee + exit_fee,
+                "pnl_status": row[12], "close_reason": row[13],
+                "closed_at": str(row[14]), "directional": True,
+            })
+        return positions
 
     def realized_pnl_summary(self) -> Dict[str, Any]:
         conn = self._get_conn()
@@ -1349,9 +1366,16 @@ class PostgresStore:
                     FROM closed_trades
                     UNION ALL
                     SELECT LOWER(pnl_status),
-                           realized_pnl_usdt + COALESCE(entry_fee_usdt, 0) + COALESCE(exit_fee_usdt, 0),
+                           realized_pnl_usdt
+                             + COALESCE(exit_fee_usdt, 0)
+                             - COALESCE(funding_usdt, 0)
+                             + CASE WHEN COALESCE(entry_fee_in_realized, FALSE)
+                                    THEN COALESCE(entry_fee_usdt, 0) ELSE 0 END,
                            COALESCE(entry_fee_usdt, 0) + COALESCE(exit_fee_usdt, 0),
-                           realized_pnl_usdt, updated_at, TRUE
+                           realized_pnl_usdt
+                             - CASE WHEN COALESCE(entry_fee_in_realized, FALSE)
+                                    THEN 0 ELSE COALESCE(entry_fee_usdt, 0) END,
+                           updated_at, TRUE
                     FROM directional_positions
                     WHERE status = 'CLOSED' AND realized_pnl_usdt IS NOT NULL
                 ) t

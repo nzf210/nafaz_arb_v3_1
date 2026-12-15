@@ -145,7 +145,12 @@ def test_linear_stop_places_on_exchanges_that_omit_reduce_only_feature(exchange_
     adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
     order = adapter.place_stop_market("BTC/USDT:USDT", "sell", 0.01, 49000, True, "cid-real")
     if exchange_id == "okx":
-        assert exchange.created[5]["cxlOnClosePos"] == "canceled"
+        # OKX trigger orders do not support reduceOnly (sCode 51205); the
+        # close-only stop is a TP/SL conditional order.
+        assert exchange.created[5]["stopLossPrice"] == 49000
+        assert exchange.created[5]["reduceOnly"] is True
+        assert exchange.created[5]["cxlOnClosePos"] is True
+        assert "triggerPrice" not in exchange.created[5]
     else:
         assert exchange.created[5]["reduceOnly"] is True
     assert order.order_id == "stop-real"
@@ -389,33 +394,74 @@ class OkxFakeExchange(FakeCCXTExchange):
     id = "okx"
 
 
-def test_okx_linear_stop_uses_cxl_on_close_pos_instead_of_reduce_only():
-    # OKX answers reduceOnly conditional orders with sCode 51205 even when the
-    # position is visible (live 2026-12-15). Close-only behaviour comes from
-    # cxlOnClosePos=canceled instead.
-    exchange = OkxFakeExchange(order={
-        "id": "algo-1", "symbol": "TQQQ/USDT:USDT", "type": "market",
-        "side": "buy", "amount": 9, "triggerPrice": 45.87,
-        "reduceOnly": False, "status": "open",
-        "info": {"cxlOnClosePos": "canceled"},
+def test_okx_linear_stop_uses_conditional_reduce_only_order():
+    # OKX trigger orders reject reduceOnly with sCode 51205 and leave a
+    # non-reduce-only stop that can open a reverse leg after the position is
+    # flat. The close-only stop must be a conditional TP/SL order carrying
+    # reduceOnly=true and cxlOnClosePos=true.
+    exchange = OkxFakeExchange(market={"contractSize": 1}, order={
+        "id": "algo-1", "symbol": "TQQQ/USDT:USDT", "type": "conditional",
+        "side": "buy", "amount": 9, "stopLossPrice": 45.87,
+        "reduceOnly": True, "status": "open",
+        "info": {"algoId": "algo-1", "ordType": "conditional", "side": "buy",
+                 "sz": "9", "slTriggerPx": "45.87", "reduceOnly": "true",
+                 "state": "live"},
     })
     adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
     order = adapter.place_stop_market("TQQQ/USDT:USDT", "buy", 0.9, 45.87, True, "cid-okx")
     params = exchange.created[5]
-    assert params["cxlOnClosePos"] == "canceled"
-    assert "reduceOnly" not in params
+    assert params["stopLossPrice"] == 45.87
+    assert params["reduceOnly"] is True
+    assert params["cxlOnClosePos"] is True
+    assert "triggerPrice" not in params
+    assert "triggerDirection" not in params
     assert order.reduce_only is True
     assert order.order_id == "algo-1"
 
 
-def test_okx_algo_readback_cxl_on_close_pos_counts_as_reduce_only():
-    # fetch_stop_order normalizes without a hint; OKX echoes cxlOnClosePos on
-    # the algo order instead of reduceOnly, and verification must accept it.
-    order = OkxFakeExchange(order={
-        "id": "algo-1", "symbol": "TQQQ/USDT:USDT", "type": "market",
-        "side": "buy", "amount": 9, "triggerPrice": 45.87,
-        "status": "live", "info": {"cxlOnClosePos": "canceled"},
+def test_okx_conditional_readback_verifies_as_close_only():
+    # Real OKX algo readback shape for a conditional stop: reduceOnly is
+    # echoed as the string "true" while trigger fields live in slTriggerPx.
+    order = OkxFakeExchange(market={"contractSize": 1}, order={
+        "id": "4189827022560088064", "symbol": "XAU/USDT:USDT",
+        "type": "conditional", "side": "buy", "amount": 2,
+        "triggerPrice": None, "stopLossPrice": 3723.4,
+        "reduceOnly": True, "status": "open",
+        "info": {
+            "algoId": "4189827022560088064", "instId": "XAU-USDT-SWAP",
+            "ordType": "conditional", "side": "buy", "posSide": "net",
+            "sz": "2", "slTriggerPx": "3723.4", "slOrdPx": "-1",
+            "reduceOnly": "true", "state": "live",
+        },
     })
     adapter = CCXTTriggerProtectionAdapter(order, "linear_perpetual")
-    normalized = adapter.fetch_stop_order("algo-1", "TQQQ/USDT:USDT")
-    assert normalized.reduce_only is True
+    fetched = adapter.fetch_stop_order("4189827022560088064", "XAU/USDT:USDT")
+    assert fetched.reduce_only is True
+    verified, reason = verify_protective_order(
+        fetched, "SHORT", 2, 3723.4, price_tolerance=0.0
+    )
+    assert verified, reason
+
+
+def test_okx_legacy_trigger_readback_with_reduce_only_false_is_not_close_only():
+    # Live orphan stop 4189827022560088064 read back reduceOnly="false" and
+    # had no cxlOnClosePos. It must never be accepted as a close-only stop.
+    order = OkxFakeExchange(market={"contractSize": 1}, order={
+        "id": "4189827022560088064", "symbol": "XAU/USDT:USDT",
+        "type": "trigger", "side": "buy", "amount": 2,
+        "triggerPrice": 3723.4, "reduceOnly": False, "status": "open",
+        "info": {
+            "algoId": "4189827022560088064", "instId": "XAU-USDT-SWAP",
+            "ordType": "trigger", "side": "buy", "posSide": "net",
+            "sz": "2", "triggerPx": "3723.4", "ordPx": "-1",
+            "reduceOnly": "false", "state": "live",
+        },
+    })
+    adapter = CCXTTriggerProtectionAdapter(order, "linear_perpetual")
+    fetched = adapter.fetch_stop_order("4189827022560088064", "XAU/USDT:USDT")
+    assert fetched.reduce_only is False
+    verified, reason = verify_protective_order(
+        fetched, "SHORT", 2, 3723.4, price_tolerance=0.0
+    )
+    assert verified is False
+    assert reason == "protective_order_not_reduce_only"

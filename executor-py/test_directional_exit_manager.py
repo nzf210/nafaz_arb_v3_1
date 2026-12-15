@@ -227,13 +227,16 @@ def test_full_exit_records_entry_and_exit_fees_and_funding_as_verified():
     store.position["trailing_active"] = True
     result = manager.process_update("p1", 116, MarketRegime.BULLISH_STRONG, 2, 104, 110)
     assert result.status == "CLOSED"
-    # gross = (89 - 100) * 1 = -11; exit fee 0.01; funding +0.25
-    assert abs(store.position["realized_pnl_usdt"] - (-11 - 0.01 + 0.25)) < 1e-9
+    # gross = (89 - 100) * 1 = -11; entry fee 0.10; exit fee 0.01; funding +0.25
+    assert abs(store.position["realized_pnl_usdt"] - (-11 - 0.10 - 0.01 + 0.25)) < 1e-9
     assert abs(store.position["exit_fee_usdt"] - 0.01) < 1e-9
     assert abs(store.position["funding_usdt"] - 0.25) < 1e-9
+    assert store.position["entry_fee_in_realized"] is True
     assert store.position["pnl_status"] == "VERIFIED"
     assert store.pnl_events[-1]["pnl_status"] == "VERIFIED"
     assert store.pnl_events[-1]["funding_usdt"] == 0.25
+    # The close event carries entry + exit fee once for the daily ledger.
+    assert abs(store.pnl_events[-1]["fee_usdt"] - 0.11) < 1e-9
 
 def test_futures_exit_without_funding_provider_stays_incomplete():
     manager, store = _manager_with_funding(None)
@@ -255,12 +258,16 @@ def test_spot_exit_has_no_funding_and_can_be_verified():
 
 def test_partial_tp1_does_not_double_count_fees_or_pnl():
     manager, store = _manager_with_funding(0.0, market_type="spot")
+    store.position["entry_fee_usdt"] = 0.10
     result = manager.process_update("p1", 109, MarketRegime.BULLISH_STRONG, 2, 100, 110)
     assert result.status == "TRAILING"
-    # One TP1 event only; fee counted once.
+    # One TP1 event only; fee counted once. The entry fee is held for the
+    # final close so a partial exit does not charge it early (or twice).
     assert len(store.pnl_events) == 1
+    assert abs(store.pnl_events[0]["fee_usdt"] - 0.01) < 1e-9
     assert abs(store.position["exit_fee_usdt"] - 0.01) < 1e-9
-    # gross for 0.5 @ 109 from 100 = 4.5, minus 0.01 fee
+    assert store.position["entry_fee_in_realized"] is False
+    # gross for 0.5 @ 109 from 100 = 4.5, minus 0.01 exit fee (entry deferred)
     assert abs(store.position["realized_pnl_usdt"] - (4.5 - 0.01)) < 1e-9
 
 

@@ -86,18 +86,25 @@ def record_pnl_event(
     funding_provider: Any,
     clock_ms,
     quantity_inferred: bool = False,
+    include_entry_fee: bool = False,
 ) -> tuple[bool, str, Optional[str]]:
     """Persist one realized-PnL event.
 
     Returns ``(persisted, status, halt_reason)``. ``halt_reason`` is set when
     the event was written but PnL stayed INCOMPLETE, so the caller can halt
     fail-closed with the precise missing input.
+
+    ``include_entry_fee`` is set on the closing event of a position (TP1
+    partial events must leave it false) so the net PnL and daily ledger carry
+    the entry fee exactly once.
     """
     if not order_id:
         return False, "INCOMPLETE", None
     if exit_price is None:
         exit_price = order_reference_price(raw_order)
     fee, fee_known = extract_fee_usdt(raw_order)
+    if include_entry_fee and not position.get("entry_fee_in_realized"):
+        fee += float(position.get("entry_fee_usdt") or 0.0)
     gross = gross_pnl(position, exit_price, quantity)
     recorder = getattr(db_store, "record_directional_pnl_event", None)
     if not callable(recorder):
@@ -151,8 +158,16 @@ def finalize_pnl(
     exit_fees = float(position.get("exit_fee_usdt") or 0.0) + fee
     total_funding = float(position.get("funding_usdt") or 0.0) + funding
     fully_closed = remaining_quantity <= 1e-10
+    entry_fee_accounted = bool(position.get("entry_fee_in_realized"))
+    if fully_closed and not entry_fee_accounted:
+        # Entry fee is part of the true net result. Charge it once on the
+        # closing event; partial TP1 events keep it for the final close.
+        realized -= float(position.get("entry_fee_usdt") or 0.0)
+        entry_fee_accounted = True
     return {
         "realized_pnl_usdt": realized,
+        "entry_fee_usdt": float(position.get("entry_fee_usdt") or 0.0),
+        "entry_fee_in_realized": entry_fee_accounted,
         "exit_fee_usdt": exit_fees,
         "funding_usdt": total_funding,
         "last_exit_price": exit_price,

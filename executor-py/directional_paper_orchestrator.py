@@ -501,7 +501,7 @@ class PaperDirectionalOrchestrator:
             )
             if not self.exit_manager._record_pnl_event(
                 position, order.order_id, float(order.average_price),
-                filled, order.raw_response,
+                filled, order.raw_response, include_entry_fee=True,
             ):
                 self.position_manager.transition(
                     position_id, PositionState.EMERGENCY_EXIT,

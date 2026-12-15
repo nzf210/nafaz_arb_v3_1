@@ -203,6 +203,7 @@ CREATE TABLE IF NOT EXISTS directional_positions (
     entry_fee_usdt NUMERIC NOT NULL DEFAULT 0,
     exit_fee_usdt NUMERIC NOT NULL DEFAULT 0,
     funding_usdt NUMERIC NOT NULL DEFAULT 0,
+    entry_fee_in_realized BOOLEAN NOT NULL DEFAULT FALSE,
     pnl_status TEXT NOT NULL DEFAULT 'INCOMPLETE'
         CHECK (pnl_status IN ('VERIFIED', 'ESTIMATED', 'INCOMPLETE')),
     exit_reason TEXT,
@@ -219,6 +220,8 @@ ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS last_exit_price NUMER
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS entry_fee_usdt NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS exit_fee_usdt NUMERIC NOT NULL DEFAULT 0;
 ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS funding_usdt NUMERIC NOT NULL DEFAULT 0;
+-- Legacy rows stored realized PnL before the entry fee; new closes include it.
+ALTER TABLE directional_positions ADD COLUMN IF NOT EXISTS entry_fee_in_realized BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Keep the durable lifecycle constraint aligned with PositionState.CANCELLED.
 ALTER TABLE directional_positions

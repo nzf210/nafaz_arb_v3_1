@@ -290,12 +290,15 @@ def test_emergency_close_records_verified_pnl_instead_of_leaving_null():
     position = store.positions[result.position_id]
     assert position["quantity"] == 0.0
     assert position["last_exit_price"] == 49900
-    # LONG 0.01 from 50000 to 49900 = -1.0 gross, minus 0.01 exit fee.
-    assert abs(position["realized_pnl_usdt"] - (-1.01)) < 1e-9
+    # LONG 0.01 from 50000 to 49900 = -1.0 gross, minus 0.005 entry fee
+    # and 0.01 exit fee.
+    assert abs(position["realized_pnl_usdt"] - (-1.015)) < 1e-9
+    assert position["entry_fee_in_realized"] is True
     assert position["pnl_status"] == "VERIFIED"
     assert len(store.pnl_events) == 1
     assert store.pnl_events[0]["exchange_order_id"] == "emergency-fee"
     assert store.pnl_events[0]["pnl_status"] == "VERIFIED"
+    assert abs(store.pnl_events[0]["fee_usdt"] - 0.015) < 1e-9
 
 
 def test_emergency_close_without_a_price_leaves_an_explicit_pnl_gap():
@@ -362,8 +365,10 @@ def test_futures_emergency_close_converts_contracts_and_uses_funding_provider():
     position = store.positions[result.position_id]
     assert position["quantity"] == 0.0
     assert position["last_exit_price"] == 99
-    # SHORT 0.1 from 100 to 99 = +0.1 gross, minus 0.01 exit fee.
-    assert abs(position["realized_pnl_usdt"] - 0.09) < 1e-9
+    # SHORT 0.1 from 100 to 99 = +0.1 gross, minus 0.005 entry fee
+    # and 0.01 exit fee.
+    assert abs(position["realized_pnl_usdt"] - 0.085) < 1e-9
+    assert position["entry_fee_in_realized"] is True
     assert position["pnl_status"] == "VERIFIED"
     assert len(store.pnl_events) == 1
     assert store.pnl_events[0]["pnl_status"] == "VERIFIED"

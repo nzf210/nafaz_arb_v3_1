@@ -109,6 +109,7 @@ def emergency_close(
             exit_price, closed_quantity, close_order,
             executor.funding_provider, executor.clock_ms,
             quantity_inferred=quantity_inferred,
+            include_entry_fee=True,
         )
         if not persisted:
             executor._halt("emergency_close_pnl_event_persistence_failed")

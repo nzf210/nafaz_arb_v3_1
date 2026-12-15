@@ -316,6 +316,7 @@ def format_balance(exchanges_data: Dict[str, Dict[str, Any]], dry_run: bool) -> 
 
 def _format_pnl_value(trade: Dict[str, Any]) -> str:
     pnl = trade.get("realized_pnl_usdt")
+    gross = trade.get("gross_pnl_usdt", pnl)
     fees = float(trade.get("fees_usdt") or 0.0)
     net = trade.get("net_pnl_usdt")
     pnl_status = str(trade.get("pnl_status") or "").lower()
@@ -333,7 +334,7 @@ def _format_pnl_value(trade: Dict[str, Any]) -> str:
     effective_net = float(net) if net is not None else (float(pnl) - fees if pnl is not None else 0.0)
     icon = "🟢" if effective_net >= 0 else "🔴"
     net_str = f"Net <b>{icon} {effective_net:+.4f} {TEXT_USDT}</b>{status_tag}"
-    gross_str = f"Gross: <code>{float(pnl):+.4f}</code>" if pnl is not None else ""
+    gross_str = f"Gross: <code>{float(gross):+.4f}</code>" if gross is not None else ""
     fee_str = f"Fee: <code>{fees:.4f}</code>" if fees > 0 else ""
     details = " | ".join(s for s in (gross_str, fee_str) if s)
     if details:
