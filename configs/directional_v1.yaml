@@ -85,16 +85,10 @@ risk:
   equity_routes:
     - exchange: okx
       market_type: spot
-    - exchange: mexc
-      market_type: linear_perpetual
   balance_params:
     "okx:spot":
       type: spot
-    "mexc:spot":
-      type: spot
     "okx:linear_perpetual":
-      type: swap
-    "mexc:linear_perpetual":
       type: swap
 
 execution_5m:
