@@ -211,6 +211,12 @@ class DirectionalReconciler:
             if expected_qty <= self.quantity_tolerance:
                 continue
             status = str(position.get("status") or "")
+            if status == "EXIT_PENDING":
+                # The stop is cancelled once an exit is in flight; its absence
+                # is expected there, not a protection failure. Live
+                # 2026-12-15: a clean 4h_regime_invalidated close was flipped
+                # back to EMERGENCY_EXIT by this check seconds after closing.
+                continue
             protection_status = str(position.get("protection_status") or "")
             if protection_status != "VERIFIED":
                 issues.append(ReconciliationIssue(

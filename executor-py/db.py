@@ -291,6 +291,11 @@ class PostgresStore:
                     (str(position_id),),
                 )
                 allocation_row = cur.fetchone()
+                if risk_row is None and allocation_row is None:
+                    # Nothing outstanding: release is idempotent. A retried
+                    # close (e.g. after a spurious reconciliation flip) must
+                    # not halt the whole executor (live 2026-12-15).
+                    return True
                 if risk_row is None or allocation_row is None:
                     return False
                 cur.execute(

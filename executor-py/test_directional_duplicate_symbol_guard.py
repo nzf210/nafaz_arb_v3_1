@@ -118,3 +118,20 @@ def test_entry_proceeds_when_the_symbol_is_free():
     )
 
     assert result.status == "OPENED"
+
+
+def test_exit_pending_position_does_not_need_a_live_stop():
+    # The stop is cancelled once the exit order is in flight; reconcile must
+    # not flip the closing position to EMERGENCY_EXIT.
+    position = _position_row("pos-exit")
+    position["status"] = "EXIT_PENDING"
+    store = MultiPositionStore([position])
+    provider = FakeExchangeProvider(
+        [ExchangePosition("XAU/USDT:USDT", "SHORT", 0.002)], stop_order=None,
+    )
+    reconciler = DirectionalReconciler(store, FakeRedis(), provider)
+
+    issues = reconciler.reconcile()
+
+    assert [issue.issue_type for issue in issues if issue.issue_type
+            in ("PROTECTIVE_STOP_UNAVAILABLE", "POSITION_NOT_PROTECTED")] == []
