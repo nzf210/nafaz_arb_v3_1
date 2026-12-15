@@ -12,6 +12,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from directional_exit_manager import DirectionalExitManager
 from directional_lifecycle import PositionState
 from directional_protection import NormalizedProtectiveOrder
@@ -110,3 +112,49 @@ def test_already_flat_position_backfills_verified_pnl_from_stop_fill():
     assert store.position["realized_pnl_usdt"] < 0
     assert store.pnl_events, "stop fill must persist a PnL event"
     assert any(event[0] == "PROTECTIVE_STOP_FILL_BACKFILLED" for event in store.events)
+
+
+class FakeStoreWithCloseOrder(FakeStore):
+    """Position whose protection never existed, so only the close order proves the exit."""
+
+    def __init__(self):
+        super().__init__(status=PositionState.EMERGENCY_EXIT.value, quantity=0.9)
+        self.position.update({
+            "exchange": "okx", "symbol": "TQQQ/USDT:USDT", "entry_price": 45.09,
+            "side": "SHORT", "exchange_stop_order_id": None,
+        })
+
+    def load_directional_close_orders(self, position_id):
+        return [{
+            "exchange_order_id": "4188299228999184385",
+            "order_role": "EMERGENCY_EXIT",
+            "filled_qty": 0.9,
+            "raw_response": {
+                "id": "4188299228999184385", "filled": 0.9, "average": 45.06,
+                "status": "closed",
+                "fee": {"cost": 0.040554, "currency": "USDT"},
+                "fees": [{"cost": 0.040554, "currency": "USDT"}],
+            },
+        }]
+
+
+def test_already_flat_position_backfills_verified_pnl_from_the_close_order():
+    # Live 2026-12-15: OKX protective stop was never created (51205), the
+    # emergency close filled 0.9, yet the row sat INCOMPLETE with no PnL.
+    store = FakeStoreWithCloseOrder()
+    position_manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    manager = DirectionalExitManager(
+        store, position_manager, FakeRisk(), FakeAlreadyFlatOrderAdapter(close_flat=True),
+        FakeProtectionWithStopFill(None), FakeRedis(),
+        stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        clock_ms=lambda: 123000000000,
+    )
+
+    result = manager.retry_emergency_exit("p1")
+
+    assert result.status == "CLOSED"
+    assert store.position["pnl_status"] == "VERIFIED"
+    assert store.position["quantity"] == 0.0
+    # SHORT 0.9 from 45.09 to 45.06 = +0.027 gross, minus the 0.040554 fee.
+    assert store.position["realized_pnl_usdt"] == pytest.approx(0.027 - 0.040554)
+    assert any(event[0] == "CLOSE_ORDER_FILL_BACKFILLED" for event in store.events)

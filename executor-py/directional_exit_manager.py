@@ -231,7 +231,10 @@ class DirectionalExitManager:
                 f"emergency_close_uncertain:{exc}", quantity,
             )
         if flat and order is None:
-            stop_backfill = self._backfill_stop_fill_pnl(position, current_position, reason)
+            stop_backfill = (
+                self._backfill_stop_fill_pnl(position, current_position, reason)
+                or self._backfill_close_order_pnl(position, current_position, reason)
+            )
             if stop_backfill:
                 stop_backfill.update({
                     "quantity": 0.0, "protection_status": "NOT_REQUIRED",
@@ -408,6 +411,51 @@ class DirectionalExitManager:
             remaining_quantity, self.funding_provider, self.clock_ms,
             fill_verified=fill_verified,
         )
+
+    def _backfill_close_order_pnl(self, position: dict, current_position: dict, reason: str) -> dict:
+        """Recover exit PnL from an already-filled close order.
+
+        When the venue stop never existed (protection failed) the emergency
+        close still filled; only the flat readback failed, so the row was left
+        INCOMPLETE with no PnL. The persisted close order carries the real fill
+        price, quantity, and fee, so the close can be recorded as VERIFIED.
+        """
+        loader = getattr(self.db_store, "load_directional_close_orders", None)
+        if not callable(loader):
+            return {}
+        try:
+            orders = loader(position["position_id"])
+        except Exception:
+            return {}
+        for order in orders or []:
+            raw_order = order.get("raw_response")
+            if not isinstance(raw_order, dict):
+                continue
+            try:
+                filled = float(order.get("filled_qty") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            exit_price = order_reference_price(raw_order)
+            if filled <= 1e-12 or exit_price is None:
+                continue
+            if not self._record_pnl_event(
+                current_position, str(order.get("exchange_order_id") or ""),
+                float(exit_price), filled, raw_order,
+            ):
+                return {}
+            try:
+                self._event(position["position_id"], "CLOSE_ORDER_FILL_BACKFILLED", {
+                    "reason": reason, "exit_price": float(exit_price),
+                    "closed_quantity": filled,
+                    "close_order_id": str(order.get("exchange_order_id") or ""),
+                })
+            except Exception:
+                pass
+            return self._finalize_pnl(
+                current_position, float(exit_price), filled, raw_order, reason, 0.0,
+                fill_verified=True,
+            )
+        return {}
 
     def _backfill_stop_fill_pnl(self, position: dict, current_position: dict, reason: str) -> dict:
         """Recover exit PnL when the protective stop itself closed the position.

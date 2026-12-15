@@ -657,6 +657,22 @@ class PostgresStore:
             )
             return cur.rowcount > 0
 
+    def load_directional_close_orders(self, position_id: str) -> List[Dict[str, Any]]:
+        """Filled non-entry orders for a position, newest first."""
+        conn = self._get_conn()
+        if conn is None:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM directional_orders WHERE position_id = %s "
+                "AND order_role <> 'ENTRY' AND filled_qty > 0 "
+                "ORDER BY created_at DESC",
+                (str(position_id),),
+            )
+            rows = cur.fetchall()
+            columns = [column.name for column in cur.description]
+        return [dict(zip(columns, row)) for row in rows]
+
     def upsert_directional_order(self, order: Dict[str, Any]) -> bool:
         conn = self._get_conn()
         if conn is None:
