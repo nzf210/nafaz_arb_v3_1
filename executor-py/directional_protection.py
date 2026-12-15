@@ -99,8 +99,13 @@ def place_and_verify_protective_stop(
 ) -> ProtectionResult:
     close_side = "sell" if position_side.upper() == "LONG" else "buy"
     try:
+        quantizer = getattr(adapter, "quantize_trigger_price", None)
+        effective_trigger_price = (
+            float(quantizer(symbol, trigger_price))
+            if callable(quantizer) else trigger_price
+        )
         placed = adapter.place_stop_market(
-            symbol, close_side, quantity, trigger_price, True, client_order_id
+            symbol, close_side, quantity, effective_trigger_price, True, client_order_id
         )
         if not isinstance(placed, NormalizedProtectiveOrder) or not placed.order_id:
             return ProtectionResult(False, None, "placement_response_unverifiable", emergency_exit_required=True)
@@ -110,7 +115,8 @@ def place_and_verify_protective_stop(
         if current.symbol != symbol:
             return ProtectionResult(False, current, "protective_order_symbol_mismatch", emergency_exit_required=True)
         verified, reason = verify_protective_order(
-            current, position_side, quantity, trigger_price, price_tolerance
+            current, position_side, quantity, effective_trigger_price,
+            price_tolerance
         )
         return ProtectionResult(
             verified, current, reason,

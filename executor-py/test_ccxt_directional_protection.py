@@ -77,7 +77,24 @@ def test_protective_stop_capability_is_reported_per_market():
     ).supports_protective_stop("BTC/USDT") is False
 
 
-def test_protection_adapter_fails_closed_when_trigger_feature_is_not_supported():
+def test_protection_quantizes_trigger_price_before_placement_and_verification():
+    class TickExchange(FakeCCXTExchange):
+        def price_to_precision(self, symbol, price):
+            return "0.09936"
+
+    exchange = TickExchange(order={
+        "id": "algo-tick", "symbol": "BTC/USDT", "type": "trigger",
+        "side": "sell", "amount": 1, "triggerPrice": 0.09936, "status": "open",
+    })
+    adapter = CCXTTriggerProtectionAdapter(exchange, "spot")
+    result = __import__("directional_protection").place_and_verify_protective_stop(
+        adapter, "BTC/USDT", "LONG", 1, 0.099360845, "tickid"
+    )
+    assert result.protected is True
+    assert exchange.created[5]["triggerPrice"] == 0.09936
+
+
+
     class Unsupported(FakeCCXTExchange):
         def feature_value(self, symbol, method, feature):
             return False

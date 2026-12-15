@@ -58,6 +58,24 @@ class CCXTTriggerProtectionAdapter:
     def _supports(self, symbol: str, feature: str) -> bool:
         return self._feature_state(symbol, feature) is True
 
+    def quantize_trigger_price(self, symbol: str, trigger_price: float) -> float:
+        """Snap a stop trigger to the venue's price tick.
+
+        OKX rejects or silently rounds non-tick trigger prices (0.099360845
+        became 0.09936), so the quantized price is what must be placed and
+        verified; otherwise every placement fails with a price mismatch.
+        """
+        quantizer = getattr(self.exchange, "price_to_precision", None)
+        if not callable(quantizer):
+            return float(trigger_price)
+        try:
+            quantized = float(quantizer(symbol, trigger_price))
+        except Exception:
+            return float(trigger_price)
+        if not math.isfinite(quantized) or quantized <= 0:
+            return float(trigger_price)
+        return quantized
+
     def supports_protective_stop(self, symbol: str) -> bool:
         """True only when CCXT declares trigger-price stops for this market.
 
