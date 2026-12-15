@@ -194,6 +194,25 @@ class DirectionalOrderExecutor:
                 return DirectionalExecutionResult(
                     "", "DUPLICATE_SIGNAL", "signal_already_claimed"
                 )
+        # One venue position per symbol: the exchange nets fills and holds one
+        # position row, so a second entry while another is still non-terminal
+        # stacks exposure and makes per-position reconciliation read a wrong
+        # total (live 2026-12-15: two XAU rows, database=0.002 exchange=0.004).
+        try:
+            same_symbol_positions = [
+                item for item in self.db_store.load_open_directional_positions()
+                if str(item.get("exchange")) == str(exchange)
+                and str(item.get("symbol")) == str(symbol)
+            ]
+        except Exception:
+            self._halt("directional_open_position_check_unavailable")
+            return DirectionalExecutionResult(
+                "", "HALTED", "open_position_check_unavailable"
+            )
+        if same_symbol_positions:
+            return DirectionalExecutionResult(
+                "", "DUPLICATE_POSITION", "symbol_position_already_open",
+            )
         try:
             result = self._execute_once(
                 signal, exchange, symbol, quantity, group_budget_usdt,

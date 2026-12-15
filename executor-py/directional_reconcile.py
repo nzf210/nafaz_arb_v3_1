@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import logging
 import math
-from typing import Any, Dict, List, Protocol, Sequence
+from typing import Any, Dict, List, Protocol, Sequence, Tuple
 
 from directional_protection import NormalizedProtectiveOrder, verify_protective_order
 
@@ -149,11 +149,13 @@ class DirectionalReconciler:
         halt_reason_before_cycle = self._kill_switch_reason_text()
         positions = self.db_store.load_open_directional_positions()
         self._resolve_unresolved_entries(issues)
+        # The venue nets one position per symbol, so two directional rows on the
+        # same market must be compared as a sum; comparing each row alone
+        # reported database=0.002, exchange=0.004 and flipped healthy positions
+        # to EMERGENCY_EXIT (live 2026-12-15).
+        groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
         for position in positions:
             position_id = str(position["position_id"])
-            exchange = str(position["exchange"])
-            symbol = str(position["symbol"])
-            expected_side = str(position["side"]).upper()
             expected_qty = float(position.get("quantity") or 0.0)
             if not math.isfinite(expected_qty) or expected_qty < 0:
                 issues.append(ReconciliationIssue(
@@ -162,9 +164,21 @@ class DirectionalReconciler:
                 continue
             if expected_qty <= self.quantity_tolerance:
                 continue
+            key = (
+                str(position["exchange"]), str(position["symbol"]),
+                str(position["side"]).upper(),
+            )
+            groups.setdefault(key, []).append(position)
+
+        for (exchange, symbol, expected_side), members in groups.items():
+            position_id = str(members[0]["position_id"])
+            expected_qty = sum(float(member.get("quantity") or 0.0) for member in members)
             try:
                 exchange_positions = self.exchange_provider.fetch_positions(
-                    exchange, symbol, position.get("pre_entry_base_balance")
+                    exchange, symbol, min(
+                        (member.get("pre_entry_base_balance") or 0.0 for member in members),
+                        key=float,
+                    ),
                 )
                 if not isinstance(exchange_positions, (list, tuple)):
                     raise TypeError("exchange position provider returned a non-sequence")
@@ -185,6 +199,17 @@ class DirectionalReconciler:
                     position_id, "POSITION_QUANTITY_DRIFT",
                     f"database={expected_qty}, exchange={actual_qty}",
                 ))
+
+        for position in positions:
+            position_id = str(position["position_id"])
+            symbol = str(position["symbol"])
+            exchange = str(position["exchange"])
+            expected_side = str(position["side"]).upper()
+            expected_qty = float(position.get("quantity") or 0.0)
+            if not math.isfinite(expected_qty) or expected_qty < 0:
+                continue
+            if expected_qty <= self.quantity_tolerance:
+                continue
             status = str(position.get("status") or "")
             protection_status = str(position.get("protection_status") or "")
             if protection_status != "VERIFIED":
