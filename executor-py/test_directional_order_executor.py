@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 import re
 
 from ccxt_directional_order_adapter import NormalizedEntryOrder
@@ -747,3 +748,40 @@ def test_stop_placement_gives_up_after_three_okx_race_rejections(monkeypatch):
 
     assert protection.attempts == 3
     assert result.status == "CLOSED"
+
+
+class QuantizingProtectionAdapter(FakeProtectionAdapter):
+    """Venue accepts the stop but only at a smaller rounded quantity."""
+
+    def __init__(self):
+        super().__init__(True)
+        self.placed_quantity = None
+
+    def quantize_quantity(self, symbol, quantity):
+        return round(quantity - 0.0005, 6)
+
+    def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
+        self.placed_quantity = quantity
+        return super().place_stop_market(
+            symbol, side, quantity, trigger_price, reduce_only, client_order_id
+        )
+
+
+def test_stop_is_placed_at_quantized_quantity_instead_of_failing_verification():
+    # Live 2026-12-15: OKX LTC entry was emergency-closed because the stop
+    # readback quantity came back smaller than the exact fill quantity.
+    store = FakeStore()
+    manager = __import__("directional_position_manager").DirectionalPositionManager(store)
+    adapter = FakeOrderAdapter()
+    protection = QuantizingProtectionAdapter()
+    executor = DirectionalOrderExecutor(
+        store, manager, FakeRiskManager(True), adapter, protection, FakeRedis(),
+        clock_ms=lambda: 123,
+    )
+
+    result = executor.execute(
+        _signal(), "okx", "LTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+
+    assert result.status == "PROTECTED"
+    assert protection.placed_quantity == pytest.approx(0.01 - 0.0005)

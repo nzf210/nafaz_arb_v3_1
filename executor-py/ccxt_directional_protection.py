@@ -76,6 +76,20 @@ class CCXTTriggerProtectionAdapter:
             return float(trigger_price)
         return quantized
 
+    def quantize_quantity(self, symbol: str, quantity: float) -> float:
+        """Return base quantity representable by venue order precision."""
+        if not math.isfinite(quantity) or quantity <= 0:
+            raise ValueError("protective quantity must be finite and > 0")
+        amount = quantity
+        if self.market_type == "linear_perpetual":
+            market = self.exchange.market(symbol)
+            contract_size = float(market.get("contractSize") or 0)
+            if contract_size <= 0:
+                raise ValueError("invalid contract size linear perpetual market")
+            amount = quantity / contract_size
+        amount = float(self.exchange.amount_to_precision(symbol, amount))
+        return amount * (contract_size if self.market_type == "linear_perpetual" else 1.0)
+
     def supports_protective_stop(self, symbol: str) -> bool:
         """True only when CCXT declares trigger-price stops for this market.
 

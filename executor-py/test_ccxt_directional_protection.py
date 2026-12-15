@@ -361,3 +361,22 @@ def test_okx_algo_read_back_does_not_retry_genuine_errors_and_gives_up_after_att
     with pytest.raises(RuntimeError, match="51603"):
         adapter.fetch_stop_order("algo-1", "BTC/USDT")
     assert missing.calls == adapter.retry_attempts
+
+
+def test_quantize_quantity_rounds_base_quantity_to_venue_precision():
+    # OKX LTC spot stop: requested 1.033971 filled but the algo readback
+    # reported a smaller rounded quantity, failing verification and
+    # emergency-closing a fresh entry (live 2026-12-15).
+    exchange = FakeCCXTExchange(market={"base": "LTC"}, order={})
+    adapter = CCXTTriggerProtectionAdapter(exchange, "spot")
+    # FakeCCXTExchange rounds to 3 decimals.
+    assert adapter.quantize_quantity("LTC/USDT", 1.033971) == pytest.approx(1.034)
+    assert exchange.created is None
+
+
+def test_quantize_quantity_contracts_converts_back_to_base():
+    exchange = FakeCCXTExchange(market={"contractSize": 0.01}, order={})
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    # 0.012571 base / 0.01 contractSize = 1.2571 contracts -> venue step 0.001
+    # in the fake -> 1.257 contracts -> 0.01257 base.
+    assert adapter.quantize_quantity("XAU/USDT:USDT", 0.012571) == pytest.approx(0.01257)

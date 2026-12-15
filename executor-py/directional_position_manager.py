@@ -1,5 +1,6 @@
 """Durable directional position lifecycle and protection gate."""
 
+import math
 import time
 from typing import Any, Dict, List, Optional
 
@@ -152,12 +153,21 @@ class DirectionalPositionManager:
         if PositionState(position["status"]) != PositionState.PROTECTION_PENDING:
             raise ValueError("position must be in PROTECTION_PENDING before stop placement")
         result = None
+        effective_quantity = quantity
+        quantizer = getattr(adapter, "quantize_quantity", None)
+        if callable(quantizer):
+            effective_quantity = float(quantizer(position["symbol"], quantity))
+            if not math.isfinite(effective_quantity) or effective_quantity <= 0:
+                return ProtectionResult(
+                    False, None, "protective_order_quantity_insufficient",
+                    f"requested={quantity}, quantized={effective_quantity}", True,
+                )
         for attempt in range(1, PROTECTION_RETRY_ATTEMPTS + 1):
             result = place_and_verify_protective_stop(
                 adapter=adapter,
                 symbol=position["symbol"],
                 position_side=position["side"],
-                quantity=quantity,
+                quantity=effective_quantity,
                 trigger_price=stop_price,
                 client_order_id=client_order_id,
                 price_tolerance=price_tolerance,
