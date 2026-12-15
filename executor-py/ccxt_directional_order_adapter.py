@@ -348,17 +348,21 @@ class CCXTDirectionalOrderAdapter:
         for item in positions:
             if item.get("symbol") != symbol:
                 continue
-            raw_side = str(item.get("side") or "").lower()
-            if raw_side not in ("long", "short"):
-                raise RuntimeError("perpetual position side is unavailable")
-            if raw_side != position_side.lower():
-                continue
             contracts = item.get("contracts")
             if contracts is None:
                 raise RuntimeError("perpetual position quantity is unavailable")
             contracts = float(contracts)
             if not math.isfinite(contracts) or contracts < 0:
                 raise RuntimeError("perpetual position quantity is invalid")
+            if contracts <= 0:
+                # OKX lists a flat symbol as a zero-contract row with side=None;
+                # that is flat, not an unreadable position.
+                continue
+            raw_side = str(item.get("side") or "").lower()
+            if raw_side not in ("long", "short"):
+                raise RuntimeError("perpetual position side is unavailable")
+            if raw_side != position_side.lower():
+                continue
             total += contracts * contract_size
         return total
 

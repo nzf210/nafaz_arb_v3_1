@@ -85,6 +85,32 @@ def test_close_position_uses_reduce_only_and_verifies_flat_futures():
     assert flat is True
 
 
+class FlatPlaceholderExchange(FakeExchange):
+    """OKX answers a flat symbol with a zero-contract row whose side is None."""
+
+    def fetch_positions(self, symbols):
+        return [{"symbol": symbols[0], "side": None, "contracts": 0.0}]
+
+
+def test_close_position_treats_flat_placeholder_row_as_already_flat():
+    # Live 2026-12-15: this raised "perpetual position side is unavailable", so
+    # a flat position stayed in EMERGENCY_EXIT and halted entries.
+    adapter = CCXTDirectionalOrderAdapter(FlatPlaceholderExchange(), "linear_perpetual")
+    order, flat = adapter.close_position("TQQQ/USDT:USDT", "SHORT", 0.9)
+    assert order is None
+    assert flat is True
+
+
+def test_close_position_still_fails_closed_when_an_open_row_has_no_side():
+    class OpenRowWithoutSide(FakeExchange):
+        def fetch_positions(self, symbols):
+            return [{"symbol": symbols[0], "side": None, "contracts": 9.0}]
+
+    adapter = CCXTDirectionalOrderAdapter(OpenRowWithoutSide(), "linear_perpetual")
+    with pytest.raises(RuntimeError, match="position side is unavailable"):
+        adapter.close_position("TQQQ/USDT:USDT", "SHORT", 0.9)
+
+
 def test_spot_close_verifies_base_balance_and_fails_closed_without_balance_api():
     exchange = FakeExchange()
     adapter = CCXTDirectionalOrderAdapter(exchange, "spot")
