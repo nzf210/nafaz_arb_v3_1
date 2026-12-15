@@ -65,10 +65,13 @@ def evaluate_directional_exit(
         stop_hit = current_price <= current_stop
         tp1_hit_now = current_price >= tp1_price
         tp2_hit_now = tp2_price is not None and current_price >= tp2_price
+        # Only a confirmed opposite trend (or extreme volatility) invalidates
+        # the thesis. SIDEWAYS/UNCERTAIN are normal pullback noise; exiting on
+        # them cut healthy trades minutes after entry (live 2026-12-15) before
+        # the stop or TP could decide.
         invalid_regime = regime in (
             MarketRegime.BEARISH_STRONG, MarketRegime.BEARISH_WEAK,
-            MarketRegime.SIDEWAYS, MarketRegime.EXTREME_VOLATILITY,
-            MarketRegime.UNCERTAIN,
+            MarketRegime.EXTREME_VOLATILITY,
         )
     else:
         stop_hit = current_price >= current_stop
@@ -76,8 +79,7 @@ def evaluate_directional_exit(
         tp2_hit_now = tp2_price is not None and current_price <= tp2_price
         invalid_regime = regime in (
             MarketRegime.BULLISH_STRONG, MarketRegime.BULLISH_WEAK,
-            MarketRegime.SIDEWAYS, MarketRegime.EXTREME_VOLATILITY,
-            MarketRegime.UNCERTAIN,
+            MarketRegime.EXTREME_VOLATILITY,
         )
 
     if stop_hit:

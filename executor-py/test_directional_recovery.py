@@ -199,3 +199,19 @@ def test_directional_recovery_skips_zero_quantity_position_without_fetching_exch
     assert report.ready_for_new_entries is True
     assert report.issues == []
     assert redis.get("core:kill_switch") != "true"
+
+
+def test_reconcile_skips_positions_on_decommissioned_venues():
+    position = _position()
+    position["market_type"] = "linear_perpetual"
+    position["exchange"] = "mexc"
+    store = FakeStore(position)
+    redis = FakeRedis()
+    provider = FakeExchangeProvider([], error="mexc unreachable")
+    reconciler = DirectionalReconciler(
+        store, redis, provider, active_routes={("okx", "spot")},
+    )
+    issues = reconciler.reconcile()
+    assert issues == []
+    assert store.positions[0]["status"] == "PROTECTED"
+    assert redis.get("core:kill_switch") is None

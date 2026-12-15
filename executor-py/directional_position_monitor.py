@@ -18,6 +18,7 @@ class DirectionalPositionMonitor:
         clock=None,
         sleeper=None,
         exit_manager_factory=None,
+        active_routes=None,
     ):
         if interval_seconds <= 0:
             raise ValueError("position monitor interval must be > 0")
@@ -25,6 +26,7 @@ class DirectionalPositionMonitor:
         self.market_data_providers = dict(market_data_providers)
         self.exit_managers = dict(exit_managers)
         self.exit_manager_factory = exit_manager_factory
+        self.active_routes = set(active_routes) if active_routes is not None else None
         self.redis = redis_client
         self.interval_seconds = interval_seconds
         self.clock = clock or time.time
@@ -69,6 +71,8 @@ class DirectionalPositionMonitor:
             if status not in monitorable:
                 continue
             key = (str(position["exchange"]), str(position["market_type"]))
+            if self.active_routes is not None and key not in self.active_routes:
+                continue
             provider = self.market_data_providers.get(key)
             exit_manager = self.exit_managers.get((*key, str(position["symbol"]))) or self.exit_managers.get(key)
             if exit_manager is None and callable(self.exit_manager_factory):

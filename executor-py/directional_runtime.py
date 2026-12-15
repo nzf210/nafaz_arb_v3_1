@@ -487,6 +487,7 @@ def build_directional_runtime(
         db_store, market_data_providers, exit_managers, redis_client,
         interval_seconds=float(cfg["runtime"]["monitor_interval_seconds"]),
         exit_manager_factory=exit_manager_for_position,
+        active_routes=set(routes),
     )
     exchange_state_provider = CCXTDirectionalExchangeStateProvider(
         routes, protection_adapters, symbol_market_types
@@ -494,6 +495,7 @@ def build_directional_runtime(
     reconciler = DirectionalReconciler(
         db_store, redis_client, exchange_state_provider,
         quantity_tolerance=1e-8, stop_price_tolerance=1e-8,
+        active_routes=set(routes),
     )
     # SUBMISSION_UNKNOWN resolution is wired through a per-position adapter
     # lookup; the reconciler consults it before reporting unresolved entries.

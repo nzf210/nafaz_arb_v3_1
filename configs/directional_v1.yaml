@@ -1,6 +1,8 @@
 # Directional Trading v1 - calibrated from test_directional_config.py _valid_config fixture.
 enabled: true
-allow_same_exchange: false
+# OKX only: spot LONG and futures SHORT share the same OKX account/API.
+# MEXC is unreachable from the VPS and is decommissioned for directional.
+allow_same_exchange: true
 # 2 is the documented cross-venue confirmation contract. This deployment runs
 # on 1 because MEXC Futures markets never load on the scanner (so a Futures
 # signal can never reach two venues) and the two Spot venues almost never
@@ -17,8 +19,8 @@ timeframes:
   execution: "5m"
 
 exchanges:
-  spot_long: auto
-  futures_short: auto
+  spot_long: okx
+  futures_short: okx
 
 indicators:
   ema_fast_period: 20
@@ -131,5 +133,5 @@ execution_5m:
 
 runtime:
   scan_interval_seconds: 900
-  monitor_interval_seconds: 300
+  monitor_interval_seconds: 60
   reconcile_interval_seconds: 60

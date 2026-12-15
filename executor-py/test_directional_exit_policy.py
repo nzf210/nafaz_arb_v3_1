@@ -78,3 +78,15 @@ def test_exit_policy_short_stop_tp_and_trailing_are_directional():
 def test_exit_policy_rejects_invalid_partial_configuration():
     with pytest.raises(ValueError):
         _evaluate(tp1_fraction=1.0)
+
+
+def test_exit_policy_ignores_sideways_and_uncertain_noise_for_long_and_short():
+    for regime in (MarketRegime.SIDEWAYS, MarketRegime.UNCERTAIN):
+        long_decision = _evaluate(regime=regime)
+        short_decision = _evaluate(
+            side="SHORT", current_price=95, current_stop=110,
+            tp1_price=95, tp2_price=90, regime=regime,
+        )
+        assert long_decision.action != ExitAction.CLOSE_THESIS_INVALID
+        assert long_decision.action == ExitAction.NONE
+        assert short_decision.action != ExitAction.CLOSE_THESIS_INVALID

@@ -41,6 +41,7 @@ class DirectionalReconciler:
         exchange_provider: DirectionalExchangeStateProvider,
         quantity_tolerance: float = 1e-8,
         stop_price_tolerance: float = 0.0,
+        active_routes: Any = None,
     ):
         if not math.isfinite(quantity_tolerance) or quantity_tolerance < 0:
             raise ValueError("quantity_tolerance must be finite and >= 0")
@@ -51,6 +52,7 @@ class DirectionalReconciler:
         self.exchange_provider = exchange_provider
         self.quantity_tolerance = quantity_tolerance
         self.stop_price_tolerance = stop_price_tolerance
+        self.active_routes = set(active_routes) if active_routes is not None else None
 
     def _halt_new_entries(self, reason: str) -> None:
         self.redis.set("core:directional_reconciliation_halt", "true")
@@ -144,6 +146,11 @@ class DirectionalReconciler:
                 ))
         return remaining
 
+    def _tracked(self, position: Dict[str, Any]) -> bool:
+        if self.active_routes is None:
+            return True
+        return (str(position["exchange"]), str(position["market_type"])) in self.active_routes
+
     def reconcile(self) -> List[ReconciliationIssue]:
         issues: List[ReconciliationIssue] = []
         halt_reason_before_cycle = self._kill_switch_reason_text()
@@ -155,6 +162,10 @@ class DirectionalReconciler:
         # to EMERGENCY_EXIT (live 2026-12-15).
         groups: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
         for position in positions:
+            if not self._tracked(position):
+                # Decommissioned/unrouted venue: its legacy rows must not block
+                # the venues that are still configured for trading.
+                continue
             position_id = str(position["position_id"])
             expected_qty = float(position.get("quantity") or 0.0)
             if not math.isfinite(expected_qty) or expected_qty < 0:
@@ -201,6 +212,8 @@ class DirectionalReconciler:
                 ))
 
         for position in positions:
+            if not self._tracked(position):
+                continue
             position_id = str(position["position_id"])
             symbol = str(position["symbol"])
             exchange = str(position["exchange"])
