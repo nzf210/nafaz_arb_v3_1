@@ -215,3 +215,32 @@ def test_reconcile_skips_positions_on_decommissioned_venues():
     assert issues == []
     assert store.positions[0]["status"] == "PROTECTED"
     assert redis.get("core:kill_switch") is None
+
+
+def test_reconcile_treats_sub_micro_rounding_dust_as_matching():
+    # OKX spot: balance held 1.0292697 base while the tracked net quantity was
+    # venue-quantized to 1.029269; a 7e-7 difference is rounding, not drift.
+    position = _position()
+    position["market_type"] = "linear_perpetual"
+    position["quantity"] = 0.01
+    dusty = ExchangePosition("BTC/USDT", "LONG", 0.0100005)
+    store = FakeStore(position)
+    redis = FakeRedis()
+    provider = FakeExchangeProvider([dusty], _stop())
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is True
+    assert report.issues == []
+
+
+def test_reconcile_accepts_stop_quantity_rounded_down_to_venue_step():
+    position = _position()
+    position["market_type"] = "linear_perpetual"
+    short_stop = NormalizedProtectiveOrder(
+        "stop-1", "BTC/USDT", "stop_market", "sell", 0.0099995, 49000, True, "open"
+    )
+    store = FakeStore(position)
+    redis = FakeRedis()
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], short_stop)
+    report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
+    assert report.ready_for_new_entries is True
+    assert report.issues == []

@@ -205,7 +205,11 @@ class DirectionalReconciler:
             if not math.isfinite(actual_qty) or actual_qty < 0:
                 issues.append(ReconciliationIssue(position_id, "INVALID_EXCHANGE_QUANTITY", str(actual_qty)))
                 continue
-            if abs(actual_qty - expected_qty) > self.quantity_tolerance:
+            # Venue rounding leaves fee-level dust on the account (OKX spot
+            # balance 1.0292697 vs tracked 1.029269): a sub-micro difference is
+            # rounding, not drift (live 2026-12-15).
+            dust_tolerance = max(self.quantity_tolerance, 1e-6)
+            if abs(actual_qty - expected_qty) > dust_tolerance:
                 issues.append(ReconciliationIssue(
                     position_id, "POSITION_QUANTITY_DRIFT",
                     f"database={expected_qty}, exchange={actual_qty}",
@@ -256,6 +260,7 @@ class DirectionalReconciler:
                     verified, reason = verify_protective_order(
                         stop_order, expected_side, expected_qty,
                         expected_stop, self.stop_price_tolerance,
+                        quantity_tolerance=max(self.quantity_tolerance, 1e-6),
                     )
                 if not verified:
                     issues.append(ReconciliationIssue(position_id, "PROTECTIVE_STOP_INVALID", reason))

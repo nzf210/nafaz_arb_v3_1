@@ -60,12 +60,13 @@ def verify_protective_order(
     expected_quantity: float,
     expected_trigger_price: float,
     price_tolerance: float,
+    quantity_tolerance: float = 1e-12,
 ) -> tuple[bool, str]:
     if not order.order_id:
         return False, "missing_exchange_order_id"
     if not all(math.isfinite(v) for v in (
         order.quantity, order.trigger_price, expected_quantity,
-        expected_trigger_price, price_tolerance,
+        expected_trigger_price, price_tolerance, quantity_tolerance,
     )):
         return False, "non_finite_protection_value"
     if expected_quantity <= 0 or expected_trigger_price <= 0 or price_tolerance < 0:
@@ -81,7 +82,7 @@ def verify_protective_order(
         return False, "protective_order_not_active"
     if not order.reduce_only:
         return False, "protective_order_not_reduce_only"
-    if order.quantity + 1e-12 < expected_quantity:
+    if order.quantity + quantity_tolerance < expected_quantity:
         return False, "protective_order_quantity_insufficient"
     if abs(order.trigger_price - expected_trigger_price) > price_tolerance:
         return False, "protective_trigger_price_mismatch"
