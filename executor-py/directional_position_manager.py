@@ -156,6 +156,7 @@ class DirectionalPositionManager:
         if PositionState(position["status"]) != PositionState.PROTECTION_PENDING:
             raise ValueError("position must be in PROTECTION_PENDING before stop placement")
         result = None
+        visible_contracts = None
         effective_quantity = quantity
         quantizer = getattr(adapter, "quantize_quantity", None)
         if callable(quantizer):
@@ -182,8 +183,19 @@ class DirectionalPositionManager:
                 and OKX_REDUCE_ONLY_RACE_CODE in str(result.error or "")
             ):
                 time.sleep(PROTECTION_RETRY_DELAY_SECONDS)
+                visibility = getattr(adapter, "position_contracts", None)
+                if callable(visibility):
+                    try:
+                        visible_contracts = float(visibility(position["symbol"]))
+                    except Exception:
+                        visible_contracts = None
                 continue
             break
+        if not result.protected and str(result.error or "").startswith(OKX_REDUCE_ONLY_RACE_CODE):
+            result.error = (
+                f"{result.error} attempts={PROTECTION_RETRY_ATTEMPTS} "
+                f"position_contracts={visible_contracts}"
+            )
         if result.order is not None:
             order = result.order
             if not self.db_store.upsert_directional_order({

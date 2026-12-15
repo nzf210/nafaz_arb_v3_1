@@ -76,6 +76,24 @@ class CCXTTriggerProtectionAdapter:
             return float(trigger_price)
         return quantized
 
+    def position_contracts(self, symbol: str) -> float:
+        """Venue contracts currently open for this symbol (0 when flat)."""
+        market = self.exchange.market(symbol)
+        inst_id = str(market.get("id") or "")
+        total = 0.0
+        for item in self.exchange.fetch_positions([symbol]) or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("symbol")) != symbol and str(item.get("info", {}).get("instId")) != inst_id:
+                continue
+            contracts = item.get("contracts")
+            if contracts is not None:
+                try:
+                    total += abs(float(contracts))
+                except (TypeError, ValueError):
+                    continue
+        return total
+
     def quantize_quantity(self, symbol: str, quantity: float) -> float:
         """Return base quantity representable by venue order precision."""
         if not math.isfinite(quantity) or quantity <= 0:
