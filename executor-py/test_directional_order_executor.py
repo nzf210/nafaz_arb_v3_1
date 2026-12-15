@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import re
+
 from ccxt_directional_order_adapter import NormalizedEntryOrder
 from directional_execution import ExecutionPlan
 from directional_lifecycle import PositionState
@@ -89,11 +91,13 @@ class FakeOrderAdapter:
         self.close_flat = close_flat
         self.cancel_final = cancel_final
         self.close_calls = []
+        self.entry_client_ids = []
 
     def fetch_spot_base_balance(self, symbol):
         return 0.0
 
     def place_entry(self, symbol, side, quantity, plan, client_order_id):
+        self.entry_client_ids.append(client_order_id)
         return self.order
 
     def cancel_entry(self, order_id, symbol):
@@ -116,8 +120,10 @@ class FakeOrderAdapter:
 class FakeProtectionAdapter:
     def __init__(self, valid=True):
         self.valid = valid
+        self.client_ids = []
 
     def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
+        self.client_ids.append(client_order_id)
         return NormalizedProtectiveOrder(
             "stop-1", symbol, "stop_market", side, quantity,
             trigger_price, self.valid, "open",
@@ -170,6 +176,19 @@ def test_spot_entry_is_refused_when_venue_cannot_hold_a_trigger_stop():
     assert store.orders == []
     assert risk.released == []
     assert redis.get("core:kill_switch") is None
+
+
+def test_entry_and_stop_client_ids_are_exchange_safe():
+    executor, store, risk, adapter, redis = _executor()
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "PROTECTED"
+    client_ids = adapter.entry_client_ids + executor.protection_adapter.client_ids
+    assert client_ids
+    for value in client_ids:
+        # OKX rejects anything but alphanumerics up to 32 characters.
+        assert re.fullmatch(r"[a-z0-9]{1,32}", value), value
 
 
 def test_directional_order_executor_opens_and_protects_single_leg_position():

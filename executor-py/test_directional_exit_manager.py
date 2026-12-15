@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import re
+
 from directional_exit_manager import DirectionalExitManager
 from directional_protection import NormalizedProtectiveOrder
 from directional_lifecycle import PositionState
@@ -89,6 +91,7 @@ class FakeProtection:
         self.cancel_ok = cancel_ok
         self.place_ok = place_ok
         self.calls = []
+        self.client_ids = []
         self.last_order = None
 
     def cancel_stop_order(self, order_id, symbol):
@@ -97,6 +100,7 @@ class FakeProtection:
 
     def place_stop_market(self, symbol, side, quantity, trigger_price, reduce_only, client_order_id):
         self.calls.append(("place", quantity, trigger_price))
+        self.client_ids.append(client_order_id)
         self.last_order = NormalizedProtectiveOrder(
             "stop-new", symbol, "stop_market", side, quantity,
             trigger_price, reduce_only, "open",
@@ -135,6 +139,10 @@ def test_tp1_partial_close_updates_quantity_and_reprotects_remaining_position():
     assert store.position["exchange_stop_order_id"] == "stop-new"
     assert len(store.pnl_events) == 1
     assert [call[0] for call in protection.calls] == ["cancel", "place"]
+    # OKX only accepts alphanumeric ids up to 32 characters.
+    assert protection.client_ids
+    for value in protection.client_ids:
+        assert re.fullmatch(r"[a-z0-9]{1,32}", value), value
 
 
 def test_tp1_does_not_reduce_if_existing_stop_cannot_be_cancelled():

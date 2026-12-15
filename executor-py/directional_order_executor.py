@@ -10,6 +10,7 @@ from ccxt_directional_order_adapter import NormalizedEntryOrder
 from directional_emergency_close import emergency_close
 from directional_lifecycle import PositionState
 from directional_entry_recovery import resolve_unknown_entry
+from directional_order_ids import new_client_order_id
 from directional_order_records import record_close_order, record_unknown_entry
 from directional_order_rejection import finalize_rejected_entry
 from directional_rejection import is_definitive_rejection
@@ -323,7 +324,7 @@ class DirectionalOrderExecutor:
                     position_id, "CANCELLED", f"spot_base_balance_snapshot_failed:{exc}"
                 )
 
-        client_order_id = f"dir-{uuid.uuid4().hex[:24]}"
+        client_order_id = new_client_order_id("dir")
         try:
             order = self.order_adapter.place_entry(
                 symbol, order_side, quantity, execution_plan, client_order_id
@@ -488,7 +489,7 @@ class DirectionalOrderExecutor:
         try:
             protection = self.position_manager.protect_position(
                 position_id, self.protection_adapter, filled,
-                signal.initial_stop, f"{client_order_id}-sl", price_tolerance,
+                signal.initial_stop, new_client_order_id("sl"), price_tolerance,
             )
         except Exception as exc:
             protection = ProtectionResult(

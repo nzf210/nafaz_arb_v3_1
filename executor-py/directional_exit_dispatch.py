@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 
 from directional_exit_policy import ExitAction, ExitExecutionResult, evaluate_directional_exit
 from directional_lifecycle import PositionState
+from directional_order_ids import new_client_order_id
 
 
 def process_update_dispatch(manager,
@@ -110,7 +111,7 @@ def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExec
     remaining = max(0.0, old_quantity - filled)
     if filled <= 0:
         stop, protection = manager._place_stop(
-            position, old_quantity, float(position["current_sl"]), f"restore-{position_id}-sl"
+            position, old_quantity, float(position["current_sl"]), new_client_order_id("rest")
         )
         if stop is None:
             return manager._emergency_close(position, old_quantity, "tp1_no_fill_and_stop_restore_failed")
@@ -155,7 +156,7 @@ def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExec
     stop = None
     if remaining > 1e-10:
         stop, protection = manager._place_stop(
-            position, remaining, float(position["current_sl"]), f"tp1-{position_id}-sl"
+            position, remaining, float(position["current_sl"]), new_client_order_id("tp1")
         )
         if stop is None:
             pnl_updates.update({
@@ -213,7 +214,7 @@ def _update_trailing_stop(manager, position_id: str, decision, current_state) ->
         )
     stop, protection = manager._place_stop(
         position, float(position["quantity"]), float(decision.new_stop),
-        f"trail-{position_id}-{manager.clock_ms()}",
+        new_client_order_id("trail"),
     )
     if stop is None:
         manager._update(position_id, {
