@@ -20,6 +20,55 @@ def load_directional_positions(db_store: Any) -> List[Dict[str, Any]]:
         return []
 
 
+def find_open_directional_position(
+    db_store: Any, token: str,
+) -> Optional[Dict[str, Any]]:
+    """Resolve a position id, full symbol, base asset, or id prefix."""
+    wanted = str(token or "").strip().upper()
+    if not wanted:
+        return None
+    positions = load_directional_positions(db_store)
+    for position in positions:
+        if str(position.get("position_id", "")).upper() == wanted:
+            return position
+    for position in positions:
+        symbol = str(position.get("symbol") or "").upper()
+        base = symbol.split("/")[0]
+        if wanted in (symbol, base):
+            return position
+    for position in positions:
+        if str(position.get("position_id", "")).upper().startswith(wanted):
+            return position
+    return None
+
+
+def manual_close_directional_position(bot: Any, position_id: str) -> Dict[str, Any]:
+    """Run the monitor's verified manual close and normalize its result."""
+    runtime = getattr(bot, "directional_runtime", None)
+    monitor = getattr(runtime, "position_monitor", None)
+    if monitor is None or not callable(getattr(monitor, "manual_close", None)):
+        return {
+            "status": "UNAVAILABLE",
+            "reason": "directional_runtime_unavailable",
+            "position_id": position_id,
+        }
+    try:
+        result = monitor.manual_close(position_id)
+    except Exception as exc:
+        return {
+            "status": "ERROR",
+            "reason": f"manual_close_failed:{exc}",
+            "position_id": position_id,
+        }
+    return {
+        "status": str(getattr(result, "status", "") or ""),
+        "reason": str(getattr(result, "reason", "") or ""),
+        "position_id": position_id,
+        "quantity": getattr(result, "quantity", 0.0),
+        "order_id": getattr(result, "order_id", None),
+    }
+
+
 def load_directional_candidates(redis_client: Any, limit: int = 10) -> List[Dict[str, Any]]:
     """Read live directional screening candidates written by the Go scanner."""
     if not redis_client:

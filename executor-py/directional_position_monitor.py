@@ -1,8 +1,10 @@
 """Continuous monitoring loop; exits remain active even when new entries are halted."""
 
+import threading
 import time
 from typing import Any, Dict, List, Tuple
 
+from directional_exit_policy import ExitExecutionResult
 from directional_lifecycle import PositionState
 from directional_valuation import unrealized_pnl_usdt
 
@@ -31,6 +33,9 @@ class DirectionalPositionMonitor:
         self.interval_seconds = interval_seconds
         self.clock = clock or time.time
         self.sleeper = sleeper or time.sleep
+        # Serializes exit work between the monitor thread and Telegram's manual
+        # close so the same position can never be closed twice concurrently.
+        self._exit_lock = threading.Lock()
 
     def _halt(self, reason: str) -> None:
         try:
@@ -56,6 +61,56 @@ class DirectionalPositionMonitor:
         except Exception:
             # Unrealized reporting is not a safety check; keep monitoring.
             return
+
+    def manual_close(self, position_id: str) -> ExitExecutionResult:
+        """Operator-triggered close, serialized against the monitor loop."""
+        if not self._exit_lock.acquire(timeout=5.0):
+            return ExitExecutionResult(
+                position_id, "MANUAL_CLOSE", "BUSY", "another_exit_in_progress",
+            )
+        try:
+            position = next(
+                (
+                    item for item in self.db_store.load_open_directional_positions()
+                    if str(item.get("position_id")) == str(position_id)
+                ),
+                None,
+            )
+            if position is None:
+                return ExitExecutionResult(
+                    position_id, "MANUAL_CLOSE", "NOT_FOUND", "position_not_open",
+                )
+            key = (str(position["exchange"]), str(position["market_type"]))
+            if self.active_routes is not None and key not in self.active_routes:
+                return ExitExecutionResult(
+                    position_id, "MANUAL_CLOSE", "ROUTE_UNAVAILABLE",
+                    "exit_route_not_active",
+                )
+            symbol = str(position["symbol"])
+            exit_manager = (
+                self.exit_managers.get((*key, symbol))
+                or self.exit_managers.get(key)
+            )
+            if exit_manager is None and callable(self.exit_manager_factory):
+                try:
+                    exit_manager = self.exit_manager_factory(position)
+                except Exception as exc:
+                    return ExitExecutionResult(
+                        position_id, "MANUAL_CLOSE", "UNAVAILABLE",
+                        f"exit_manager_factory_failed:{exc}",
+                    )
+                if exit_manager is not None:
+                    self.exit_managers[(*key, symbol)] = exit_manager
+            if exit_manager is None or not callable(
+                getattr(exit_manager, "manual_close", None)
+            ):
+                return ExitExecutionResult(
+                    position_id, "MANUAL_CLOSE", "UNAVAILABLE",
+                    "manual_close_unavailable",
+                )
+            return exit_manager.manual_close(position_id)
+        finally:
+            self._exit_lock.release()
 
     def scan_once(self) -> List[Any]:
         results = []
@@ -98,7 +153,10 @@ class DirectionalPositionMonitor:
                     )
                     continue
                 try:
-                    results.append(exit_manager.retry_emergency_exit(position["position_id"]))
+                    with self._exit_lock:
+                        results.append(
+                            exit_manager.retry_emergency_exit(position["position_id"])
+                        )
                 except Exception as exc:
                     self._halt(f"emergency_recovery_failed:{exc}")
                 continue
@@ -113,14 +171,15 @@ class DirectionalPositionMonitor:
             try:
                 snapshot = provider.monitor(position["symbol"])
                 self._record_unrealized(position, snapshot.current_price)
-                result = exit_manager.process_update(
-                    position_id=position["position_id"],
-                    current_price=snapshot.current_price,
-                    regime=snapshot.regime,
-                    atr_1h=snapshot.atr_1h,
-                    swing_low_1h=snapshot.swing_low_1h,
-                    swing_high_1h=snapshot.swing_high_1h,
-                )
+                with self._exit_lock:
+                    result = exit_manager.process_update(
+                        position_id=position["position_id"],
+                        current_price=snapshot.current_price,
+                        regime=snapshot.regime,
+                        atr_1h=snapshot.atr_1h,
+                        swing_low_1h=snapshot.swing_low_1h,
+                        swing_high_1h=snapshot.swing_high_1h,
+                    )
                 results.append(result)
             except Exception as exc:
                 reason = f"position_monitor_error:{exc}"

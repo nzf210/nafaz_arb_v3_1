@@ -5,8 +5,10 @@ import math
 import time
 from typing import Any, Optional
 
-from directional_exit_dispatch import process_update_dispatch
-from directional_exit_policy import ExitAction, ExitExecutionResult, evaluate_directional_exit
+from directional_exit_dispatch import full_exit, process_update_dispatch
+from directional_exit_policy import (
+    ExitAction, ExitDecision, ExitExecutionResult, evaluate_directional_exit,
+)
 from directional_fees import extract_fee_usdt
 from directional_lifecycle import PositionState
 from directional_pnl_accounting import (
@@ -516,6 +518,45 @@ class DirectionalExitManager:
         return self._finalize_pnl(
             current_position, float(exit_price), close_qty, raw_order, reason, 0.0,
             fill_verified=True,
+        )
+
+    def manual_close(self, position_id: str) -> ExitExecutionResult:
+        """Close an open position on operator request (Telegram).
+
+        Protected positions reuse the same verified full-exit path as TP2/stop
+        exits: cancel the protective stop, close at market, record the orders
+        and PnL, then release the risk reservation. Unprotected fills go
+        through the emergency path so the operator is told (via the halt) that
+        protection was never verified. Unknown states are refused, never
+        guessed.
+        """
+        position = self.position_manager._load_position(position_id)
+        current_state = PositionState(position["status"])
+        quantity = float(position.get("quantity") or 0.0)
+        if quantity <= 0:
+            return ExitExecutionResult(
+                position_id, ExitAction.MANUAL_CLOSE.value, current_state.value,
+                "position_has_no_quantity",
+            )
+        if current_state in (
+            PositionState.PROTECTED, PositionState.PARTIAL_EXIT, PositionState.TRAILING,
+        ):
+            decision = ExitDecision(
+                ExitAction.MANUAL_CLOSE, quantity=quantity,
+                reason="MANUAL_CLOSE_TELEGRAM",
+            )
+            return full_exit(self, position_id, decision, current_state)
+        if current_state == PositionState.EMERGENCY_EXIT:
+            return self.retry_emergency_exit(position_id)
+        if current_state in (
+            PositionState.POSITION_OPEN, PositionState.PROTECTION_PENDING,
+        ):
+            return self._emergency_close(
+                position, quantity, "manual_close_unprotected_position"
+            )
+        return ExitExecutionResult(
+            position_id, ExitAction.MANUAL_CLOSE.value, current_state.value,
+            "position_not_closeable",
         )
 
     def process_update(

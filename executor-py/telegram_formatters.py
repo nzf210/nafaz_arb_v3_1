@@ -94,6 +94,16 @@ def notif_keyboard(filters: Dict[str, bool]) -> Dict[str, Any]:
 def positions_keyboard(positions: List[Dict[str, Any]]) -> Dict[str, Any]:
     rows: List[List[Dict[str, str]]] = []
     for pos in positions:
+        if is_directional_position(pos):
+            position_id = str(pos.get("position_id") or "")
+            if not position_id:
+                continue
+            label = str(pos.get("symbol") or pos.get("side") or position_id)
+            rows.append([{
+                "text": f"🔒 Tutup Manual {label}",
+                "callback_data": f"mclose:{position_id}",
+            }])
+            continue
         asset = str(pos.get("base_asset", "")).upper()
         if asset:
             rows.append([{"text": f"🚨 Tutup Paksa {asset}", "callback_data": f"force_close:{asset}"}])
@@ -103,6 +113,18 @@ def positions_keyboard(positions: List[Dict[str, Any]]) -> Dict[str, Any]:
     ])
     rows.append([{"text": MENU_UTAMA_TEXT, "callback_data": "menu"}])
     return {"inline_keyboard": rows}
+
+
+def confirm_manual_close_keyboard(position_id: str) -> Dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "✅ Ya, Tutup Sekarang", "callback_data": f"mclose_do:{position_id}"},
+                {"text": "❌ Batalkan", "callback_data": "cancel_mclose"},
+            ],
+            [{"text": MENU_UTAMA_TEXT, "callback_data": "menu"}],
+        ]
+    }
 
 
 def confirm_force_close_keyboard(base_asset: str) -> Dict[str, Any]:
@@ -123,6 +145,7 @@ def format_menu() -> str:
         "Gunakan tombol navigasi di bawah atau ketik command langsung:\n"
         "• <code>/status</code> — Kondisi engine, bursa, & kill-switch\n"
         "• <code>/positions</code> — Posisi aktif Spot-Perp & tombol force close\n"
+        "• <code>/close &lt;SIMBOL&gt;</code> — Tutup manual posisi directional (cth: /close LTC)\n"
         "• <code>/balance</code> — Saldo live seluruh CEX\n"
         "• <code>/history</code> — 10 transaksi selesai + PnL\n"
         "• <code>/pnl</code> — Ringkasan realized PnL\n"
@@ -141,6 +164,7 @@ def format_help() -> str:
         "• <code>/menu</code> — Buka tombol menu interaktif\n"
         "• <code>/status</code> — Ringkasan status sistem & bursa\n"
         "• <code>/positions</code> — Pantau posisi terbuka & PnL\n"
+        "• <code>/close &lt;SIMBOL&gt;</code> — Tutup manual posisi directional (cth: /close LTC)\n"
         "• <code>/balance</code> — Cek saldo live exchange\n"
         "• <code>/history</code> — Riwayat transaksi selesai + PnL\n"
         "• <code>/pnl</code> — Ringkasan realized PnL & win/loss\n"

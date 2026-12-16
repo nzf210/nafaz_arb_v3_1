@@ -60,7 +60,7 @@ def process_update_dispatch(manager,
         if decision.action in (
             ExitAction.CLOSE_TP2, ExitAction.CLOSE_STOP, ExitAction.CLOSE_THESIS_INVALID,
         ):
-            return _full_exit(manager, position_id, decision, current_state)
+            return full_exit(manager, position_id, decision, current_state)
 
 
         return ExitExecutionResult(position_id, decision.action.value, current_state.value, "unsupported_exit_action")
@@ -244,7 +244,7 @@ def _update_trailing_stop(manager, position_id: str, decision, current_state) ->
         remaining_quantity=float(position["quantity"]), stop_order_id=stop.order_id,
     )
 
-def _full_exit(manager, position_id: str, decision, current_state) -> ExitExecutionResult:
+def full_exit(manager, position_id: str, decision, current_state) -> ExitExecutionResult:
     position = manager.position_manager._load_position(position_id)
     if not manager._cancel_stop(position):
         manager._halt("full_exit_stop_cancel_unverified")

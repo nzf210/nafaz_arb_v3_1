@@ -5,6 +5,10 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 import telegram_formatters as tf
+from directional_telegram_state import (
+    find_open_directional_position,
+    manual_close_directional_position,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,11 +38,36 @@ def handle_position_detail(bot: Any, chat_id: int, user_id: int, args: List[str]
         bot.send_message(chat_id, "ℹ️ <i>Gunakan:</i> <code>/position &lt;ASET&gt;</code> (cth: /position BTC)")
         return
     asset = args[0].upper()
-    positions = [p for p in bot.get_active_positions() if p.get("base_asset", "").upper() == asset]
+    positions = [
+        p for p in bot.get_active_positions()
+        if str(p.get("base_asset", "")).upper() == asset
+        or str(p.get("symbol", "")).upper().split("/")[0] == asset
+    ]
     if not positions:
         bot.send_message(chat_id, f"ℹ️ <i>Tidak ditemukan posisi terbuka untuk aset <b>{asset}</b>.</i>")
         return
     bot.send_message(chat_id, tf.format_positions(positions), reply_markup=tf.positions_keyboard(positions))
+
+
+def handle_close(bot: Any, chat_id: int, user_id: int, args: List[str]) -> None:
+    """Manual close of a directional position: /close <symbol|position_id>."""
+    if not bot.is_sensitive_allowed(user_id):
+        bot.send_message(chat_id, DENIED_MSG)
+        return
+    if not args:
+        handle_positions(bot, chat_id, user_id, [])
+        return
+    token = args[0]
+    position = find_open_directional_position(getattr(bot, "db_store", None), token)
+    if not position:
+        bot.send_message(
+            chat_id,
+            f"ℹ️ <i>Tidak ada posisi directional terbuka untuk</i> "
+            f"<b>{html.escape(token.upper())}</b>.\n"
+            "Gunakan <code>/positions</code> untuk melihat tombol tutup manual.",
+        )
+        return
+    _handle_mclose_prompt(bot, chat_id, user_id, str(position["position_id"]))
 
 
 def handle_balance(bot: Any, chat_id: int, user_id: int, args: List[str]) -> None:
@@ -195,6 +224,7 @@ COMMAND_DISPATCH = {
     "/status": handle_status,
     "/positions": handle_positions,
     "/position": handle_position_detail,
+    "/close": handle_close,
     "/balance": handle_balance,
     "/history": handle_history,
     "/pnl": handle_pnl,
@@ -261,6 +291,12 @@ def _dispatch_action_callback(bot: Any, chat_id: int, user_id: int, data: str) -
         _handle_fc_prompt(bot, chat_id, user_id, data[len("force_close:"):])
     elif data.startswith("confirm_fc:"):
         _handle_fc_exec(bot, chat_id, user_id, data[len("confirm_fc:"):])
+    elif data.startswith("mclose:"):
+        _handle_mclose_prompt(bot, chat_id, user_id, data[len("mclose:"):])
+    elif data.startswith("mclose_do:"):
+        _handle_mclose_exec(bot, chat_id, user_id, data[len("mclose_do:"):])
+    elif data == "cancel_mclose":
+        bot.send_message(chat_id, "❌ Tutup manual dibatalkan.", reply_markup=tf.default_keyboard())
     elif data == "cancel_fc":
         bot.send_message(chat_id, "❌ Tutup paksa dibatalkan.", reply_markup=tf.default_keyboard())
 
@@ -302,3 +338,79 @@ def _handle_fc_exec(bot: Any, chat_id: int, user_id: int, asset: str) -> None:
         bot.send_message(chat_id, f"✅ <b>Tutup Paksa {asset} Berhasil!</b>", reply_markup=tf.default_keyboard())
     else:
         bot.send_message(chat_id, f"❌ <b>Tutup Paksa {asset} Gagal:</b> {res.get('error', 'Unknown')}", reply_markup=tf.default_keyboard())
+
+
+def _format_qty(value: Any) -> str:
+    try:
+        return f"{float(value):.8g}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def _handle_mclose_prompt(bot: Any, chat_id: int, user_id: int, position_id: str) -> None:
+    if not bot.is_sensitive_allowed(user_id):
+        bot.send_message(chat_id, DENIED_MSG)
+        return
+    position = find_open_directional_position(getattr(bot, "db_store", None), position_id)
+    if not position:
+        bot.send_message(
+            chat_id,
+            "ℹ️ <i>Posisi tidak ditemukan atau sudah tertutup.</i>\n"
+            "Ketik <code>/positions</code> untuk memuat ulang daftar.",
+            reply_markup=tf.default_keyboard(),
+        )
+        return
+    symbol = html.escape(str(position.get("symbol") or "-"))
+    side = html.escape(str(position.get("side") or "-").upper())
+    exchange = html.escape(str(position.get("exchange") or "-").upper())
+    lines = [
+        "⚠️ <b>Konfirmasi Tutup Manual</b>\n",
+        f"• Posisi: <b>{symbol}</b> ({side})",
+        f"• Venue: <code>{exchange}</code>",
+        f"• Qty: <code>{_format_qty(position.get('quantity'))}</code>",
+    ]
+    pnl = position.get("unrealized_pnl_usdt")
+    try:
+        if pnl is not None:
+            lines.append(f"• PnL floating: <code>{float(pnl):+.4f} USDT</code>")
+    except (TypeError, ValueError):
+        pass
+    lines.append(
+        "\nStop exchange akan dibatalkan, lalu posisi ditutup market dan PnL dicatat. "
+        "Lanjutkan hanya jika Anda yakin hasil saat ini sudah cukup."
+    )
+    bot.send_message(
+        chat_id, "\n".join(lines),
+        reply_markup=tf.confirm_manual_close_keyboard(str(position["position_id"])),
+    )
+
+
+def _handle_mclose_exec(bot: Any, chat_id: int, user_id: int, position_id: str) -> None:
+    if not bot.is_sensitive_allowed(user_id):
+        bot.send_message(chat_id, DENIED_MSG)
+        return
+    position = find_open_directional_position(getattr(bot, "db_store", None), position_id)
+    symbol = html.escape(str(position.get("symbol") if position else position_id))
+    result = manual_close_directional_position(bot, position_id)
+    status = str(result.get("status") or "").upper()
+    if status == "CLOSED":
+        order_id = result.get("order_id")
+        lines = [
+            f"✅ <b>Tutup Manual {symbol} Berhasil</b>",
+            f"• Qty ditutup: <code>{_format_qty(result.get('quantity'))}</code>",
+        ]
+        if order_id:
+            lines.append(f"• Order close: <code>{html.escape(str(order_id))}</code>")
+        lines.append("<i>PnL sudah dicatat; cek /history untuk detail.</i>")
+        bot.send_message(chat_id, "\n".join(lines), reply_markup=tf.default_keyboard())
+        return
+    reason = html.escape(str(result.get("reason") or "unknown"))
+    bot.send_message(
+        chat_id,
+        f"❌ <b>Tutup Manual {symbol} Gagal</b>\n"
+        f"• Status: <code>{html.escape(status or 'UNKNOWN')}</code>\n"
+        f"• Alasan: <code>{reason}</code>\n\n"
+        "<i>Posisi tidak dianggap tertutup. Cek /positions lalu coba lagi; "
+        "jika error berulang, gunakan /reconcile retry.</i>",
+        reply_markup=tf.default_keyboard(),
+    )

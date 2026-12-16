@@ -124,3 +124,52 @@ def test_monitor_persists_unrealized_pnl_for_open_positions():
     monitor.scan_once()
     assert store.positions[0]["unrealized_pnl_usdt"] == 4.5  # (109 - 100) * 0.5
 
+
+
+class ManualCloseManager(FakeExitManager):
+    def manual_close(self, position_id):
+        self.calls.append({"position_id": position_id, "manual": True})
+        return SimpleNamespace(
+            status="CLOSED", reason="MANUAL_CLOSE_TELEGRAM",
+            quantity=1.0, order_id="close-1",
+        )
+
+
+def test_monitor_manual_close_routes_to_the_position_exit_manager():
+    store = FakeStore([{
+        "position_id": "p6", "status": "PROTECTED",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+        "quantity": 1.0, "side": "LONG",
+    }])
+    manager = ManualCloseManager()
+    monitor = DirectionalPositionMonitor(
+        store, {}, {("okx", "spot"): manager}, FakeRedis(),
+        active_routes={("okx", "spot")},
+    )
+    result = monitor.manual_close("p6")
+    assert result.status == "CLOSED"
+    assert manager.calls == [{"position_id": "p6", "manual": True}]
+
+
+def test_monitor_manual_close_reports_missing_position():
+    monitor = DirectionalPositionMonitor(
+        FakeStore([]), {}, {}, FakeRedis(),
+    )
+    result = monitor.manual_close("missing")
+    assert result.status == "NOT_FOUND"
+    assert result.reason == "position_not_open"
+
+
+def test_monitor_manual_close_refuses_an_inactive_route():
+    store = FakeStore([{
+        "position_id": "p7", "status": "PROTECTED",
+        "exchange": "mexc", "market_type": "spot", "symbol": "BTC/USDT",
+        "quantity": 1.0, "side": "LONG",
+    }])
+    monitor = DirectionalPositionMonitor(
+        store, {}, {("mexc", "spot"): ManualCloseManager()}, FakeRedis(),
+        active_routes={("okx", "spot")},
+    )
+    result = monitor.manual_close("p7")
+    assert result.status == "ROUTE_UNAVAILABLE"
+    assert result.reason == "exit_route_not_active"

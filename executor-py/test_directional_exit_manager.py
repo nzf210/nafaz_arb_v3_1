@@ -424,3 +424,56 @@ def test_pnl_event_falls_back_to_venue_price_when_normalized_average_is_missing(
     assert redis.get("core:kill_switch") is None
 
 
+
+
+def test_manual_close_protected_position_cancels_stop_and_records_pnl():
+    manager, store, protection, redis = _manager()
+    result = manager.manual_close("p1")
+    assert result.status == "CLOSED"
+    assert result.reason == "MANUAL_CLOSE_TELEGRAM"
+    assert store.position["status"] == "CLOSED"
+    assert store.position["quantity"] == 0
+    assert store.position["exit_reason"] == "MANUAL_CLOSE_TELEGRAM"
+    assert protection.calls == [("cancel", "stop-old")]
+    assert len(store.pnl_events) == 1
+    assert redis.get("core:kill_switch") is None
+
+
+def test_manual_close_refuses_when_existing_stop_cannot_be_cancelled():
+    manager, store, protection, redis = _manager(cancel_ok=False)
+    result = manager.manual_close("p1")
+    assert result.status == "PROTECTED"
+    assert result.reason == "existing_stop_cancel_unverified"
+    assert store.position["status"] == "PROTECTED"
+    assert store.position["quantity"] == 1
+    assert store.pnl_events == []
+    assert redis.get("core:kill_switch") == "true"
+
+
+def test_manual_close_refuses_position_without_quantity():
+    manager, store, protection, redis = _manager(quantity=0.0)
+    result = manager.manual_close("p1")
+    assert result.status == "PROTECTED"
+    assert result.reason == "position_has_no_quantity"
+    assert store.position["status"] == "PROTECTED"
+    assert protection.calls == []
+    assert store.pnl_events == []
+
+
+def test_manual_close_of_unprotected_open_position_uses_emergency_path():
+    manager, store, protection, redis = _manager(status="POSITION_OPEN")
+    result = manager.manual_close("p1")
+    assert result.status == "CLOSED"
+    assert result.reason == "emergency_close_verified"
+    assert store.position["status"] == "CLOSED"
+    assert store.position["quantity"] == 0
+    assert store.position["exit_reason"] == "manual_close_unprotected_position"
+    assert redis.get("core:kill_switch") == "true"
+
+
+def test_manual_close_refuses_non_open_lifecycle_state():
+    manager, store, protection, redis = _manager(status="SCANNING", quantity=0.0)
+    result = manager.manual_close("p1")
+    assert result.status == "SCANNING"
+    assert result.reason in ("position_has_no_quantity", "position_not_closeable")
+    assert protection.calls == []

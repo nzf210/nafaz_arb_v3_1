@@ -39,6 +39,7 @@ BOT_COMMANDS = [
     {"command": "menu", "description": "📱 Buka menu interaktif"},
     {"command": "status", "description": "⚡ Status engine & bursa"},
     {"command": "positions", "description": "💼 Posisi terbuka & force close"},
+    {"command": "close", "description": "🔒 Tutup manual posisi directional"},
     {"command": "balance", "description": "💰 Cek saldo live exchange"},
     {"command": "history", "description": "📜 10 riwayat transaksi selesai"},
     {"command": "latest", "description": "📋 10 sinyal peluang terakhir"},

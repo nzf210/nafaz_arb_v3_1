@@ -53,6 +53,10 @@ def format_directional_positions(positions: List[Dict[str, Any]]) -> str:
     if active:
         lines.append(f"\n<b>Aktif / Sedang Berjalan ({len(active)})</b>")
         lines.extend(_format_item(i + 1, p) for i, p in enumerate(active))
+    lines.append(
+        "\n<i>Tekan tombol 🔒 Tutup Manual di bawah untuk menutup posisi "
+        "saat hasilnya menurut Anda sudah cukup.</i>"
+    )
     return "\n".join(lines)
 
 

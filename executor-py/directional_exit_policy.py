@@ -17,6 +17,7 @@ class ExitAction(str, Enum):
     CLOSE_STOP = "CLOSE_STOP"
     CLOSE_THESIS_INVALID = "CLOSE_THESIS_INVALID"
     UPDATE_TRAILING_STOP = "UPDATE_TRAILING_STOP"
+    MANUAL_CLOSE = "MANUAL_CLOSE"
 
 
 @dataclass(frozen=True)
