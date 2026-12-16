@@ -23,6 +23,14 @@ def _valid_config():
             "max_daily_loss_usdt": 2, "max_portfolio_risk_usdt": 3,
             "total_allocation_usdt": 50,
         },
+        "entry_limits": {
+            "min_seconds_between_entries": 300,
+            "symbol_cooldown_seconds": 1800,
+            "symbol_emergency_cooldown_seconds": 14400,
+            "max_entries_per_day": 8,
+            "max_consecutive_emergency_exits": 3,
+            "max_open_positions": 3,
+        },
         "execution_5m": {
             "body_threshold_pct": 0.5, "volume_ratio_threshold": 1.2,
             "max_chase_pct": 0.5, "max_spread_pct": 0.2,
@@ -165,6 +173,44 @@ def test_enabled_config_requires_valid_futures_margin_buffer():
     config["risk"]["futures_margin_buffer_pct"] = 101
     with pytest.raises(ValueError, match="risk.futures_margin_buffer_pct"):
         validate_directional_config(config)
+
+
+def test_entry_limits_are_required_and_validated():
+    config = _valid_config()
+    del config["entry_limits"]["max_entries_per_day"]
+    with pytest.raises(ValueError, match="entry_limits.max_entries_per_day"):
+        validate_directional_config(config)
+
+    for bad in (0, -1, True, 2.5, "8"):
+        config = _valid_config()
+        config["entry_limits"]["max_entries_per_day"] = bad
+        with pytest.raises(ValueError, match="max_entries_per_day"):
+            validate_directional_config(config)
+
+    config = _valid_config()
+    config["entry_limits"]["max_open_positions"] = 0
+    with pytest.raises(ValueError, match="max_open_positions"):
+        validate_directional_config(config)
+
+    config = _valid_config()
+    config["entry_limits"]["symbol_cooldown_seconds"] = 14400
+    config["entry_limits"]["symbol_emergency_cooldown_seconds"] = 600
+    with pytest.raises(ValueError, match="symbol_emergency_cooldown_seconds"):
+        validate_directional_config(config)
+
+
+def test_shipped_config_keeps_entry_throttles_and_strict_signal_gates():
+    config = load_directional_config("configs/directional_v1.yaml")
+    limits = config["entry_limits"]
+    assert limits["min_seconds_between_entries"] == 300
+    assert limits["symbol_cooldown_seconds"] == 1800
+    assert limits["symbol_emergency_cooldown_seconds"] == 14400
+    assert limits["max_entries_per_day"] == 8
+    assert limits["max_consecutive_emergency_exits"] == 3
+    assert limits["max_open_positions"] == 3
+    assert config["entry"]["minimum_volume_ratio_15m"] == 1.0
+    assert config["entry"]["structure_break_tolerance_pct"] == 0.0
+    assert config["regime"]["allow_bias_without_alignment"] is False
 
 
 def test_config_loader_can_force_disable_without_thresholds(tmp_path):

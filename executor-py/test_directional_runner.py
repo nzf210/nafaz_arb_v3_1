@@ -559,3 +559,50 @@ def test_futures_short_signal_identity_is_shared_across_venues():
         "directional_v1:futures_short:BTC:123456789",
         "directional_v1:futures_short:BTC:123456789",
     ]
+
+
+class FakeEntryGate:
+    def __init__(self, allowed, reason="test_gate"):
+        self.allowed = allowed
+        self.reason = reason
+        self.calls = []
+
+    def check(self, base_asset):
+        self.calls.append(base_asset)
+        return SimpleNamespace(allowed=self.allowed, reason=self.reason)
+
+
+def test_runner_blocks_confirmed_spot_entry_when_gate_rejects():
+    runner, _spot_opt, _perp_opt, spot_exec, perp_exec, _provider = _runner(_signal())
+    gate = FakeEntryGate(False, "consecutive_emergency_exit_halt")
+    runner.entry_gate = gate
+    assert runner.scan_once() == []
+    assert gate.calls == ["BTC"]
+    assert spot_exec.calls == []
+    assert perp_exec.calls == []
+    assert runner.redis.metrics["entry_gate_blocked:consecutive_emergency_exit_halt"] == 1
+    assert runner.redis.metrics["spot_entry_blocked:consecutive_emergency_exit_halt"] == 1
+
+
+def test_runner_blocks_confirmed_futures_entry_when_gate_rejects():
+    runner, _spot_opt, _perp_opt, _spot_exec, perp_exec, _provider = _runner(
+        _signal(DirectionalAction.FUTURES_SHORT)
+    )
+    gate = FakeEntryGate(False, "max_entries_per_day_reached")
+    runner.entry_gate = gate
+    assert runner.scan_once() == []
+    assert gate.calls == ["BTC"]
+    assert perp_exec.calls == []
+    assert runner.redis.metrics["futures_entry_blocked:max_entries_per_day_reached"] == 1
+
+
+def test_runner_entry_gate_failure_fails_closed_without_execution():
+    class BrokenGate:
+        def check(self, base_asset):
+            raise RuntimeError("postgres unavailable")
+
+    runner, _spot_opt, _perp_opt, spot_exec, _perp_exec, _provider = _runner(_signal())
+    runner.entry_gate = BrokenGate()
+    assert runner.scan_once() == []
+    assert spot_exec.calls == []
+    assert runner.redis.metrics["spot_entry_blocked:entry_gate_error"] == 1

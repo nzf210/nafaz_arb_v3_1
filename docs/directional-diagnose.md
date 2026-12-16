@@ -49,6 +49,7 @@ output, and `--taker-fee 0.0005` to match a specific venue's taker fee.
 | `no_structure_target_meets_net_reward_risk` | No overhead 1H target or RR too low | Fix target model (ATR fallback), not RR alone |
 | `spot_insufficient_venues` | Venues disagree or one lags a candle | Inspect snapshot freshness/sync |
 | `spot_rejected_budget/sizing` | Risk/venue minimums block execution | Inspect equity/allocation and minimum notional |
+| `entry_gate_blocked:<reason>` | Durable entry throttle blocked a confirmed signal | Expected after closes; investigate only if `consecutive_emergency_exit_halt` persists |
 | `halted` in executor metrics | Kill switch is active | Clear `core:kill_switch` deliberately |
 
 ## Cost model

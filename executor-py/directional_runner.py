@@ -6,7 +6,7 @@ import logging
 import math
 import os
 import time
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from directional_position_sizer import PositionSizingRejected, size_directional_position
 from directional_protection import protection_supported
@@ -46,8 +46,12 @@ class DirectionalRunner:
         futures_candidates: Sequence[Mapping[str, Any]] = None,
         universe_mode: str = "hedge_shared",
         clock_ms=None,
+        entry_gate: Any = None,
     ):
         self.symbols = tuple(dict.fromkeys(str(s).strip() for s in symbols if str(s).strip()))
+        # Optional durable throttle checked only when a signal is already
+        # confirmed, so an expensive history read never runs on plain scans.
+        self.entry_gate = entry_gate
         self.universe_mode = str(universe_mode).strip().lower()
         if self.universe_mode not in ("configured", "hedge_shared"):
             raise ValueError("universe_mode must be configured or hedge_shared")
@@ -367,6 +371,19 @@ class DirectionalRunner:
         except Exception:
             pass
 
+    def _entry_gate_allows(self, base_symbol: str) -> Tuple[bool, str]:
+        """Return (allowed, reason); fail closed if the throttle cannot read state."""
+        if self.entry_gate is None:
+            return True, "entry_gate_disabled"
+        try:
+            decision = self.entry_gate.check(base_symbol)
+            return bool(decision.allowed), str(decision.reason)
+        except Exception as exc:
+            logger.warning(
+                "Directional entry gate failed for %s: %s", base_symbol, exc
+            )
+            return False, "entry_gate_error"
+
     def _record_evaluation(self, exchange: str, symbol: str, action: str, reason: str) -> None:
         """Store the latest Python verdict so Telegram can explain the gate."""
         try:
@@ -437,6 +454,19 @@ class DirectionalRunner:
                 if not spot_signal_seen:
                     self._count("spot_no_signal_any_venue")
             if len(spot_confirmed) >= min_venues:
+                base_asset = str(symbol).split("/", 1)[0].strip().upper()
+                allowed, gate_reason = self._entry_gate_allows(base_asset)
+                if not allowed:
+                    for component, route_symbol, _confirmed in spot_confirmed:
+                        self._record_evaluation(
+                            str(component.get("exchange_name")), route_symbol,
+                            "SPOT_LONG", "entry_gate_blocked:" + gate_reason,
+                        )
+                    self._count("entry_gate_blocked:" + gate_reason[:60])
+                    self._count("spot_entry_blocked:" + gate_reason[:60])
+                    if self._entries_halted():
+                        break
+                    continue
                 eligible = []
                 for component, route_symbol, confirmed_signal in spot_confirmed:
                     try:
@@ -512,6 +542,19 @@ class DirectionalRunner:
                     break
             if len(futures_confirmed) < min_venues:
                 self._count("futures_insufficient_venues")
+                continue
+            base_asset = str(symbol).split("/", 1)[0].strip().upper()
+            allowed, gate_reason = self._entry_gate_allows(base_asset)
+            if not allowed:
+                for component, route_symbol, _confirmed in futures_confirmed:
+                    self._record_evaluation(
+                        str(component.get("exchange_name")), route_symbol,
+                        "FUTURES_SHORT", "entry_gate_blocked:" + gate_reason,
+                    )
+                self._count("entry_gate_blocked:" + gate_reason[:60])
+                self._count("futures_entry_blocked:" + gate_reason[:60])
+                if self._entries_halted():
+                    break
                 continue
             futures_eligible = []
             for component, route_symbol, confirmed_signal in futures_confirmed:

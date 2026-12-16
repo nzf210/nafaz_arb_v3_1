@@ -10,6 +10,7 @@ from directional_account_risk import (
     CCXTDirectionalAccountProvider, DirectionalRiskSnapshotProvider,
 )
 from directional_config import validate_directional_config
+from directional_entry_gate import DirectionalEntryGate, EntryGateLimits
 from directional_execution import ExecutionConfig
 from directional_execution_5m import ExecutionUrgencyConfig
 from directional_execution_provider import CCXTExecutionOptimizer
@@ -202,6 +203,9 @@ def build_directional_runtime(
     )
     risk_manager = DirectionalRiskManager(db_store)
     position_manager = DirectionalPositionManager(db_store)
+    entry_gate = DirectionalEntryGate(
+        db_store, EntryGateLimits.from_config(cfg)
+    )
 
     indicators = cfg["indicators"]
     regime_cfg = cfg["regime"]
@@ -482,6 +486,7 @@ def build_directional_runtime(
         spot_candidates=spot_candidates,
         futures_candidates=futures_candidates,
         universe_mode=str(cfg["universe_mode"]),
+        entry_gate=entry_gate,
     )
     position_monitor = DirectionalPositionMonitor(
         db_store, market_data_providers, exit_managers, redis_client,

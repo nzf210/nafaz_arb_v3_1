@@ -647,6 +647,73 @@ class PostgresStore:
             columns = [column.name for column in cur.description]
         return [dict(zip(columns, row)) for row in rows]
 
+    def directional_entry_gate_state(
+        self, base_asset: str, day_start_ms: int, recent_closed_limit: int,
+        closed_since_ms: int = 0,
+    ) -> Dict[str, Any]:
+        """Return the durable history the entry throttles evaluate.
+
+        All timestamps are epoch milliseconds so the gate can compare them with
+        its injected clock and stays independent of the database timezone.
+        ``closed_since_ms`` bounds the emergency-streak window so a halt
+        auto-resets instead of deadlocking on history no new entry can change.
+        """
+        conn = self._get_conn()
+        if conn is None:
+            raise RuntimeError("directional entry gate state store is unavailable")
+        base = str(base_asset or "").strip().upper()
+        limit = int(recent_closed_limit)
+        if not base or limit < 1:
+            raise ValueError("entry gate state requires a base asset and a positive limit")
+        closed_since = int(closed_since_ms or 0)
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM directional_positions "
+                "WHERE status NOT IN ('CLOSED', 'CANCELLED')"
+            )
+            open_positions = int(cur.fetchone()[0])
+            cur.execute(
+                "SELECT count(*) FROM directional_positions "
+                "WHERE created_at >= to_timestamp(%s) AND quantity > 0",
+                (float(day_start_ms) / 1000.0,),
+            )
+            entries_today = int(cur.fetchone()[0])
+            cur.execute(
+                "SELECT max(EXTRACT(EPOCH FROM created_at) * 1000) "
+                "FROM directional_positions"
+            )
+            last_entry = cur.fetchone()[0]
+            cur.execute(
+                "SELECT closed_at_ms, exit_reason FROM directional_positions "
+                "WHERE status = 'CLOSED' AND closed_at_ms IS NOT NULL "
+                "AND upper(split_part(symbol, '/', 1)) = %s "
+                "ORDER BY closed_at_ms DESC LIMIT 1",
+                (base,),
+            )
+            latest = cur.fetchone()
+            cur.execute(
+                "SELECT exit_reason FROM directional_positions "
+                "WHERE status = 'CLOSED' AND closed_at_ms IS NOT NULL "
+                "AND closed_at_ms >= %s "
+                "ORDER BY closed_at_ms DESC LIMIT %s",
+                (closed_since, limit),
+            )
+            recent_reasons = [row[0] for row in cur.fetchall()]
+        consecutive = 0
+        for reason in recent_reasons:
+            if str(reason or "").lower().startswith("emergency"):
+                consecutive += 1
+            else:
+                break
+        return {
+            "open_positions": open_positions,
+            "entries_today": entries_today,
+            "last_entry_ms": int(last_entry) if last_entry is not None else None,
+            "last_close_ms": int(latest[0]) if latest is not None else None,
+            "last_close_reason": str(latest[1]) if latest and latest[1] else None,
+            "consecutive_emergency_exits": consecutive,
+        }
+
     def record_directional_event(
         self, position_id: str, event_type: str, payload: Optional[Dict[str, Any]] = None
     ) -> bool:

@@ -46,22 +46,22 @@ regime:
   adx_weak_min: 15
   adx_strong_min: 30
   atr_pct_extreme_min: 8
-  # The Go market screen only requires EMA fast/slow bias. Without this, the
-  # stricter Python label (SIDEWAYS/UNCERTAIN) vetoed those candidates and
-  # blocked 289/741 real-snapshot evaluations. Enable the same EMA bias as the
-  # entry side. EXTREME_VOLATILITY still blocks unconditionally.
-  allow_bias_without_alignment: true
+  # Live 2026-12-15 opened 112 positions in one day (84 emergency exits).
+  # Allowing a bare EMA20/EMA50 bias to authorize entries while the 4H regime
+  # itself was SIDEWAYS/UNCERTAIN was one of the loose lanes. Entries now need
+  # the aligned 4H regime; EXTREME_VOLATILITY still blocks unconditionally.
+  allow_bias_without_alignment: false
 
 entry:
-  # Measured on real Redis snapshots (81 markets, last 12 x 15m bars): 1.2
-  # blocked 208/741 evaluations and 1.0 still blocked 302/741. 0.7 keeps a
-  # real participation floor while letting normal-volume breakouts through.
-  minimum_volume_ratio_15m: 0.7
-  # The confirmed 15m swing lags by swing_right_bars, so requiring the close to
-  # clear it exactly rejected every real breakout in the same sample (0 valid
-  # signals). Allow an entry within 1% of the trigger on the correct side;
-  # 0 keeps the old strict rule.
-  structure_break_tolerance_pct: 1.0
+  # 0.7 admitted candles below their 20-bar average volume. 1.0 requires at
+  # least average participation, which removes the weakest fraction of the
+  # signal stream that dominated the 2026-12-15 churn.
+  minimum_volume_ratio_15m: 1.0
+  # 1.0 allowed a close up to 1% *below* the confirmed swing high (or above the
+  # swing low) to count as a breakout, i.e. it authorized pre-breakout entries.
+  # 0.0 restores the strict contract: the closed 15M candle must clear the
+  # confirmed structure trigger on the signal side.
+  structure_break_tolerance_pct: 0.0
 
 stop:
   buffer_atr: 0.5
@@ -90,6 +90,30 @@ risk:
       type: spot
     "okx:linear_perpetual":
       type: swap
+
+# Live 2026-12-15: 112 positions opened in one UTC day, 84 emergency exits.
+# XAU/BTC/ETH re-entered every 7-17 minutes on the next 15M candle and nine
+# symbols entered inside one minute. Signal gates alone cannot stop that loop,
+# so these durable throttles are checked immediately before sizing/execution.
+entry_limits:
+  # At most one new entry across all symbols per window; prevents same-candle
+  # bursts of correlated positions.
+  min_seconds_between_entries: 300
+  # After a normal stop/TP close, wait two 15M candles before re-entering the
+  # same base asset.
+  symbol_cooldown_seconds: 1800
+  # A protection failure or emergency close is not a normal stop-out; that
+  # symbol stays closed to new entries for four hours instead of retrying the
+  # same broken setup on the next candle.
+  symbol_emergency_cooldown_seconds: 14400
+  # Hard daily ceiling for positions that actually filled; the previous
+  # session opened 112.
+  max_entries_per_day: 8
+  # Three consecutive emergency exits inside one emergency-cooldown window
+  # stop all new positions until that window expires (no permanent deadlock).
+  max_consecutive_emergency_exits: 3
+  # Explicit ceiling; the USD 3 portfolio risk budget also caps this.
+  max_open_positions: 3
 
 execution_5m:
   body_threshold_pct: 0.5

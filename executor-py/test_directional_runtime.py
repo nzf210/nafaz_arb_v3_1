@@ -109,6 +109,14 @@ def _runtime_config():
             "adx_strong_min": 25, "atr_pct_extreme_min": 10,
         },
         "entry": {"minimum_volume_ratio_15m": 1.2},
+        "entry_limits": {
+            "min_seconds_between_entries": 300,
+            "symbol_cooldown_seconds": 1800,
+            "symbol_emergency_cooldown_seconds": 14400,
+            "max_entries_per_day": 8,
+            "max_consecutive_emergency_exits": 3,
+            "max_open_positions": 3,
+        },
         "stop": {"buffer_atr": 0.5},
         "take_profit": {"minimum_net_reward_risk": 1.2, "tp1_fraction": None},
         "risk": {
@@ -247,6 +255,7 @@ def test_build_directional_runtime_assembles_both_routes(monkeypatch):
     assert len(market_data_configs) == 4
     assert all(cfg.max_candle_staleness_intervals == 2 for cfg in market_data_configs)
     assert all(cfg.max_ticker_staleness_ms == 30000 for cfg in market_data_configs)
+    assert runtime.runner.kwargs["entry_gate"] is not None
 
 
 def test_build_directional_runtime_auto_futures_uses_two_linear_contract_venues(monkeypatch):

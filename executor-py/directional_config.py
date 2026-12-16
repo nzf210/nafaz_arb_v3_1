@@ -23,6 +23,12 @@ REQUIRED_NUMERIC = {
     "risk.max_daily_loss_usdt": (0, None),
     "risk.max_portfolio_risk_usdt": (0, None),
     "risk.futures_margin_buffer_pct": (0, 100),
+    "entry_limits.min_seconds_between_entries": (0, None),
+    "entry_limits.symbol_cooldown_seconds": (0, None),
+    "entry_limits.symbol_emergency_cooldown_seconds": (0, None),
+    "entry_limits.max_entries_per_day": (0, None),
+    "entry_limits.max_consecutive_emergency_exits": (0, None),
+    "entry_limits.max_open_positions": (0, None),
     "execution_5m.body_threshold_pct": (0, None),
     "execution_5m.volume_ratio_threshold": (0, None),
     "execution_5m.max_chase_pct": (0, None),
@@ -105,6 +111,24 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
         <= config["regime"]["adx_strong_min"]
     ):
         raise ValueError("ADX thresholds must satisfy sideways < weak <= strong")
+    entry_limits = config["entry_limits"]
+    for key in (
+        "max_entries_per_day", "max_consecutive_emergency_exits",
+        "max_open_positions",
+    ):
+        value = entry_limits[key]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(
+                f"Directional Trading value must be an integer: entry_limits.{key}"
+            )
+    if (
+        entry_limits["symbol_emergency_cooldown_seconds"]
+        < entry_limits["symbol_cooldown_seconds"]
+    ):
+        raise ValueError(
+            "entry_limits.symbol_emergency_cooldown_seconds must be at least "
+            "entry_limits.symbol_cooldown_seconds"
+        )
     tolerance = config.get("entry", {}).get("structure_break_tolerance_pct", 0.0)
     if (
         isinstance(tolerance, bool)
