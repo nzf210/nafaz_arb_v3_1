@@ -82,6 +82,16 @@ def test_directional_runtime_reconcile_failure_halts_entries():
     assert monitor.halt_reason == "reconciliation_loop_failed"
 
 
+def test_directional_runtime_reconcile_failure_during_shutdown_does_not_halt():
+    monitor = FakeMonitor()
+    runtime = DirectionalRuntime(
+        FakeRunner(), monitor, FakeReconciler(error=True), FakeRecovery(), 0.02, 0.005
+    )
+    runtime.stop_event.set()
+    runtime._reconcile_loop()
+    assert not hasattr(monitor, "halt_reason")
+
+
 def test_build_directional_runtime_rejects_disabled_config():
     with pytest.raises(ValueError, match="disabled"):
         build_directional_runtime({"enabled": False}, object(), object(), {})

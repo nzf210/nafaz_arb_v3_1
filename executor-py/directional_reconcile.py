@@ -86,6 +86,25 @@ class DirectionalReconciler:
             reason = reason.decode("utf-8")
         return str(reason or "")
 
+    def kill_switch_reason(self) -> str:
+        """Current auto/manual halt reason, for startup diagnostics."""
+        return self._kill_switch_reason_text()
+
+    def _clear_stale_loop_halt(self) -> None:
+        """Clear a reconciliation-loop halt once a full cycle succeeds.
+
+        The loop halts new entries when a reconcile cycle raises, but the
+        process usually keeps running and retries. A transient database
+        outage during a deploy left this reason behind forever and blocked
+        every new entry (live 2026-12-17). Reaching the clean branch proves
+        the loop recovered, so its own halt is stale by definition. Only the
+        exact loop reason is cleared; other monitor halts keep their state.
+        """
+        if self._kill_switch_reason_text() != "auto:directional_monitor:reconciliation_loop_failed":
+            return
+        self.redis.set("core:kill_switch", "false")
+        self.redis.set("core:kill_switch_reason", "")
+
     def _clear_stale_execution_halt(self, reason_before_cycle: str) -> None:
         """Resume entries after an execution halt whose cause is gone.
 
@@ -299,5 +318,6 @@ class DirectionalReconciler:
             issues.extend(persistence_issues)
         else:
             self._clear_own_halt()
+            self._clear_stale_loop_halt()
             self._clear_stale_execution_halt(halt_reason_before_cycle)
         return issues

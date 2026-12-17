@@ -61,13 +61,24 @@ class DirectionalRuntime:
                     logger.error("Directional reconciliation found %d issue(s)", len(issues))
             except Exception:
                 logger.exception("Directional reconciliation loop failed")
-                self.position_monitor._halt("reconciliation_loop_failed")
+                # A shutdown tears the database/redis connections down before
+                # the process exits; that transient failure must not persist an
+                # entry halt into the next run (live 2026-12-17).
+                if not self.stop_event.is_set():
+                    self.position_monitor._halt("reconciliation_loop_failed")
             self.stop_event.wait(self.reconcile_interval_seconds)
 
     def start(self) -> None:
         report = self.recovery.recover()
         if not report.ready_for_new_entries:
-            logger.error("Directional recovery blocked new entries: %s", report.issues)
+            reason = ""
+            reason_reader = getattr(self.reconciler, "kill_switch_reason", None)
+            if callable(reason_reader):
+                reason = reason_reader()
+            logger.error(
+                "Directional recovery blocked new entries: issues=%s kill_switch_reason=%r",
+                report.issues, reason,
+            )
         targets = (
             ("directional-entry-scan", self.runner.run_forever, self.scan_interval_seconds),
             ("directional-position-monitor", self.position_monitor.run_forever, self.position_monitor.interval_seconds),

@@ -244,3 +244,44 @@ def test_reconcile_accepts_stop_quantity_rounded_down_to_venue_step():
     report = DirectionalRecovery(DirectionalReconciler(store, redis, provider), store).recover()
     assert report.ready_for_new_entries is True
     assert report.issues == []
+
+def test_recovery_clears_stale_reconciliation_loop_halt_when_reconcile_is_clean():
+    # Deploy teardown killed postgres while the loop was mid-cycle; the halt
+    # survived in Redis and blocked entries on the next process (live 2026-12-17).
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    redis.set("core:kill_switch_reason", "auto:directional_monitor:reconciliation_loop_failed")
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], _stop())
+    reconciler = DirectionalReconciler(store, redis, provider)
+    report = DirectionalRecovery(reconciler, store).recover()
+    assert report.ready_for_new_entries is True
+    assert redis.get("core:kill_switch") == "false"
+    assert redis.get("core:kill_switch_reason") == ""
+
+
+def test_recovery_keeps_reconciliation_loop_halt_while_issues_remain():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    redis.set("core:kill_switch_reason", "auto:directional_monitor:reconciliation_loop_failed")
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.005)], _stop())
+    reconciler = DirectionalReconciler(store, redis, provider)
+    report = DirectionalRecovery(reconciler, store).recover()
+    assert report.ready_for_new_entries is False
+    assert redis.get("core:kill_switch") == "true"
+    assert redis.get("core:kill_switch_reason") == "auto:directional_monitor:reconciliation_loop_failed"
+
+
+def test_recovery_does_not_clear_unrelated_position_monitor_halt():
+    store = FakeStore(_position())
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    redis.set("core:kill_switch_reason", "auto:directional_monitor:position_monitor_scan_failed:boom")
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.01)], _stop())
+    reconciler = DirectionalReconciler(store, redis, provider)
+    report = DirectionalRecovery(reconciler, store).recover()
+    assert report.ready_for_new_entries is False
+    assert redis.get("core:kill_switch") == "true"
+    assert redis.get("core:kill_switch_reason") == "auto:directional_monitor:position_monitor_scan_failed:boom"
+    assert reconciler.kill_switch_reason() == "auto:directional_monitor:position_monitor_scan_failed:boom"
