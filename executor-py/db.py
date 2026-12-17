@@ -597,6 +597,25 @@ class PostgresStore:
             )
             return cur.rowcount > 0
 
+    def record_directional_feature_snapshot(
+        self, position_id: str, snapshot: Dict[str, Any]
+    ) -> bool:
+        """Persist the point-in-time entry feature snapshot for research."""
+        conn = self._get_conn()
+        if conn is None:
+            return False
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO directional_feature_snapshots (position_id, snapshot)
+                VALUES (%s, %s::jsonb)
+                ON CONFLICT (position_id) DO UPDATE
+                SET snapshot = EXCLUDED.snapshot
+                """,
+                (str(position_id), json.dumps(snapshot or {})),
+            )
+            return cur.rowcount > 0
+
     def update_directional_order_status(
         self, exchange_order_id: str, status: str, raw_response: Optional[Dict[str, Any]] = None
     ) -> bool:
@@ -1358,6 +1377,61 @@ class PostgresStore:
                     }
                     for r in rows
                 ]
+
+    def list_directional_analytics_rows(
+        self, limit: int = 10000
+    ) -> List[Dict[str, Any]]:
+        """Return raw closed-position rows for research analytics."""
+        conn = self._get_conn()
+        if conn is None:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT position_id, symbol, exchange, side, realized_pnl_usdt,
+                       entry_fee_usdt, exit_fee_usdt, funding_usdt,
+                       entry_fee_in_realized, pnl_status, exit_reason,
+                       opened_at_ms, closed_at_ms
+                FROM directional_positions
+                WHERE status = 'CLOSED'
+                ORDER BY closed_at_ms NULLS LAST, updated_at
+                LIMIT %s
+                """,
+                (int(limit),),
+            )
+            rows = cur.fetchall()
+        return [
+            {
+                "position_id": row[0], "symbol": row[1], "exchange": row[2],
+                "side": row[3], "realized_pnl_usdt": row[4],
+                "entry_fee_usdt": row[5], "exit_fee_usdt": row[6],
+                "funding_usdt": row[7], "entry_fee_in_realized": row[8],
+                "pnl_status": row[9], "exit_reason": row[10],
+                "opened_at_ms": row[11], "closed_at_ms": row[12],
+            }
+            for row in rows
+        ]
+
+    def list_directional_feature_snapshots(
+        self, limit: int = 1000
+    ) -> List[Dict[str, Any]]:
+        conn = self._get_conn()
+        if conn is None:
+            return []
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT position_id, snapshot, created_at
+                FROM directional_feature_snapshots
+                ORDER BY created_at DESC LIMIT %s
+                """,
+                (int(limit),),
+            )
+            rows = cur.fetchall()
+        return [
+            {"position_id": row[0], "snapshot": row[1], "created_at": str(row[2])}
+            for row in rows
+        ]
 
     def list_directional_closed_positions(self, limit: int = 10) -> List[Dict[str, Any]]:
         conn = self._get_conn()

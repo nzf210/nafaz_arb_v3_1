@@ -28,3 +28,16 @@ Deployment is governed by `.agents/skills/vps-deploy/SKILL.md`. The deployment h
 Engineering workflows are available under `.agents/skills/`. Use the routing guide in [docs/agents/matt-pocock-skills.md](docs/agents/matt-pocock-skills.md) to select the relevant skill for design clarification, TDD, bug diagnosis, code review, domain modeling, or research. Read the selected skill's `SKILL.md` and its linked references before applying it.
 
 These skills supplement the Nafaz-specific skills under `.github/skills/`. For trading/execution behavior, Redis contracts, CEX adapters, watchdogs, or code quality, load the corresponding Nafaz skill as well. If guidance conflicts, follow this file's approval and safety rules, preserve actual implementation truth, and surface material product-behavior conflicts before changing behavior.
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+
+Rules:
+- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).

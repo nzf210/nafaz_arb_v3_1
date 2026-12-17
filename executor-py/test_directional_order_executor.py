@@ -194,6 +194,12 @@ def test_entry_and_stop_client_ids_are_exchange_safe():
 
 def test_directional_order_executor_opens_and_protects_single_leg_position():
     executor, store, risk, adapter, redis = _executor()
+    captured = {}
+    store.record_directional_feature_snapshot = (
+        lambda position_id, snapshot: captured.update(
+            {"position_id": position_id, "snapshot": snapshot}
+        ) or True
+    )
     result = executor.execute(
         _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
     )
@@ -203,6 +209,23 @@ def test_directional_order_executor_opens_and_protects_single_leg_position():
     assert position["quantity"] == 0.01
     assert position["protection_status"] == "VERIFIED"
     assert redis.get("core:kill_switch") is None
+    assert captured["position_id"] == result.position_id
+    assert captured["snapshot"]["symbol"] == "BTC/USDT"
+    assert captured["snapshot"]["execution"]["order_type"] == "MARKET"
+
+
+def test_feature_snapshot_failure_never_blocks_a_live_entry():
+    executor, store, risk, adapter, redis = _executor()
+
+    def fail_snapshot(position_id, snapshot):
+        raise RuntimeError("research table unavailable")
+
+    store.record_directional_feature_snapshot = fail_snapshot
+    result = executor.execute(
+        _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
+    )
+    assert result.status == "PROTECTED"
+    assert store.positions[result.position_id]["status"] == "PROTECTED"
 
 
 def test_directional_order_executor_releases_budget_when_risk_is_rejected():

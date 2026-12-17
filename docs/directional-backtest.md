@@ -39,6 +39,28 @@ python directional_backtest_cli.py \
   --allocation-cap-usdt 50 --output backtest-report.json
 ```
 
+## Live-parity portfolio backtest
+
+`DirectionalBacktester` remains the conservative sequential reference. For
+multi-symbol campaigns that need to mirror the live portfolio constraints, use
+`directional_portfolio_backtest.DirectionalPortfolioBacktester` with
+`PortfolioBacktestConfig` (imported from `directional_portfolio_types`).
+
+Additional live-parity behavior:
+
+- concurrent positions up to `max_open_positions` (one per symbol);
+- `max_entries_per_day`, `min_seconds_between_entries`;
+- per-symbol normal and emergency cooldown windows after a close;
+- TP1 profit-lock stop (`profit_lock_ratio`) and monotonic ATR-buffered trailing;
+- optional adverse spread cost per side (`spread_pct_per_side`) in addition to
+  fees and slippage;
+- side-specific thesis invalidation: LONG exits only on bearish/extreme regimes,
+  SHORT exits only on bullish/extreme regimes (sideways does not close).
+
+Same-bar exit ambiguity still assumes the stop is hit before targets, and
+funding is still charged/credited conservatively per perpetual bar. This is a
+research simulator, not proof of live execution quality.
+
 ## Conservative assumptions and limitations
 
 - Entry is at the first forward bar's open with adverse slippage.

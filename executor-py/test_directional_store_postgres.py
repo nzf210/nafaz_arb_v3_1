@@ -85,6 +85,14 @@ def test_directional_parent_child_positions_events_and_orders_persist():
             for item in store.load_open_directional_positions()
         )
         assert store.record_directional_event(root_id, "POSITION_CREATED", {"source": "ci"})
+        assert store.record_directional_feature_snapshot(root_id, {
+            "schema_version": 1, "symbol": "BTC/USDT", "exchange": "okx",
+        })
+        assert any(
+            item["position_id"] == root_id
+            for item in store.list_directional_feature_snapshots()
+        )
+        assert isinstance(store.list_directional_analytics_rows(), list)
         assert store.upsert_directional_order({
             "position_id": root_id,
             "exchange": "okx",
@@ -111,6 +119,7 @@ def test_directional_parent_child_positions_events_and_orders_persist():
         conn = store._get_conn()
         if conn is not None:
             with conn.cursor() as cur:
+                cur.execute("DELETE FROM directional_feature_snapshots WHERE position_id IN (%s, %s)", (root_id, child_id))
                 cur.execute("DELETE FROM directional_orders WHERE position_id IN (%s, %s)", (root_id, child_id))
                 cur.execute("DELETE FROM directional_position_events WHERE position_id IN (%s, %s)", (root_id, child_id))
                 cur.execute("DELETE FROM directional_positions WHERE position_id = %s", (child_id,))

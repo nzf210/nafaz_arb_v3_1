@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from ccxt_directional_order_adapter import NormalizedEntryOrder
 from directional_emergency_close import emergency_close
+from directional_feature_snapshot import build_feature_snapshot
 from directional_lifecycle import PositionState
 from directional_entry_recovery import resolve_unknown_entry
 from directional_order_ids import new_client_order_id
@@ -111,6 +112,38 @@ class DirectionalOrderExecutor:
                               client_order_id, order_type, error):
         return record_unknown_entry(self, position_id, exchange, symbol, side, quantity,
                                     client_order_id, order_type, error)
+
+    def _capture_feature_snapshot(
+        self, *, position_id: str, signal: Any, exchange: str, symbol: str,
+        market_type: str, position_side: str, strategy_type: str, quantity: float,
+        group_budget_usdt: float, risk_amount_usdt: float, notional_usdt: float,
+        execution_plan: Any,
+    ) -> None:
+        recorder = getattr(self.db_store, "record_directional_feature_snapshot", None)
+        if not callable(recorder):
+            return
+        try:
+            snapshot = build_feature_snapshot(
+                signal=signal,
+                exchange=exchange,
+                symbol=symbol,
+                market_type=market_type,
+                position_side=position_side,
+                strategy_type=strategy_type,
+                quantity=quantity,
+                risk_budget_usdt=group_budget_usdt,
+                risk_amount_usdt=risk_amount_usdt,
+                notional_usdt=notional_usdt,
+                captured_at_ms=self.clock_ms(),
+                execution_plan=execution_plan,
+            )
+            recorder(position_id, snapshot)
+        except Exception as exc:
+            # Research telemetry must never block or abort a live entry.
+            logger.warning(
+                "feature snapshot capture failed for position %s: %s",
+                position_id, exc,
+            )
 
     def _mark_emergency(self, position_id: str, reason: str) -> DirectionalExecutionResult:
         try:
@@ -344,6 +377,13 @@ class DirectionalOrderExecutor:
                     position_id, "CANCELLED", f"spot_base_balance_snapshot_failed:{exc}"
                 )
 
+        self._capture_feature_snapshot(
+            position_id=position_id, signal=signal, exchange=exchange,
+            symbol=symbol, market_type=market_type, position_side=position_side,
+            strategy_type=strategy_type, quantity=quantity,
+            group_budget_usdt=group_budget_usdt, risk_amount_usdt=risk_amount_usdt,
+            notional_usdt=notional_usdt, execution_plan=execution_plan,
+        )
         client_order_id = new_client_order_id("dir")
         try:
             order = self.order_adapter.place_entry(

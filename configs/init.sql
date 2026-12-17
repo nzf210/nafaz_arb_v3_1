@@ -303,6 +303,15 @@ CREATE TABLE IF NOT EXISTS directional_pnl_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS directional_feature_snapshots (
+    position_id TEXT PRIMARY KEY REFERENCES directional_positions(position_id) ON DELETE RESTRICT,
+    snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_directional_feature_snapshots_symbol
+    ON directional_feature_snapshots ((snapshot->>'exchange'), (snapshot->>'symbol'));
+
 CREATE TABLE IF NOT EXISTS directional_daily_pnl (
     utc_date DATE PRIMARY KEY,
     realized_pnl_usdt NUMERIC NOT NULL DEFAULT 0,
