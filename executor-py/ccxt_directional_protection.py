@@ -221,7 +221,10 @@ class CCXTTriggerProtectionAdapter:
         if filled_raw is None:
             filled_raw = info.get("accFillSz") or info.get("dealVol") or 0
         filled_quantity = float(filled_raw or 0)
-        average_raw = order.get("average") or info.get("avgPrice")
+        average_raw = (
+            order.get("average") or order.get("avgPx")
+            or info.get("avgPrice") or info.get("avgPx")
+        )
         average_price = float(average_raw) if average_raw not in (None, "") else None
         if self.market_type == "linear_perpetual":
             market = self.exchange.market(symbol)
@@ -427,16 +430,163 @@ class CCXTTriggerProtectionAdapter:
             return {"trigger": True}
         return {}
 
+    @staticmethod
+    def _is_terminal_cancel_error(exc: Exception) -> bool:
+        text = str(exc).lower()
+        return any(token in text for token in (
+            "51400", "51603", "already filled", "already canceled",
+            "already cancelled", "does not exist", "not found",
+            "order has been filled", "order is filled",
+        ))
+
     def cancel_stop_order(self, order_id: str, symbol: str) -> bool:
         if not callable(getattr(self.exchange, "cancel_order", None)) or not callable(
             getattr(self.exchange, "fetch_order", None)
         ):
             return False
-        self.exchange.cancel_order(order_id, symbol, self._stop_cancel_params())
+        cancel_error = None
+        try:
+            self.exchange.cancel_order(order_id, symbol, self._stop_cancel_params())
+        except Exception as exc:
+            if not self._is_terminal_cancel_error(exc):
+                return False
+            # OKX 51400 means the algo order already filled/canceled or is no
+            # longer live. Read its final state below instead of treating the
+            # race as an unverified cancellation (live 2026-12-17: this turned
+            # an already-filled stop into an emergency exit).
+            cancel_error = exc
         try:
             final = self.fetch_stop_order(order_id, symbol)
         except LookupError:
-            # MEXC plan orders leave the open list once cancelled.
+            # MEXC plan orders leave the open list once cancelled, and OKX can
+            # omit an already-terminal algo id from the live endpoint.
             return True
+        except Exception:
+            return cancel_error is None
         status = str(final.status or "").lower()
-        return status in ("canceled", "cancelled", "closed", "expired", "rejected")
+        if status in ("canceled", "cancelled", "expired", "rejected"):
+            return True
+        if status in ("closed", "filled"):
+            # Closed can mean the stop actually filled; the manager inspects
+            # the fill instead of blindly replacing/placing another order.
+            filled = float(getattr(final, "filled_quantity", 0.0) or 0.0)
+            return filled <= 1e-12 and status == "closed" and cancel_error is None
+        return False
+
+    def _normalize_fill_payload(self, order: Dict[str, Any], symbol: str,
+                                fallback_id: str = "") -> Optional[Dict[str, Any]]:
+        """Return a CCXT-like close-fill payload with base-quantity ``filled``."""
+        if not isinstance(order, dict):
+            return None
+        raw_info = order.get("info")
+        # CCXT orders nest venue fields under ``info``; a raw OKX history row
+        # is flat, so fall back to the row itself for venue field lookups.
+        info = raw_info if isinstance(raw_info, dict) else order
+        raw_filled = order.get("filled")
+        from_raw = raw_filled is None
+        if from_raw:
+            raw_filled = (
+                info.get("accFillSz") or info.get("dealVol")
+                or info.get("fillSz")
+            )
+        try:
+            filled = float(raw_filled or 0.0)
+        except (TypeError, ValueError):
+            filled = 0.0
+        if filled <= 0:
+            return None
+        if self.market_type == "linear_perpetual" and from_raw:
+            # Venue raw fill sizes for linear perps are contract counts; CCXT
+            # ``filled`` is already converted to base quantity.
+            try:
+                market = self.exchange.market(symbol)
+                contract_size = float(market.get("contractSize") or 0)
+            except Exception:
+                contract_size = 0.0
+            if contract_size > 0:
+                filled *= contract_size
+        average = (
+            order.get("average") or order.get("avgPrice")
+            or info.get("avgPx") or info.get("avgPrice")
+            or info.get("fillPx")
+        )
+        try:
+            average_price = float(average) if average not in (None, "") else None
+        except (TypeError, ValueError):
+            average_price = None
+        fee = order.get("fee") if isinstance(order.get("fee"), dict) else None
+        fees = order.get("fees") if isinstance(order.get("fees"), list) else None
+        if fee is None and fees:
+            fee = fees[0] if isinstance(fees[0], dict) else None
+        if fee is None and info.get("fee") not in (None, ""):
+            try:
+                cost = abs(float(info.get("fee")))
+                fee = {"cost": cost, "currency": str(info.get("feeCcy") or "USDT").upper()}
+            except (TypeError, ValueError):
+                fee = None
+        payload: Dict[str, Any] = {
+            "id": str(order.get("id") or info.get("algoId") or info.get("ordId") or fallback_id),
+            "symbol": symbol,
+            "status": "closed",
+            "filled": filled,
+            "average": average_price,
+            "info": info,
+        }
+        if fee:
+            payload["fee"] = fee
+            payload["fees"] = fees or [fee]
+        elif fees:
+            payload["fees"] = fees
+        return payload
+
+    def fetch_stop_fill_order(self, order_id: str, symbol: str) -> Optional[Dict[str, Any]]:
+        """Fetch executed fill details (price, quantity, fee) for a stop order.
+
+        OKX keeps the algo order in the regular order-history endpoint only
+        after execution; its live algo endpoint reports ``closed`` but omits
+        avgPx/fee. Without this lookup an already-filled stop backfill stayed
+        INCOMPLETE and hid the real PnL.
+        """
+        if not order_id:
+            return None
+        if self._exchange_id == "okx":
+            try:
+                market = self.exchange.market(symbol)
+                inst_id = str(market.get("id") or "")
+                inst_type = "SWAP" if market.get("swap") else "SPOT"
+            except Exception:
+                inst_id, inst_type = "", "SWAP"
+            history = getattr(self.exchange, "private_get_trade_orders_history", None)
+            if callable(history) and inst_id:
+                try:
+                    response = history({
+                        "instType": inst_type, "instId": inst_id, "limit": "100",
+                    })
+                    for row in (response or {}).get("data") or []:
+                        if not isinstance(row, dict):
+                            continue
+                        if str(row.get("algoId") or "") != str(order_id) and str(row.get("ordId") or "") != str(order_id):
+                            continue
+                        payload = self._normalize_fill_payload(row, symbol, str(order_id))
+                        if payload is not None:
+                            return payload
+                except Exception:
+                    pass
+        fetch_closed = getattr(self.exchange, "fetch_closed_orders", None)
+        if callable(fetch_closed):
+            try:
+                for order in fetch_closed(symbol, None, 100) or []:
+                    if not isinstance(order, dict):
+                        continue
+                    info = order.get("info") if isinstance(order.get("info"), dict) else {}
+                    if (
+                        str(order.get("id") or "") == str(order_id)
+                        or str(info.get("algoId") or "") == str(order_id)
+                        or str(info.get("ordId") or "") == str(order_id)
+                    ):
+                        payload = self._normalize_fill_payload(order, symbol, str(order_id))
+                        if payload is not None:
+                            return payload
+            except Exception:
+                pass
+        return None

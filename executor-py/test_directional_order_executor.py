@@ -301,19 +301,23 @@ def test_emergency_close_records_verified_pnl_instead_of_leaving_null():
     assert abs(store.pnl_events[0]["fee_usdt"] - 0.015) < 1e-9
 
 
-def test_emergency_close_without_a_price_leaves_an_explicit_pnl_gap():
+def test_emergency_close_without_a_price_still_records_estimated_pnl():
     executor, store, risk, adapter, redis = _executor(protection=False)
     result = executor.execute(
         _signal(), "okx", "BTC/USDT", 0.01, 1.0, 0.2, 50, _plan()
     )
     assert result.status == "CLOSED"
-    assert store.pnl_events == []
+    # The close order had no exit price/fee, so PnL is estimated (INCOMPLETE
+    # due to unknown fee) but still recorded instead of staying NULL.
+    assert len(store.pnl_events) == 1
+    assert store.pnl_events[0]["pnl_status"] == "INCOMPLETE"
     assert store.positions[result.position_id]["pnl_status"] == "INCOMPLETE"
-    assert store.positions[result.position_id].get("realized_pnl_usdt") is None
-    gap = [payload for _, kind, payload in store.events
-           if kind == "EMERGENCY_CLOSE_PNL_UNAVAILABLE"]
-    assert len(gap) == 1
-    assert gap[0]["pnl_status"] == "INCOMPLETE"
+    assert store.positions[result.position_id]["realized_pnl_usdt"] is not None
+    estimated = [payload for _, kind, payload in store.events
+                 if kind == "EMERGENCY_CLOSE_PNL_ESTIMATED"]
+    assert len(estimated) == 1
+    assert not [payload for _, kind, payload in store.events
+                if kind == "EMERGENCY_CLOSE_PNL_UNAVAILABLE"]
 
 
 class LinearFakeOrderAdapter(FakeOrderAdapter):

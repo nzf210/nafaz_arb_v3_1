@@ -33,6 +33,7 @@ class FakeStore:
         self.events = []
         self.pnl_events = []
         self.unresolved_orders = []
+        self.order_status_updates = []
 
     def load_unresolved_directional_entry_orders(self):
         return list(self.unresolved_orders)
@@ -52,7 +53,8 @@ class FakeStore:
         self.orders.append(order)
         return True
 
-    def update_directional_order_status(self, order_id, status):
+    def update_directional_order_status(self, order_id, status, raw_response=None):
+        self.order_status_updates.append((order_id, status, raw_response))
         return True
 
     def record_directional_pnl_event(self, **event):
@@ -376,7 +378,7 @@ def test_emergency_exit_infers_quantity_when_venue_omits_fill_details():
     assert redis.get("core:kill_switch_reason") == "auto:directional_exit:emergency_exit_recovery_retry"
 
 
-def test_emergency_exit_without_price_records_explicit_pnl_gap_event():
+def test_emergency_exit_without_price_records_estimated_pnl_event():
     order = dict(MEXC_EMERGENCY_ORDER)
     for field in ("average", "price"):
         order.pop(field)
@@ -385,13 +387,17 @@ def test_emergency_exit_without_price_records_explicit_pnl_gap_event():
     manager, store, redis = _linear_emergency_manager(order)
     result = manager.retry_emergency_exit("p1")
     assert result.status == "CLOSED"
-    assert store.pnl_events == []
-    assert store.position["pnl_status"] == "INCOMPLETE"
-    assert store.position["realized_pnl_usdt"] is None
-    gap = [payload for kind, payload in store.events if kind == "EMERGENCY_CLOSE_PNL_UNAVAILABLE"]
-    assert len(gap) == 1
-    assert gap[0]["pnl_status"] == "INCOMPLETE"
-    assert gap[0]["quantity_inferred"] is False
+    # Recover PnL from the entry price instead of leaving the result NULL and
+    # unrecorded; the estimate is labelled ESTIMATED and never VERIFIED.
+    assert len(store.pnl_events) == 1
+    assert store.pnl_events[0]["pnl_status"] == "ESTIMATED"
+    assert store.position["pnl_status"] == "ESTIMATED"
+    assert abs(store.position["realized_pnl_usdt"] - (-0.004584)) < 1e-9
+    assert not [kind for kind, _ in store.events if kind == "EMERGENCY_CLOSE_PNL_UNAVAILABLE"]
+    estimated = [payload for kind, payload in store.events
+                 if kind == "EMERGENCY_CLOSE_PNL_ESTIMATED"]
+    assert len(estimated) == 1
+    assert estimated[0]["source"] == "entry_price_fallback"
 
 
 def test_pnl_event_is_never_verified_without_an_exit_price():
@@ -477,3 +483,139 @@ def test_manual_close_refuses_non_open_lifecycle_state():
     assert result.status == "SCANNING"
     assert result.reason in ("position_has_no_quantity", "position_not_closeable")
     assert protection.calls == []
+
+
+def test_tp1_reprotects_runner_at_profit_locked_stop():
+    manager, store, protection, redis = _manager()
+    result = manager.process_update(
+        "p1", 109, MarketRegime.BULLISH_STRONG, 2, 100, 110
+    )
+    assert result.status == "TRAILING"
+    # Entry 100, TP1 108, 25% profit lock => 102 (above the old stop 90).
+    assert store.position["current_sl"] == 102
+    assert ("place", 0.5, 102) in protection.calls
+    locked_events = [payload for kind, payload in store.events if kind == "TP1_PROFIT_LOCKED"]
+    assert len(locked_events) == 1
+    assert locked_events[0]["locked_stop"] == 102
+
+
+def test_activate_trailing_locks_profit_without_missing_function_error():
+    # quantity 0.01 < exchange minimum for a 50% partial, so the policy
+    # activates trailing-only. This used to raise NameError: _activate_trailing.
+    manager, store, protection, redis = _manager(quantity=0.01)
+    result = manager.process_update(
+        "p1", 109, MarketRegime.BULLISH_STRONG, 2, 100, 110
+    )
+    assert result.status == "TRAILING"
+    assert result.reason == "tp1_partial_below_exchange_minimum_trailing_only"
+    assert store.position["trailing_active"] is True
+    assert store.position["tp1_hit"] is True
+    assert store.position["current_sl"] == 102
+    assert protection.calls[0] == ("cancel", "stop-old")
+    assert abs(protection.calls[1][2] - 102) < 1e-9
+    assert any(kind == "TRAILING_ACTIVATED" for kind, _ in store.events)
+
+
+def test_trailing_update_with_unchanged_stop_is_a_noop():
+    from directional_exit_dispatch import _update_trailing_stop
+    from directional_exit_policy import ExitAction, ExitDecision
+
+    manager, store, protection, redis = _manager(status="TRAILING")
+    store.position.update({
+        "tp1_hit": True, "trailing_active": True, "current_sl": 103.0,
+    })
+    decision = ExitDecision(
+        ExitAction.UPDATE_TRAILING_STOP, 0.0, 103.0,
+        "monotonic_trailing_stop_tightened",
+    )
+    result = _update_trailing_stop(
+        manager, "p1", decision, PositionState.TRAILING
+    )
+    assert result.reason == "trailing_stop_unchanged"
+    assert protection.calls == []
+    assert not any(kind == "TRAILING_STOP_UPDATED" for kind, _ in store.events)
+
+
+class FakeFilledStopProtection(FakeProtection):
+    def __init__(self, fill_payload):
+        super().__init__(cancel_ok=False)
+        self.fill_payload = fill_payload
+
+    def fetch_stop_order(self, order_id, symbol):
+        return NormalizedProtectiveOrder(
+            "stop-old", symbol, "stop_market", "sell", 1.0, 90.0,
+            True, "closed", filled_quantity=1.0, average_price=109.0,
+        )
+
+    def fetch_stop_fill_order(self, order_id, symbol):
+        return dict(self.fill_payload)
+
+
+def test_cancel_51400_on_filled_stop_settles_closed_with_verified_pnl():
+    store = FakeStore("TRAILING", 1.0)
+    store.position.update({
+        "tp1_hit": True, "trailing_active": True, "market_type": "spot",
+    })
+    position_manager = __import__(
+        "directional_position_manager"
+    ).DirectionalPositionManager(store)
+    protection = FakeFilledStopProtection({
+        "id": "stop-old", "filled": 1.0, "average": 109.0,
+        "fee": {"cost": 0.01, "currency": "USDT"},
+    })
+    redis = FakeRedis()
+    manager = DirectionalExitManager(
+        store, position_manager, FakeRisk(), FakeOrderAdapter(), protection,
+        redis, stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        tp1_fraction=0.5, clock_ms=lambda: 123000000000,
+    )
+    result = manager.process_update(
+        "p1", 116, MarketRegime.BULLISH_STRONG, 2, 104, 110
+    )
+    assert result.status == "CLOSED"
+    assert result.reason == "protective_stop_fill_backfilled"
+    assert store.position["status"] == "CLOSED"
+    assert store.position["quantity"] == 0
+    assert store.position["pnl_status"] == "VERIFIED"
+    # LONG 1 from 100 at 109 = +9 gross, minus 0.01 fee.
+    assert abs(store.position["realized_pnl_usdt"] - (9.0 - 0.01)) < 1e-9
+    assert len(store.pnl_events) == 1
+    assert ("stop-old", "closed") in [
+        (order_id, status) for order_id, status, _ in store.order_status_updates
+    ]
+    assert redis.get("core:kill_switch") is None
+
+
+def test_emergency_already_flat_without_fills_records_estimated_pnl_event():
+    class AlreadyFlatAdapter(FakeOrderAdapter):
+        def close_position(self, symbol, side, quantity, pre_entry_base_balance=None):
+            return None, True
+
+    store = FakeStore("EMERGENCY_EXIT", 1.0)
+    store.position.update({
+        "market_type": "spot", "protection_status": "FAILED",
+        "unrealized_pnl_usdt": -2.0,
+    })
+    position_manager = __import__(
+        "directional_position_manager"
+    ).DirectionalPositionManager(store)
+    protection = FakeProtection()
+    redis = FakeRedis()
+    manager = DirectionalExitManager(
+        store, position_manager, FakeRisk(), AlreadyFlatAdapter(), protection,
+        redis, stop_buffer_atr=0.5, quantity_step=0.01, minimum_quantity=0.01,
+        tp1_fraction=0.5, clock_ms=lambda: 123000000000,
+    )
+    result = manager.retry_emergency_exit("p1")
+    assert result.status == "CLOSED"
+    assert result.reason == "exchange_already_flat_pnl_estimated"
+    assert store.position["status"] == "CLOSED"
+    # No stop/close fill exists; last monitor mark (entry 100, uPnL -2)
+    # recovers exit price 98 and still records a PnL event.
+    assert abs(store.position["realized_pnl_usdt"] - (-2.0)) < 1e-9
+    assert store.position["realized_pnl_usdt"] is not None
+    assert len(store.pnl_events) == 1
+    estimated = [payload for kind, payload in store.events
+                 if kind == "EMERGENCY_CLOSE_PNL_ESTIMATED"]
+    assert len(estimated) == 1
+    assert estimated[0]["source"] == "last_unrealized_mark"

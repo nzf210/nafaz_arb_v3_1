@@ -26,7 +26,8 @@ def order_reference_price(raw_order: Any) -> Optional[float]:
     info = raw_order.get("info") if isinstance(raw_order.get("info"), dict) else {}
     for candidate in (
         raw_order.get("average"), raw_order.get("avgPrice"),
-        info.get("dealAvgPrice"), info.get("avgPrice"),
+        raw_order.get("avgPx"), info.get("dealAvgPrice"),
+        info.get("avgPrice"), info.get("avgPx"),
         raw_order.get("price"), info.get("price"),
     ):
         if candidate in (None, ""):

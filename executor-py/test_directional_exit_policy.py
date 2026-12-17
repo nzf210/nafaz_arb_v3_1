@@ -90,3 +90,24 @@ def test_exit_policy_ignores_sideways_and_uncertain_noise_for_long_and_short():
         assert long_decision.action != ExitAction.CLOSE_THESIS_INVALID
         assert long_decision.action == ExitAction.NONE
         assert short_decision.action != ExitAction.CLOSE_THESIS_INVALID
+
+
+def test_profit_lock_stop_moves_stop_beyond_breakeven_for_long_and_short():
+    from directional_stops import profit_lock_stop
+
+    # LONG entry 100 -> TP1 108: 25% lock = 102 (never worse than old stop).
+    assert profit_lock_stop("LONG", 100, 108, 90) == pytest.approx(102)
+    assert profit_lock_stop("LONG", 100, 108, 104) == pytest.approx(104)
+    # SHORT entry 100 -> TP1 92: 25% lock = 98 (min tightens).
+    assert profit_lock_stop("SHORT", 100, 92, 110) == pytest.approx(98)
+    assert profit_lock_stop("SHORT", 100, 92, 96) == pytest.approx(96)
+    # Invalid references leave the existing stop untouched.
+    assert profit_lock_stop("LONG", 0, 108, 90) == 90
+
+
+def test_exit_policy_does_not_request_trailing_update_without_real_tightening():
+    decision = _evaluate(
+        current_price=109, tp1_hit=True, trailing_active=True,
+        current_stop=103, swing_low_1h=104,
+    )
+    assert decision.action == ExitAction.NONE

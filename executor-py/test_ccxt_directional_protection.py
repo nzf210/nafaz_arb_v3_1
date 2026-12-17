@@ -465,3 +465,84 @@ def test_okx_legacy_trigger_readback_with_reduce_only_false_is_not_close_only():
     )
     assert verified is False
     assert reason == "protective_order_not_reduce_only"
+
+
+def test_okx_cancel_stop_treats_51400_on_terminal_order_as_resolved():
+    class TerminalOkx(FakeCCXTExchange):
+        id = "okx"
+
+        def __init__(self, status, filled=0):
+            super().__init__(market={"contractSize": 0.001}, order={
+                "id": "algo-1", "symbol": "BTC/USDT:USDT",
+                "type": "conditional", "side": "sell", "amount": 10,
+                "triggerPrice": 49000, "status": status, "filled": filled,
+            })
+
+        def cancel_order(self, order_id, symbol, params=None):
+            raise RuntimeError(
+                'okx {"code":"51400","msg":"Order cancellation failed as '
+                'the order has been filled, canceled or does not exist"}'
+            )
+
+    filled = CCXTTriggerProtectionAdapter(
+        TerminalOkx("closed", filled=10), "linear_perpetual"
+    )
+    # A filled stop is NOT a successful cancellation: the manager must
+    # inspect the fill and record PnL instead of placing another stop.
+    assert filled.cancel_stop_order("algo-1", "BTC/USDT:USDT") is False
+
+    canceled = CCXTTriggerProtectionAdapter(
+        TerminalOkx("canceled"), "linear_perpetual"
+    )
+    assert canceled.cancel_stop_order("algo-1", "BTC/USDT:USDT") is True
+
+
+def test_okx_stop_fill_order_reads_history_fee_and_price():
+    class OkxHistory(FakeCCXTExchange):
+        id = "okx"
+
+        def __init__(self):
+            super().__init__(
+                market={"id": "EWY-USDT-SWAP", "swap": True, "contractSize": 1},
+                order={},
+            )
+            self.history_params = None
+
+        def private_get_trade_orders_history(self, params):
+            self.history_params = params
+            return {"data": [{
+                "algoId": "stop-1", "ordId": "ord-1", "accFillSz": "0.4",
+                "avgPx": "124.98", "fee": "-0.024996", "feeCcy": "USDT",
+                "state": "filled",
+            }]}
+
+    exchange = OkxHistory()
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    payload = adapter.fetch_stop_fill_order("stop-1", "EWY/USDT:USDT")
+    assert payload is not None
+    assert payload["filled"] == pytest.approx(0.4)
+    assert payload["average"] == pytest.approx(124.98)
+    assert payload["fee"]["cost"] == pytest.approx(0.024996)
+    assert payload["fee"]["currency"] == "USDT"
+    assert exchange.history_params["instId"] == "EWY-USDT-SWAP"
+
+
+def test_okx_stop_fill_order_does_not_double_convert_ccxt_filled_quantity():
+    class OkxClosedOrders(FakeCCXTExchange):
+        id = "okx"
+
+        def fetch_closed_orders(self, symbol, since=None, limit=None, params=None):
+            return [{
+                "id": "ord-2", "symbol": symbol, "filled": 0.01,
+                "average": 49000.0, "status": "closed",
+                "fee": {"cost": 0.001, "currency": "USDT"},
+                "info": {"ordId": "ord-2", "accFillSz": "0.01",
+                         "avgPx": "49000", "fee": "-0.001", "feeCcy": "USDT"},
+            }]
+
+    exchange = OkxClosedOrders(market={"contractSize": 0.01}, order={})
+    adapter = CCXTTriggerProtectionAdapter(exchange, "linear_perpetual")
+    payload = adapter.fetch_stop_fill_order("ord-2", "BTC/USDT:USDT")
+    # CCXT ``filled`` is already base quantity; do not multiply contractSize.
+    assert payload["filled"] == pytest.approx(0.01)
+    assert payload["average"] == pytest.approx(49000.0)

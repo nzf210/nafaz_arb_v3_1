@@ -11,6 +11,77 @@ PnL event: this path uses the same accounting module as the exit manager.
 from typing import Optional
 
 
+def _estimated_exit_price(position):
+    import math
+
+    entry_raw = position.get("entry_price")
+    try:
+        entry = float(entry_raw) if entry_raw not in (None, "") else None
+    except (TypeError, ValueError):
+        entry = None
+    try:
+        quantity = float(position.get("quantity") or 0.0)
+    except (TypeError, ValueError):
+        quantity = 0.0
+    unreal_raw = position.get("unrealized_pnl_usdt")
+    try:
+        unreal = float(unreal_raw) if unreal_raw not in (None, "") else None
+    except (TypeError, ValueError):
+        unreal = None
+    side = str(position.get("side") or "").upper()
+    if (
+        entry is not None and math.isfinite(entry) and entry > 0
+        and quantity > 1e-12 and unreal is not None and math.isfinite(unreal)
+        and side in ("LONG", "SHORT")
+    ):
+        price = entry + unreal / quantity if side == "LONG" else entry - unreal / quantity
+        if math.isfinite(price) and price > 0:
+            return price, "last_unrealized_mark"
+    if entry is not None and math.isfinite(entry) and entry > 0:
+        return entry, "entry_price_fallback"
+    return None, "unavailable"
+
+
+def _record_estimated_emergency_pnl(
+    executor, position_id, current_position, raw_order=None, order_id=None,
+):
+    from directional_pnl_accounting import finalize_pnl, record_pnl_event
+
+    try:
+        quantity = float(current_position.get("quantity") or 0.0)
+    except (TypeError, ValueError):
+        quantity = 0.0
+    if quantity <= 1e-12:
+        return {}, None, "unavailable"
+    exit_price, source = _estimated_exit_price(current_position)
+    raw = raw_order if isinstance(raw_order, dict) else {}
+    identifier = str(order_id or raw.get("id") or f"estimated-{position_id}")
+    persisted, status, _halt = record_pnl_event(
+        executor.db_store, current_position, identifier, exit_price, quantity,
+        raw, executor.funding_provider, executor.clock_ms,
+        quantity_inferred=True, include_entry_fee=True,
+    )
+    if not persisted:
+        return {}, exit_price, source
+    updates = finalize_pnl(
+        current_position, exit_price, quantity, raw, "emergency_close_verified",
+        0.0, executor.funding_provider, executor.clock_ms, fill_verified=False,
+    )
+    try:
+        executor.db_store.record_directional_event(
+            position_id, "EMERGENCY_CLOSE_PNL_ESTIMATED", {
+                "reason": "emergency_close_verified",
+                "source": source,
+                "exit_price": exit_price,
+                "closed_quantity": quantity,
+                "pnl_status": updates.get("pnl_status"),
+            },
+        )
+    except Exception:
+        pass
+    return updates, exit_price, source
+
+
 def emergency_close(
     executor,
     position_id: str,
@@ -49,20 +120,35 @@ def emergency_close(
     close_side = "sell" if position_side == "LONG" else "buy"
     if flat and close_order is None:
         try:
+            fallback, _fallback_price, _source = _record_estimated_emergency_pnl(
+                executor, position_id, current_position,
+            )
+            if fallback:
+                updates = fallback
+                status = str(updates.get("pnl_status") or "INCOMPLETE")
+                updates.update({
+                    "quantity": 0.0, "unrealized_pnl_usdt": 0.0,
+                    "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
+                })
+                exit_reason = "emergency_position_already_flat_pnl_estimated"
+            else:
+                status = "INCOMPLETE"
+                updates = {
+                    "quantity": 0.0, "pnl_status": "INCOMPLETE",
+                    "unrealized_pnl_usdt": 0.0,
+                    "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
+                }
+                exit_reason = "emergency_position_already_flat"
             if not executor.db_store.record_directional_event(
                 position_id, "EMERGENCY_POSITION_ALREADY_FLAT",
-                {"reason": "exchange_flat_verified", "pnl_status": "INCOMPLETE"},
+                {"reason": "exchange_flat_verified", "pnl_status": status},
             ):
                 raise RuntimeError("already-flat event could not be persisted")
-            if not executor.db_store.update_directional_position(position_id, {
-                "quantity": 0.0, "pnl_status": "INCOMPLETE",
-                "unrealized_pnl_usdt": 0.0,
-                "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
-            }):
+            if not executor.db_store.update_directional_position(position_id, updates):
                 raise RuntimeError("already-flat position update could not be persisted")
             executor.position_manager.close_position(
                 position_id, executor.risk_manager,
-                {"exit_reason": "emergency_position_already_flat", "pnl_status": "INCOMPLETE"},
+                {"exit_reason": exit_reason, "pnl_status": status},
             )
         except Exception as exc:
             executor._halt(f"already_flat_finalize_failed:{exc}")
@@ -72,7 +158,7 @@ def emergency_close(
                 quantity, entry_order_id, protection, True,
             )
         return DirectionalExecutionResult(
-            position_id, "CLOSED", "exchange_already_flat_pnl_incomplete",
+            position_id, "CLOSED", "exchange_already_flat_pnl_recorded",
             quantity, entry_order_id, protection, True,
         )
     recorded = executor._record_close_order(
@@ -125,27 +211,36 @@ def emergency_close(
             fill_verified=not quantity_inferred,
         )
     else:
-        # No trustworthy exit price or quantity: keep the position PnL
-        # INCOMPLETE, but leave an explicit audit trail instead of a NULL
-        # realized PnL with no explanation.
-        try:
-            executor.db_store.record_directional_event(
-                position_id, "EMERGENCY_CLOSE_PNL_UNAVAILABLE", {
-                    "reason": "emergency_close_verified",
-                    "exit_price": exit_price,
-                    "closed_quantity": closed_quantity,
-                    "quantity_inferred": quantity_inferred,
-                    "pnl_status": "INCOMPLETE",
-                },
-            )
-        except Exception as exc:
-            executor._halt(f"emergency_close_pnl_gap_unrecorded:{exc}")
-        updates = {
-            "quantity": 0.0, "pnl_status": "INCOMPLETE",
-            "unrealized_pnl_usdt": 0.0,
-            "exit_reason": "emergency_close_verified",
-            "last_exit_price": exit_price,
-        }
+        # No trustworthy exit price or quantity from the close order: recover
+        # an estimated PnL from the last mark/entry price and keep an explicit
+        # audit trail instead of leaving a NULL realized PnL with no record.
+        fallback, fallback_price, _source = _record_estimated_emergency_pnl(
+            executor, position_id, current_position,
+            raw_order=close_order, order_id=str(close_order.get("id") or ""),
+        )
+        if fallback:
+            updates = fallback
+            if exit_price is None:
+                exit_price = fallback_price
+        else:
+            try:
+                executor.db_store.record_directional_event(
+                    position_id, "EMERGENCY_CLOSE_PNL_UNAVAILABLE", {
+                        "reason": "emergency_close_verified",
+                        "exit_price": exit_price,
+                        "closed_quantity": closed_quantity,
+                        "quantity_inferred": quantity_inferred,
+                        "pnl_status": "INCOMPLETE",
+                    },
+                )
+            except Exception as exc:
+                executor._halt(f"emergency_close_pnl_gap_unrecorded:{exc}")
+            updates = {
+                "quantity": 0.0, "pnl_status": "INCOMPLETE",
+                "unrealized_pnl_usdt": 0.0,
+                "exit_reason": "emergency_close_verified",
+                "last_exit_price": exit_price,
+            }
     updates.update({
         "protection_status": "NOT_REQUIRED",
         "exchange_stop_order_id": None,

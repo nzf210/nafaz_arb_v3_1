@@ -121,9 +121,10 @@ def evaluate_directional_exit(
             if proposed <= current_price:
                 return ExitDecision(ExitAction.CLOSE_STOP, quantity, reason="trailing_stop_crossed_price")
         tightened = tighten_trailing_stop(direction, current_stop, proposed)
+        epsilon = max(1e-12, abs(current_stop) * 1e-9)
         if (
-            (direction == "LONG" and tightened > current_stop)
-            or (direction == "SHORT" and tightened < current_stop)
+            (direction == "LONG" and tightened > current_stop + epsilon)
+            or (direction == "SHORT" and tightened < current_stop - epsilon)
         ):
             return ExitDecision(
                 ExitAction.UPDATE_TRAILING_STOP, 0.0, tightened,

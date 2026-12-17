@@ -42,3 +42,40 @@ def tighten_trailing_stop(side: str, current_stop: float, proposed_stop: float) 
     if direction == "SHORT":
         return min(current_stop, proposed_stop)
     raise ValueError("side must be LONG or SHORT")
+
+
+# After TP1 locks part of the trade, keep a slice of the already-earned move
+# protected instead of leaving the remaining runner at the original loss stop.
+DEFAULT_PROFIT_LOCK_RATIO = 0.25
+
+
+def profit_lock_stop(
+    side: str,
+    entry_price: float,
+    tp1_price: float,
+    current_stop: float,
+    lock_ratio: float = DEFAULT_PROFIT_LOCK_RATIO,
+) -> float:
+    """Return the tighter of current stop and a TP1 profit-lock stop.
+
+    The lock is a fraction of the entry->TP1 move beyond entry (never worse
+    than breakeven). Invalid/missing reference prices leave the stop unchanged.
+    """
+    direction = side.strip().upper()
+    if direction not in ("LONG", "SHORT"):
+        raise ValueError("side must be LONG or SHORT")
+    if not all(math.isfinite(v) for v in (entry_price, tp1_price, current_stop, lock_ratio)):
+        return current_stop
+    if entry_price <= 0 or tp1_price <= 0 or current_stop <= 0 or not 0 <= lock_ratio <= 1:
+        return current_stop
+    if direction == "LONG":
+        if tp1_price <= entry_price:
+            return current_stop
+        locked = entry_price + (tp1_price - entry_price) * lock_ratio
+    else:
+        if tp1_price >= entry_price:
+            return current_stop
+        locked = entry_price - (entry_price - tp1_price) * lock_ratio
+    if not math.isfinite(locked) or locked <= 0:
+        return current_stop
+    return tighten_trailing_stop(direction, current_stop, locked)

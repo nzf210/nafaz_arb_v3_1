@@ -11,6 +11,42 @@ from typing import Any, Dict, Optional
 from directional_exit_policy import ExitAction, ExitExecutionResult, evaluate_directional_exit
 from directional_lifecycle import PositionState
 from directional_order_ids import new_client_order_id
+from directional_stops import profit_lock_stop
+
+
+def _profit_locked_stop(position: dict, stop_price: float) -> float:
+    """Tighten a stop to the TP1 profit-lock floor when references are valid."""
+    try:
+        entry = float(position.get("entry_price"))
+        tp1 = float(position.get("tp1_price"))
+    except (TypeError, ValueError):
+        return float(stop_price)
+    try:
+        return profit_lock_stop(
+            str(position.get("side") or ""), entry, tp1, float(stop_price),
+        )
+    except ValueError:
+        return float(stop_price)
+
+
+def _stop_changed(current_stop: float, new_stop: float) -> bool:
+    epsilon = max(1e-12, abs(current_stop) * 1e-9)
+    return abs(new_stop - current_stop) > epsilon
+
+
+def _cancel_failure_result(manager, position, current_state, decision, prefix: str):
+    filled = manager._close_from_protective_stop(
+        position, current_state, f"{prefix}_stop_filled"
+    )
+    if filled is not None:
+        return filled
+    manager._halt(f"{prefix}_stop_cancel_unverified")
+    return ExitExecutionResult(
+        position["position_id"], decision.action.value, current_state.value,
+        "existing_stop_cancel_unverified", 0,
+        float(position.get("quantity") or 0.0),
+        stop_order_id=position.get("exchange_stop_order_id"),
+    )
 
 
 def process_update_dispatch(manager,
@@ -65,10 +101,77 @@ def process_update_dispatch(manager,
 
         return ExitExecutionResult(position_id, decision.action.value, current_state.value, "unsupported_exit_action")
 
+def _activate_trailing(manager, position_id: str, decision, current_state) -> ExitExecutionResult:
+    position = manager.position_manager._load_position(position_id)
+    quantity = float(position["quantity"])
+    current_stop = float(position["current_sl"])
+    locked_stop = _profit_locked_stop(position, current_stop)
+    stop_order_id = position.get("exchange_stop_order_id")
+    if _stop_changed(current_stop, locked_stop):
+        cancel_status = manager._cancel_stop(position)
+        if cancel_status == "filled":
+            return _cancel_failure_result(
+                manager, position, current_state, decision, "trailing_activation",
+            )
+        if cancel_status != "canceled":
+            manager._halt("trailing_activation_stop_cancel_unverified")
+            return ExitExecutionResult(
+                position_id, decision.action.value, current_state.value,
+                "existing_stop_cancel_unverified", 0, quantity,
+                stop_order_id=position.get("exchange_stop_order_id"),
+            )
+        if not manager._clear_stop_reference(position_id):
+            return manager._emergency_close(
+                position, quantity, "trailing_activation_stop_reference_clear_failed"
+            )
+        stop, protection = manager._place_stop(
+            position, quantity, locked_stop, new_client_order_id("trail")
+        )
+        if stop is None:
+            manager._update(position_id, {
+                "exchange_stop_order_id": None,
+                "protection_status": "FAILED",
+            })
+            return manager._emergency_close(
+                position, quantity, "trailing_activation_stop_replacement_failed"
+            )
+        stop_order_id = stop.order_id
+        manager._update(position_id, {
+            "current_sl": locked_stop,
+            "exchange_stop_order_id": stop_order_id,
+            "protection_status": "VERIFIED",
+            "trailing_active": True,
+            "tp1_hit": True,
+        })
+    else:
+        manager._update(position_id, {
+            "trailing_active": True,
+            "tp1_hit": True,
+        })
+    manager._event(position_id, "TRAILING_ACTIVATED", {
+        "new_stop": locked_stop,
+        "reason": decision.reason,
+        "tp1_hit": True,
+        "stop_replaced": _stop_changed(current_stop, locked_stop),
+    })
+    if current_state != PositionState.TRAILING:
+        manager.position_manager.transition(
+            position_id, PositionState.TRAILING,
+            {"new_stop": locked_stop, "reason": decision.reason},
+        )
+    return ExitExecutionResult(
+        position_id, decision.action.value, "TRAILING", decision.reason,
+        remaining_quantity=quantity, stop_order_id=stop_order_id,
+    )
+
+
 def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExecutionResult:
     position = manager.position_manager._load_position(position_id)
     old_quantity = float(position["quantity"])
-    if not manager._cancel_stop(position):
+    cancel_status = manager._cancel_stop(position)
+    if cancel_status == "filled":
+        return _cancel_failure_result(manager, position, current_state, decision, "tp1")
+    if cancel_status != "canceled":
         manager._halt("tp1_stop_cancel_unverified")
         return ExitExecutionResult(
             position_id, decision.action.value, current_state.value,
@@ -153,10 +256,11 @@ def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExec
     pnl_updates = manager._finalize_pnl(
         position, exit_price, filled, order.raw_response, "TP1", remaining
     )
+    locked_stop = _profit_locked_stop(position, float(position["current_sl"]))
     stop = None
     if remaining > 1e-10:
         stop, protection = manager._place_stop(
-            position, remaining, float(position["current_sl"]), new_client_order_id("tp1")
+            position, remaining, locked_stop, new_client_order_id("tp1")
         )
         if stop is None:
             pnl_updates.update({
@@ -170,6 +274,7 @@ def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExec
             )
         pnl_updates["exchange_stop_order_id"] = stop.order_id
         pnl_updates["protection_status"] = "VERIFIED"
+        pnl_updates["current_sl"] = locked_stop
     else:
         pnl_updates["exchange_stop_order_id"] = None
         pnl_updates["protection_status"] = "NOT_REQUIRED"
@@ -177,9 +282,17 @@ def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExec
     manager._update(position_id, pnl_updates)
     manager.position_manager.transition(
         position_id, PositionState.PARTIAL_EXIT,
-        {"filled_quantity": filled, "remaining_quantity": remaining, "exit_price": exit_price},
+        {"filled_quantity": filled, "remaining_quantity": remaining,
+         "exit_price": exit_price, "locked_stop": locked_stop},
     )
     if remaining > 1e-10:
+        manager._event(position_id, "TP1_PROFIT_LOCKED", {
+            "filled_quantity": filled,
+            "remaining_quantity": remaining,
+            "exit_price": exit_price,
+            "previous_stop": float(position["current_sl"]),
+            "locked_stop": locked_stop,
+        })
         manager.position_manager.transition(
             position_id, PositionState.TRAILING, {"reason": "tp1_partial_exit_complete"}
         )
@@ -200,21 +313,40 @@ def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExec
 
 def _update_trailing_stop(manager, position_id: str, decision, current_state) -> ExitExecutionResult:
     position = manager.position_manager._load_position(position_id)
-    if not manager._cancel_stop(position):
+    quantity = float(position["quantity"])
+    current_stop = float(position["current_sl"])
+    new_stop = _profit_locked_stop(position, float(decision.new_stop))
+    if not _stop_changed(current_stop, new_stop):
+        if not bool(position.get("trailing_active")):
+            manager._update(position_id, {"trailing_active": True})
+        if current_state != PositionState.TRAILING:
+            manager.position_manager.transition(
+                position_id, PositionState.TRAILING,
+                {"new_stop": current_stop, "reason": "trailing_stop_unchanged"},
+            )
+        return ExitExecutionResult(
+            position_id, decision.action.value, "TRAILING",
+            "trailing_stop_unchanged",
+            remaining_quantity=quantity,
+            stop_order_id=position.get("exchange_stop_order_id"),
+        )
+    cancel_status = manager._cancel_stop(position)
+    if cancel_status == "filled":
+        return _cancel_failure_result(manager, position, current_state, decision, "trailing")
+    if cancel_status != "canceled":
         manager._halt("trailing_stop_cancel_unverified")
         return ExitExecutionResult(
             position_id, decision.action.value, current_state.value,
             "existing_stop_cancel_unverified",
-            remaining_quantity=float(position["quantity"]),
+            remaining_quantity=quantity,
             stop_order_id=position.get("exchange_stop_order_id"),
         )
     if not manager._clear_stop_reference(position_id):
         return manager._emergency_close(
-            position, float(position["quantity"]), "trailing_stop_reference_clear_failed"
+            position, quantity, "trailing_stop_reference_clear_failed"
         )
     stop, protection = manager._place_stop(
-        position, float(position["quantity"]), float(decision.new_stop),
-        new_client_order_id("trail"),
+        position, quantity, new_stop, new_client_order_id("trail"),
     )
     if stop is None:
         manager._update(position_id, {
@@ -222,10 +354,10 @@ def _update_trailing_stop(manager, position_id: str, decision, current_state) ->
             "protection_status": "FAILED",
         })
         return manager._emergency_close(
-            position, float(position["quantity"]), "trailing_stop_replacement_failed"
+            position, quantity, "trailing_stop_replacement_failed"
         )
     manager._update(position_id, {
-        "current_sl": decision.new_stop,
+        "current_sl": new_stop,
         "exchange_stop_order_id": stop.order_id,
         "protection_status": "VERIFIED",
         "trailing_active": True,
@@ -233,20 +365,23 @@ def _update_trailing_stop(manager, position_id: str, decision, current_state) ->
     if current_state != PositionState.TRAILING:
         manager.position_manager.transition(
             position_id, PositionState.TRAILING,
-            {"new_stop": decision.new_stop, "reason": decision.reason},
+            {"new_stop": new_stop, "reason": decision.reason},
         )
     else:
         manager._event(position_id, "TRAILING_STOP_UPDATED", {
-            "new_stop": decision.new_stop, "reason": decision.reason,
+            "new_stop": new_stop, "reason": decision.reason,
         })
     return ExitExecutionResult(
         position_id, decision.action.value, "TRAILING", decision.reason,
-        remaining_quantity=float(position["quantity"]), stop_order_id=stop.order_id,
+        remaining_quantity=quantity, stop_order_id=stop.order_id,
     )
 
 def full_exit(manager, position_id: str, decision, current_state) -> ExitExecutionResult:
     position = manager.position_manager._load_position(position_id)
-    if not manager._cancel_stop(position):
+    cancel_status = manager._cancel_stop(position)
+    if cancel_status == "filled":
+        return _cancel_failure_result(manager, position, current_state, decision, "full_exit")
+    if cancel_status != "canceled":
         manager._halt("full_exit_stop_cancel_unverified")
         return ExitExecutionResult(
             position_id, decision.action.value, current_state.value,
