@@ -376,6 +376,7 @@ class PostgresStore:
         conn = self._get_conn()
         if conn is None:
             return False
+        rank = {"INCOMPLETE": 0, "ESTIMATED": 1, "VERIFIED": 2}
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -395,20 +396,86 @@ class PostgresStore:
             inserted = cur.fetchone()
             if inserted is None:
                 cur.execute(
-                    "SELECT position_id, utc_date, gross_pnl_usdt, fee_usdt, funding_usdt, net_pnl_usdt "
+                    "SELECT position_id, utc_date, gross_pnl_usdt, fee_usdt, funding_usdt, "
+                    "net_pnl_usdt, pnl_status "
                     "FROM directional_pnl_events WHERE exchange_order_id = %s",
                     (str(exchange_order_id),),
                 )
                 existing = cur.fetchone()
-                return bool(
-                    existing is not None
-                    and str(existing[0]) == str(position_id)
-                    and existing[1] == utc_date
-                    and abs(float(existing[2]) - float(gross_pnl_usdt)) <= 1e-9
-                    and abs(float(existing[3]) - float(fee_usdt)) <= 1e-9
-                    and abs(float(existing[4]) - float(funding_usdt)) <= 1e-9
-                    and abs(float(existing[5]) - net_pnl) <= 1e-9
+                if existing is None or str(existing[0]) != str(position_id):
+                    return False
+                existing_date = existing[1]
+                existing_gross = float(existing[2])
+                existing_fee = float(existing[3])
+                existing_funding = float(existing[4])
+                existing_net = float(existing[5])
+                existing_status = str(existing[6] or "INCOMPLETE")
+                values_equal = (
+                    existing_date == utc_date
+                    and abs(existing_gross - float(gross_pnl_usdt)) <= 1e-9
+                    and abs(existing_fee - float(fee_usdt)) <= 1e-9
+                    and abs(existing_funding - float(funding_usdt)) <= 1e-9
+                    and abs(existing_net - net_pnl) <= 1e-9
                 )
+                if existing_status == pnl_status:
+                    return values_equal
+                if rank.get(pnl_status, 0) < rank.get(existing_status, 0):
+                    # Never downgrade VERIFIED/ESTIMATED accounting from a
+                    # retried close. Treat the existing stronger event as the
+                    # authoritative idempotent result instead of failing.
+                    return True
+                # Upgrade the same order's event to the stronger status. The
+                # daily ledger must gain/move the delta exactly once.
+                cur.execute(
+                    """
+                    UPDATE directional_pnl_events
+                    SET utc_date = %s, gross_pnl_usdt = %s, fee_usdt = %s,
+                        funding_usdt = %s, net_pnl_usdt = %s, pnl_status = %s
+                    WHERE exchange_order_id = %s AND position_id = %s
+                    """,
+                    (
+                        utc_date, float(gross_pnl_usdt), float(fee_usdt),
+                        float(funding_usdt), net_pnl, pnl_status,
+                        str(exchange_order_id), str(position_id),
+                    ),
+                )
+                old_counted = existing_status in ("VERIFIED", "ESTIMATED")
+                new_counted = pnl_status in ("VERIFIED", "ESTIMATED")
+                if old_counted and existing_date == utc_date:
+                    delta = (net_pnl if new_counted else 0.0) - existing_net
+                    if abs(delta) > 1e-12:
+                        cur.execute(
+                            """
+                            UPDATE directional_daily_pnl
+                            SET realized_pnl_usdt = realized_pnl_usdt + %s,
+                                updated_at = NOW()
+                            WHERE utc_date = %s
+                            """,
+                            (delta, utc_date),
+                        )
+                else:
+                    if old_counted:
+                        cur.execute(
+                            """
+                            UPDATE directional_daily_pnl
+                            SET realized_pnl_usdt = realized_pnl_usdt - %s,
+                                updated_at = NOW()
+                            WHERE utc_date = %s
+                            """,
+                            (existing_net, existing_date),
+                        )
+                    if new_counted:
+                        cur.execute(
+                            """
+                            INSERT INTO directional_daily_pnl (utc_date, realized_pnl_usdt)
+                            VALUES (%s, %s)
+                            ON CONFLICT (utc_date) DO UPDATE SET
+                                realized_pnl_usdt = directional_daily_pnl.realized_pnl_usdt + EXCLUDED.realized_pnl_usdt,
+                                updated_at = NOW()
+                            """,
+                            (utc_date, net_pnl),
+                        )
+                return True
             # Incomplete fills/fees/funding are retained for audit but MUST NOT
             # enter the daily-loss ledger as if unknown costs were zero.
             if pnl_status in ("VERIFIED", "ESTIMATED"):
@@ -566,7 +633,34 @@ class PostgresStore:
             )
             return cur.rowcount > 0
 
+    _DIRECTIONAL_PNL_GUARD_FIELDS = frozenset({
+        "realized_pnl_usdt", "unrealized_pnl_usdt", "last_exit_price",
+        "entry_fee_usdt", "exit_fee_usdt", "funding_usdt",
+        "entry_fee_in_realized", "pnl_status", "exit_reason", "closed_at_ms",
+    })
+
     def update_directional_position(self, position_id: str, updates: Dict[str, Any]) -> bool:
+        return self._update_directional_position(
+            position_id, updates, expected_status=None, open_only=False,
+        )
+
+    def update_open_directional_position(
+        self, position_id: str, updates: Dict[str, Any], expected_status: str = None,
+    ) -> bool:
+        """Update a position only while it is still open (never reopen CLOSED).
+
+        Reconciliation works from a snapshot; a close can commit before the
+        reconciler persists its EMERGENCY_EXIT decision (live BNB 2026-12-16).
+        Guarding the write keeps terminal rows terminal.
+        """
+        return self._update_directional_position(
+            position_id, updates, expected_status=expected_status, open_only=True,
+        )
+
+    def _update_directional_position(
+        self, position_id: str, updates: Dict[str, Any], *,
+        expected_status: Any, open_only: bool,
+    ) -> bool:
         allowed = {
             "status", "entry_price", "initial_sl", "current_sl", "tp1_price",
             "tp2_price", "atr_1h_snapshot", "regime_4h_snapshot",
@@ -583,19 +677,72 @@ class PostgresStore:
         conn = self._get_conn()
         if conn is None:
             return False
+        incoming_pnl_status = updates.get("pnl_status")
+        guard_verified = (
+            incoming_pnl_status is not None
+            and str(incoming_pnl_status).upper() != "VERIFIED"
+            and any(field in self._DIRECTIONAL_PNL_GUARD_FIELDS for field in fields)
+        ) or (
+            incoming_pnl_status is None
+            and any(field in self._DIRECTIONAL_PNL_GUARD_FIELDS for field in fields)
+        )
         assignments = []
         values = []
         for field in fields:
-            assignments.append(f"{field} = %s::jsonb" if field == "regime_4h_snapshot" else f"{field} = %s")
             value = updates[field]
-            values.append(json.dumps(value or {}) if field == "regime_4h_snapshot" else value)
+            if field == "regime_4h_snapshot":
+                assignments.append(f"{field} = %s::jsonb")
+                values.append(json.dumps(value or {}))
+            elif guard_verified and field in self._DIRECTIONAL_PNL_GUARD_FIELDS:
+                assignments.append(
+                    f"{field} = CASE WHEN pnl_status = 'VERIFIED' "
+                    f"AND status IN ('CLOSED', 'CANCELLED') THEN {field} ELSE %s END"
+                )
+                values.append(value)
+            else:
+                assignments.append(f"{field} = %s")
+                values.append(value)
         values.append(str(position_id))
+        where = "position_id = %s"
+        if open_only:
+            where += " AND status NOT IN ('CLOSED', 'CANCELLED')"
+        if expected_status is not None:
+            where += " AND status = %s"
+            values.append(str(expected_status))
         with conn.cursor() as cur:
             cur.execute(
-                f"UPDATE directional_positions SET {', '.join(assignments)}, updated_at = NOW() WHERE position_id = %s",
+                f"UPDATE directional_positions SET {', '.join(assignments)}, updated_at = NOW() WHERE {where}",
                 tuple(values),
             )
             return cur.rowcount > 0
+
+    def has_directional_incomplete_closed_positions(self) -> bool:
+        """True while any closed directional row still lacks verified PnL."""
+        conn = self._get_conn()
+        if conn is None:
+            raise RuntimeError("database unavailable")
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM directional_positions "
+                "WHERE status = 'CLOSED' AND pnl_status = 'INCOMPLETE' LIMIT 1"
+            )
+            return cur.fetchone() is not None
+
+    def load_directional_position(self, position_id: str) -> Optional[Dict[str, Any]]:
+        """Load one directional position in any lifecycle state (including CLOSED)."""
+        conn = self._get_conn()
+        if conn is None:
+            return None
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM directional_positions WHERE position_id = %s",
+                (str(position_id),),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            columns = [column.name for column in cur.description]
+        return dict(zip(columns, row))
 
     def record_directional_feature_snapshot(
         self, position_id: str, snapshot: Dict[str, Any]

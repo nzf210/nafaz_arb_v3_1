@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 import logging
 import math
-from typing import Any, Dict, List, Protocol, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
+from directional_pnl_accounting import is_pnl_incomplete_reason
 from directional_protection import NormalizedProtectiveOrder, verify_protective_order
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,49 @@ class DirectionalReconciler:
         """Current auto/manual halt reason, for startup diagnostics."""
         return self._kill_switch_reason_text()
 
+    _EXIT_HALT_PREFIX = "auto:directional_exit:"
+    _EXIT_RECOVERY_REASON = "emergency_exit_recovery_retry"
+
+    def _has_incomplete_closed_positions(self) -> Optional[bool]:
+        checker = getattr(self.db_store, "has_directional_incomplete_closed_positions", None)
+        if not callable(checker):
+            return None
+        try:
+            return bool(checker())
+        except Exception:
+            return None
+
+    def _clear_resolved_exit_halt(self, positions: Sequence[Dict[str, Any]]) -> None:
+        """Clear an exit-owned halt only when its cause is verifiably gone.
+
+        Exit halts were permanent even after the emergency close resolved and
+        backfilled verified PnL (live 2026-12-15/16/17). Only the exit-owned
+        prefix is eligible, and only for reasons this cycle can prove safe:
+        no open EMERGENCY_EXIT position remains and no closed row is still
+        INCOMPLETE. Other components' or manual halts are never touched.
+        """
+        current = self._kill_switch_reason_text()
+        if not current.startswith(self._EXIT_HALT_PREFIX):
+            return
+        suffix = current[len(self._EXIT_HALT_PREFIX):]
+        if suffix != self._EXIT_RECOVERY_REASON and not is_pnl_incomplete_reason(current):
+            return
+        if any(
+            str(position.get("status") or "") == "EMERGENCY_EXIT"
+            for position in positions
+        ):
+            return
+        incomplete = self._has_incomplete_closed_positions()
+        if incomplete is None:
+            # Without a database check, only the recovery-reason case can be
+            # proven safe from the open-position snapshot alone.
+            if suffix != self._EXIT_RECOVERY_REASON:
+                return
+        elif incomplete:
+            return
+        self.redis.set("core:kill_switch", "false")
+        self.redis.set("core:kill_switch_reason", "")
+
     def _clear_stale_loop_halt(self) -> None:
         """Clear a reconciliation-loop halt once a full cycle succeeds.
 
@@ -121,6 +165,40 @@ class DirectionalReconciler:
             return
         self.redis.set("core:kill_switch", "false")
         self.redis.set("core:kill_switch_reason", "")
+
+    _TERMINAL_POSITION_STATUSES = frozenset({"CLOSED", "CANCELLED"})
+
+    def _persist_emergency_exit(
+        self, position_id: str, expected_status: Optional[str], updates: Dict[str, Any],
+    ) -> str:
+        """Persist EMERGENCY_EXIT without reopening a position closed meanwhile.
+
+        Reconciliation works from an open-position snapshot. The exit thread
+        may close that same position before this write lands (live BNB
+        2026-12-16); a terminal row must stay terminal. Returns UPDATED,
+        BENIGN_RACE (row closed or moved on concurrently), or FAILED.
+        """
+        guarded = getattr(self.db_store, "update_open_directional_position", None)
+        if callable(guarded):
+            updated = guarded(position_id, updates, expected_status=expected_status)
+        else:
+            updated = self.db_store.update_directional_position(position_id, updates)
+        if updated:
+            return "UPDATED"
+        loader = getattr(self.db_store, "load_directional_position", None)
+        if callable(loader):
+            current = loader(position_id)
+            if current is not None:
+                current_status = str(current.get("status") or "")
+                if (
+                    current_status in self._TERMINAL_POSITION_STATUSES
+                    or (
+                        expected_status is not None
+                        and current_status != expected_status
+                    )
+                ):
+                    return "BENIGN_RACE"
+        return "FAILED"
 
     def _resolve_unresolved_entries(self, issues: List[ReconciliationIssue]) -> List[Dict[str, Any]]:
         """Attempt exchange-backed resolution of SUBMISSION_UNKNOWN entries.
@@ -174,6 +252,10 @@ class DirectionalReconciler:
         issues: List[ReconciliationIssue] = []
         halt_reason_before_cycle = self._kill_switch_reason_text()
         positions = self.db_store.load_open_directional_positions()
+        status_by_position = {
+            str(position.get("position_id")): str(position.get("status") or "")
+            for position in positions
+        }
         self._resolve_unresolved_entries(issues)
         # The venue nets one position per symbol, so two directional rows on the
         # same market must be compared as a sum; comparing each row alone
@@ -302,7 +384,18 @@ class DirectionalReconciler:
                     updates = {"status": "EMERGENCY_EXIT"}
                     if issue.issue_type.startswith("PROTECTIVE_STOP") or issue.issue_type == "POSITION_NOT_PROTECTED":
                         updates["protection_status"] = "FAILED"
-                    if not self.db_store.update_directional_position(issue.position_id, updates):
+                    outcome = self._persist_emergency_exit(
+                        issue.position_id,
+                        status_by_position.get(issue.position_id),
+                        updates,
+                    )
+                    if outcome == "BENIGN_RACE":
+                        logger.info(
+                            "Skipped stale reconciliation EMERGENCY_EXIT for %s "
+                            "(position closed or changed state concurrently)",
+                            issue.position_id,
+                        )
+                    elif outcome != "UPDATED":
                         persistence_issues.append(ReconciliationIssue(
                             issue.position_id, "RECONCILIATION_STATE_PERSISTENCE_FAILED",
                             "failed to persist EMERGENCY_EXIT state",
@@ -320,4 +413,5 @@ class DirectionalReconciler:
             self._clear_own_halt()
             self._clear_stale_loop_halt()
             self._clear_stale_execution_halt(halt_reason_before_cycle)
+            self._clear_resolved_exit_halt(positions)
         return issues

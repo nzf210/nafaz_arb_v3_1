@@ -529,7 +529,11 @@ class PaperDirectionalOrchestrator:
                 continue
             self.position_manager.close_position(
                 position_id, self.risk_manager,
-                {"exit_reason": "STOP", "exit_price": float(order.average_price)},
+                {
+                    "exit_reason": "STOP", "exit_price": float(order.average_price),
+                    "pnl_status": updates.get("pnl_status"),
+                    "closed_at_ms": updates.get("closed_at_ms"),
+                },
             )
             results.append({
                 "position_id": position_id,

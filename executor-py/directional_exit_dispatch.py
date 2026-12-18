@@ -304,7 +304,12 @@ def _partial_tp1(manager, position_id: str, decision, current_state) -> ExitExec
         position_id, PositionState.EXIT_PENDING, {"reason": "tp1_closed_full_quantity"}
     )
     manager.position_manager.close_position(
-        position_id, manager.risk_manager, {"exit_reason": "TP1"}
+        position_id, manager.risk_manager,
+        {
+            "exit_reason": "TP1", "exit_price": exit_price,
+            "pnl_status": pnl_updates.get("pnl_status"),
+            "closed_at_ms": pnl_updates.get("closed_at_ms"),
+        },
     )
     return ExitExecutionResult(
         position_id, decision.action.value, "CLOSED", "tp1_closed_full_quantity",
@@ -439,7 +444,11 @@ def full_exit(manager, position_id: str, decision, current_state) -> ExitExecuti
     manager._update(position_id, pnl_updates)
     manager.position_manager.close_position(
         position_id, manager.risk_manager,
-        {"exit_reason": decision.reason, "exit_price": exit_price},
+        {
+            "exit_reason": decision.reason, "exit_price": exit_price,
+            "pnl_status": pnl_updates.get("pnl_status"),
+            "closed_at_ms": pnl_updates.get("closed_at_ms"),
+        },
     )
     return ExitExecutionResult(
         position_id, decision.action.value, "CLOSED", decision.reason,

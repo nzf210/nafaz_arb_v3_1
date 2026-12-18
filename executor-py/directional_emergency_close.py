@@ -123,22 +123,26 @@ def emergency_close(
             fallback, _fallback_price, _source = _record_estimated_emergency_pnl(
                 executor, position_id, current_position,
             )
+            closed_at_ms = executor.clock_ms()
             if fallback:
                 updates = fallback
                 status = str(updates.get("pnl_status") or "INCOMPLETE")
+                exit_reason = "emergency_position_already_flat_pnl_estimated"
                 updates.update({
                     "quantity": 0.0, "unrealized_pnl_usdt": 0.0,
                     "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
+                    "exit_reason": exit_reason,
+                    "closed_at_ms": updates.get("closed_at_ms") or closed_at_ms,
                 })
-                exit_reason = "emergency_position_already_flat_pnl_estimated"
             else:
                 status = "INCOMPLETE"
+                exit_reason = "emergency_position_already_flat"
                 updates = {
                     "quantity": 0.0, "pnl_status": "INCOMPLETE",
                     "unrealized_pnl_usdt": 0.0,
                     "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
+                    "exit_reason": exit_reason, "closed_at_ms": closed_at_ms,
                 }
-                exit_reason = "emergency_position_already_flat"
             if not executor.db_store.record_directional_event(
                 position_id, "EMERGENCY_POSITION_ALREADY_FLAT",
                 {"reason": "exchange_flat_verified", "pnl_status": status},
@@ -148,7 +152,10 @@ def emergency_close(
                 raise RuntimeError("already-flat position update could not be persisted")
             executor.position_manager.close_position(
                 position_id, executor.risk_manager,
-                {"exit_reason": exit_reason, "pnl_status": status},
+                {
+                    "exit_reason": exit_reason, "pnl_status": status,
+                    "closed_at_ms": updates.get("closed_at_ms"),
+                },
             )
         except Exception as exc:
             executor._halt(f"already_flat_finalize_failed:{exc}")
@@ -239,18 +246,27 @@ def emergency_close(
                 "quantity": 0.0, "pnl_status": "INCOMPLETE",
                 "unrealized_pnl_usdt": 0.0,
                 "exit_reason": "emergency_close_verified",
+                "closed_at_ms": executor.clock_ms(),
                 "last_exit_price": exit_price,
             }
     updates.update({
         "protection_status": "NOT_REQUIRED",
         "exchange_stop_order_id": None,
     })
+    updates.setdefault("exit_reason", "emergency_close_verified")
+    if updates.get("closed_at_ms") is None:
+        updates["closed_at_ms"] = executor.clock_ms()
     try:
         if not executor.db_store.update_directional_position(position_id, updates):
             raise RuntimeError("emergency-close position update could not be persisted")
         executor.position_manager.close_position(
             position_id, executor.risk_manager,
-            {"exit_reason": "emergency_close_verified"},
+            {
+                "exit_reason": updates.get("exit_reason") or "emergency_close_verified",
+                "exit_price": updates.get("last_exit_price"),
+                "pnl_status": updates.get("pnl_status"),
+                "closed_at_ms": updates.get("closed_at_ms"),
+            },
         )
     except Exception as exc:
         executor._halt(f"emergency_close_database_finalize_failed:{exc}")

@@ -344,8 +344,8 @@ def test_emergency_exit_records_pnl_event_from_real_mexc_payload():
     assert event["pnl_status"] == "VERIFIED"
     assert abs(store.position["realized_pnl_usdt"] - (-0.006584)) < 1e-9
     assert store.position["last_exit_price"] == 57.3
-    # The emergency path itself halts fail-closed; nothing was flagged about PnL.
-    assert redis.get("core:kill_switch_reason") == "auto:directional_exit:emergency_exit_recovery_retry"
+    # VERIFIED close resolves the exit halt: reason cleared.
+    assert redis.get("core:kill_switch_reason") == ""
 
 
 def test_emergency_exit_reads_venue_specific_average_price():
@@ -374,8 +374,8 @@ def test_emergency_exit_infers_quantity_when_venue_omits_fill_details():
     assert event["pnl_status"] == "ESTIMATED"
     assert abs(store.position["realized_pnl_usdt"] - (-0.006584)) < 1e-9
     assert store.position["pnl_status"] == "ESTIMATED"
-    # A recorded estimate is not itself a PnL failure.
-    assert redis.get("core:kill_switch_reason") == "auto:directional_exit:emergency_exit_recovery_retry"
+    # ESTIMATED close resolves the exit halt: reason cleared.
+    assert redis.get("core:kill_switch_reason") == ""
 
 
 def test_emergency_exit_without_price_records_estimated_pnl_event():

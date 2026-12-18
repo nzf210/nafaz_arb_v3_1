@@ -71,6 +71,43 @@ class DirectionalExitManager:
             self.redis.set("core:kill_switch_reason", f"auto:directional_exit:{reason}")
         self.redis.set("core:kill_switch", "true")
 
+    _EXIT_HALT_PREFIX = "auto:directional_exit:"
+    _EXIT_RECOVERY_REASON = "emergency_exit_recovery_retry"
+
+    def _clear_resolved_exit_halt(self, position_id: str, pnl_status: str) -> bool:
+        """Clear the recovery halt after a safe completed close.
+
+        Only the exact exit-owned recovery reason is cleared: VERIFIED and
+        ESTIMATED PnL both entered the ledger, while an INCOMPLETE result keeps
+        the fail-closed halt. Another open EMERGENCY_EXIT position keeps it too,
+        and a manual/other component reason is never overwritten.
+        """
+        if str(pnl_status or "").upper() not in ("VERIFIED", "ESTIMATED"):
+            return False
+        current = self.redis.get("core:kill_switch_reason")
+        if isinstance(current, bytes):
+            current = current.decode("utf-8")
+        current = str(current or "")
+        if current != (
+            f"{self._EXIT_HALT_PREFIX}{self._EXIT_RECOVERY_REASON}"
+        ):
+            return False
+        loader = getattr(self.db_store, "load_open_directional_positions", None)
+        if not callable(loader):
+            return False
+        try:
+            open_positions = loader()
+        except Exception:
+            return False
+        for position in open_positions or []:
+            if str(position.get("position_id")) == str(position_id):
+                continue
+            if str(position.get("status") or "") == PositionState.EMERGENCY_EXIT.value:
+                return False
+        self.redis.set("core:kill_switch_reason", "")
+        self.redis.set("core:kill_switch", "false")
+        return True
+
     def _event(self, position_id: str, event_type: str, payload: dict) -> None:
         if not self.db_store.record_directional_event(position_id, event_type, payload):
             raise RuntimeError("directional exit event could not be persisted")
@@ -462,8 +499,14 @@ class DirectionalExitManager:
                 )
             self.position_manager.close_position(
                 position_id, self.risk_manager,
-                {"exit_reason": "protective_stop_filled", "exit_price": exit_price},
+                {
+                    "exit_reason": "protective_stop_filled",
+                    "exit_price": exit_price,
+                    "pnl_status": pnl_updates.get("pnl_status"),
+                    "closed_at_ms": pnl_updates.get("closed_at_ms"),
+                },
             )
+            self._clear_resolved_exit_halt(position_id, pnl_updates.get("pnl_status"))
         except Exception as exc:
             self._halt(f"protective_stop_fill_finalize_failed:{exc}")
             return ExitExecutionResult(
@@ -514,17 +557,26 @@ class DirectionalExitManager:
                 backfill.update({
                     "quantity": 0.0, "protection_status": "NOT_REQUIRED",
                     "exchange_stop_order_id": None,
+                    "exit_reason": reason,
                 })
+                if backfill.get("closed_at_ms") is None:
+                    backfill["closed_at_ms"] = self.clock_ms()
                 self._update(position["position_id"], backfill)
                 self.position_manager.close_position(
                     position["position_id"], self.risk_manager,
-                    {"exit_reason": reason, "exchange_flat_verified": True, "pnl_status": status},
+                    {
+                        "exit_reason": reason, "exchange_flat_verified": True,
+                        "pnl_status": status,
+                        "closed_at_ms": backfill.get("closed_at_ms"),
+                    },
                 )
+                self._clear_resolved_exit_halt(position["position_id"], status)
                 return ExitExecutionResult(
                     position["position_id"], "EMERGENCY_CLOSE", "CLOSED",
                     backfill_reason, quantity, float(backfill.get("realized_pnl_usdt") or 0.0),
                 )
             try:
+                closed_at_ms = self.clock_ms()
                 self._event(position["position_id"], "EMERGENCY_POSITION_ALREADY_FLAT", {
                     "reason": reason, "pnl_status": "INCOMPLETE",
                 })
@@ -532,12 +584,16 @@ class DirectionalExitManager:
                     "quantity": 0.0, "pnl_status": "INCOMPLETE",
                     "unrealized_pnl_usdt": 0.0,
                     "protection_status": "NOT_REQUIRED", "exchange_stop_order_id": None,
-                    "exit_reason": reason,
+                    "exit_reason": reason, "closed_at_ms": closed_at_ms,
                 })
                 self.position_manager.close_position(
                     position["position_id"], self.risk_manager,
-                    {"exit_reason": reason, "exchange_flat_verified": True, "pnl_status": "INCOMPLETE"},
+                    {
+                        "exit_reason": reason, "exchange_flat_verified": True,
+                        "pnl_status": "INCOMPLETE", "closed_at_ms": closed_at_ms,
+                    },
                 )
+                self._clear_resolved_exit_halt(position["position_id"], "INCOMPLETE")
             except Exception as exc:
                 self._halt(f"already_flat_finalize_failed:{exc}")
                 return ExitExecutionResult(
@@ -610,17 +666,28 @@ class DirectionalExitManager:
                     updates = {
                         "quantity": 0.0, "pnl_status": "INCOMPLETE",
                         "unrealized_pnl_usdt": 0.0, "exit_reason": reason,
+                        "closed_at_ms": self.clock_ms(),
                         "last_exit_price": exit_price,
                     }
             updates.update({
                 "protection_status": "NOT_REQUIRED",
                 "exchange_stop_order_id": None,
+                "exit_reason": reason,
             })
+            if updates.get("closed_at_ms") is None:
+                updates["closed_at_ms"] = self.clock_ms()
             try:
                 self._update(position["position_id"], updates)
                 self.position_manager.close_position(
                     position["position_id"], self.risk_manager,
-                    {"exit_reason": reason, "emergency_close_verified": True},
+                    {
+                        "exit_reason": reason, "emergency_close_verified": True,
+                        "pnl_status": updates.get("pnl_status"),
+                        "closed_at_ms": updates.get("closed_at_ms"),
+                    },
+                )
+                self._clear_resolved_exit_halt(
+                    position["position_id"], updates.get("pnl_status"),
                 )
             except Exception as exc:
                 self._halt(f"emergency_close_database_finalize_failed:{exc}")
@@ -641,8 +708,18 @@ class DirectionalExitManager:
         )
 
     def retry_emergency_exit(self, position_id: str) -> ExitExecutionResult:
-        position = self.position_manager._load_position(position_id)
-        if PositionState(position["status"]) != PositionState.EMERGENCY_EXIT:
+        position = self.position_manager._load_position(position_id, include_closed=True)
+        current_state = PositionState(position["status"])
+        if current_state in (PositionState.CLOSED, PositionState.CANCELLED):
+            # A close can win the race between the monitor snapshot and this
+            # retry. A terminal row is already settled: skip it instead of
+            # raising and halting the whole monitor.
+            self._clear_resolved_exit_halt(position_id, position.get("pnl_status"))
+            return ExitExecutionResult(
+                position_id, "EMERGENCY_RECOVERY", current_state.value,
+                "position_already_terminal", remaining_quantity=0.0,
+            )
+        if current_state != PositionState.EMERGENCY_EXIT:
             return ExitExecutionResult(
                 position_id, "EMERGENCY_RECOVERY", str(position["status"]),
                 "position_is_not_in_emergency_exit",

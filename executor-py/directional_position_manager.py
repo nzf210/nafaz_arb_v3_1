@@ -5,6 +5,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from directional_lifecycle import PositionState, transition_position
+from directional_pnl_accounting import guard_pnl_downgrade
 from directional_protection import (
     ProtectionAdapter, ProtectionResult, place_and_verify_protective_stop,
 )
@@ -59,7 +60,13 @@ class DirectionalPositionManager:
             raise RuntimeError("directional position creation event could not be persisted")
         return str(position["position_id"])
 
-    def _load_position(self, position_id: str) -> Dict[str, Any]:
+    def _load_position(self, position_id: str, include_closed: bool = False) -> Dict[str, Any]:
+        if include_closed:
+            loader = getattr(self.db_store, "load_directional_position", None)
+            if callable(loader):
+                position = loader(position_id)
+                if position is not None:
+                    return position
         for position in self.db_store.load_open_directional_positions():
             if str(position.get("position_id")) == str(position_id):
                 return position
@@ -71,13 +78,28 @@ class DirectionalPositionManager:
         position = self._load_position(position_id)
         current = PositionState(position["status"])
         next_state = transition_position(current, target)
-        if not self.db_store.update_directional_position(
-            position_id, {"status": next_state.value}
-        ):
+        data = dict(payload or {})
+        updates: Dict[str, Any] = {"status": next_state.value}
+        # Close metadata often only lives in the transition payload (close
+        # callers passed exit_reason there while only status was persisted).
+        if data.get("exit_reason") is not None:
+            updates["exit_reason"] = data["exit_reason"]
+        elif next_state == PositionState.CLOSED and data.get("reason") is not None:
+            updates["exit_reason"] = data["reason"]
+        if data.get("closed_at_ms") is not None:
+            updates["closed_at_ms"] = int(data["closed_at_ms"])
+        elif next_state == PositionState.CLOSED:
+            updates["closed_at_ms"] = position.get("closed_at_ms") or int(time.time() * 1000)
+        if data.get("pnl_status") is not None:
+            updates["pnl_status"] = data["pnl_status"]
+        if data.get("exit_price") is not None:
+            updates["last_exit_price"] = data["exit_price"]
+        updates = guard_pnl_downgrade(position, updates)
+        if not self.db_store.update_directional_position(position_id, updates):
             raise RuntimeError("directional position state update failed")
+        event_payload = {"from": current.value, "to": next_state.value, **data}
         if not self.db_store.record_directional_event(
-            position_id, "STATE_TRANSITION",
-            {"from": current.value, "to": next_state.value, **(payload or {})},
+            position_id, "STATE_TRANSITION", event_payload
         ):
             raise RuntimeError("directional state transition event failed")
         return next_state
@@ -138,7 +160,18 @@ class DirectionalPositionManager:
         current = PositionState(position["status"])
         if current not in (PositionState.EXIT_PENDING, PositionState.EMERGENCY_EXIT):
             raise ValueError("position must be exiting before it can be closed")
-        closed = self.transition(position_id, PositionState.CLOSED, payload)
+        close_payload = dict(payload or {})
+        if not close_payload.get("exit_reason"):
+            close_payload["exit_reason"] = (
+                close_payload.get("reason")
+                or position.get("exit_reason")
+                or "unspecified_close"
+            )
+        if close_payload.get("closed_at_ms") is None:
+            close_payload["closed_at_ms"] = (
+                position.get("closed_at_ms") or int(time.time() * 1000)
+            )
+        closed = self.transition(position_id, PositionState.CLOSED, close_payload)
         if not risk_manager.release_position(position_id):
             raise RuntimeError("closed position risk/allocation reservation could not be released")
         return closed

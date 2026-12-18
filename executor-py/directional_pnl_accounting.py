@@ -11,6 +11,53 @@ from typing import Any, Optional
 
 from directional_fees import extract_fee_usdt, resolve_funding_usdt
 
+PNL_STATUS_RANK = {"INCOMPLETE": 0, "ESTIMATED": 1, "VERIFIED": 2}
+
+# Fields that describe a realized/close accounting result. Once a position is
+# VERIFIED, a retry/estimate must not silently replace these with weaker data.
+PNL_GUARD_FIELDS = frozenset({
+    "realized_pnl_usdt", "unrealized_pnl_usdt", "last_exit_price",
+    "entry_fee_usdt", "exit_fee_usdt", "funding_usdt",
+    "entry_fee_in_realized", "pnl_status", "exit_reason", "closed_at_ms",
+})
+
+PNL_INCOMPLETE_REASONS = frozenset({
+    "directional_pnl_exit_price_unverified",
+    "directional_pnl_fee_unverified",
+    "directional_funding_unreconciled",
+})
+
+
+def is_pnl_incomplete_reason(reason: Any) -> bool:
+    text = str(reason or "")
+    if text.startswith("auto:directional_exit:"):
+        text = text[len("auto:directional_exit:"):]
+    return text in PNL_INCOMPLETE_REASONS
+
+
+def guard_pnl_downgrade(current_position: dict, updates: dict) -> dict:
+    """Drop weaker PnL fields when the row is already VERIFIED.
+
+    A retry close after a verified close previously rewrote pnl_status back to
+    INCOMPLETE (live BNB 2026-12-16). Only an explicit VERIFIED update may
+    replace verified accounting fields; other status/order updates still pass.
+    """
+    result = dict(updates or {})
+    current_position = current_position or {}
+    current = str(current_position.get("pnl_status") or "").upper()
+    # Only terminal verified rows are immutable here: an open position with a
+    # verified partial TP1 still needs its final close accounting persisted.
+    if current != "VERIFIED" or str(current_position.get("status") or "").upper() not in (
+        "CLOSED", "CANCELLED",
+    ):
+        return result
+    incoming = result.get("pnl_status")
+    if incoming is not None and str(incoming).upper() == "VERIFIED":
+        return result
+    if not any(field in result for field in PNL_GUARD_FIELDS):
+        return result
+    return {key: value for key, value in result.items() if key not in PNL_GUARD_FIELDS}
+
 
 def order_reference_price(raw_order: Any) -> Optional[float]:
     """Best available execution price from a CCXT order payload.
