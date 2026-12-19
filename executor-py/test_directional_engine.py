@@ -84,3 +84,34 @@ def test_bias_fallback_never_overrides_extreme_volatility():
     result = _evaluate(extreme, allow_bias_without_alignment=True)
     assert result.signal is None
     assert result.reason == "regime_blocks_entry:EXTREME_VOLATILITY"
+
+
+def _overextended_thresholds(max_extension_atr):
+    return RegimeThresholds(15, 20, 30, 8, max_extension_atr)
+
+
+# close 200, ema50 100, atr 1% of close = 2.0 -> price is 50 ATR above the EMA.
+_STRETCHED_UP = RegimeMetrics(200, 180, 100, 32, 1.0, 0.5)
+# mirror image: price far below the EMA in a bearish stack.
+_STRETCHED_DOWN = RegimeMetrics(100, 120, 200, 32, 1.0, -0.5)
+
+
+def test_overextension_blocks_long_after_a_stretched_rally():
+    result = _evaluate(_STRETCHED_UP, regime_thresholds=_overextended_thresholds(8))
+    assert result.signal is None
+    assert result.reason == "regime_blocks_entry:overextended"
+
+
+def test_overextension_blocks_short_at_a_washed_out_low():
+    result = _evaluate(_STRETCHED_DOWN, regime_thresholds=_overextended_thresholds(8))
+    assert result.signal is None
+    assert result.reason == "regime_blocks_entry:overextended"
+
+
+def test_overextension_guard_is_off_at_zero_and_allows_normal_trends():
+    stretched = _evaluate(_STRETCHED_UP)  # default thresholds: guard disabled
+    assert stretched.reason == "signal_validated"
+    # 110 vs ema50 100, atr 2% of close -> 4.5 ATR: inside an 8 ATR limit.
+    normal = RegimeMetrics(110, 108, 100, 32, 2, 0.5)
+    result = _evaluate(normal, regime_thresholds=_overextended_thresholds(8))
+    assert result.reason == "signal_validated"

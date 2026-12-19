@@ -225,6 +225,7 @@ def build_directional_runtime(
         adx_weak_min=float(regime_cfg["adx_weak_min"]),
         adx_strong_min=float(regime_cfg["adx_strong_min"]),
         atr_pct_extreme_min=float(regime_cfg["atr_pct_extreme_min"]),
+        max_extension_atr=float(regime_cfg.get("max_extension_atr", 0.0)),
     )
     market_data_config = DirectionalMarketDataConfig(
         ema_fast_period=int(indicators["ema_fast_period"]),
@@ -246,6 +247,8 @@ def build_directional_runtime(
         candle_limit_4h=int(indicators["candle_limit_4h"]),
         candle_limit_1h=int(indicators["candle_limit_1h"]),
         candle_limit_15m=int(indicators["candle_limit_15m"]),
+        candle_limit_1d=int(indicators.get("candle_limit_1d", 0)),
+        daily_ema_period=int(regime_cfg.get("daily_ema_period", 0)),
         swing_left_bars=int(indicators["swing_left_bars"]),
         swing_right_bars=int(indicators["swing_right_bars"]),
         max_candle_staleness_intervals=float(indicators["max_candle_staleness_intervals"]),

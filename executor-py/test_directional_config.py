@@ -199,6 +199,19 @@ def test_entry_limits_are_required_and_validated():
         validate_directional_config(config)
 
 
+def test_max_extension_atr_is_validated():
+    config = _valid_config()
+    config["regime"]["max_extension_atr"] = 8.0
+    assert validate_directional_config(config)["regime"]["max_extension_atr"] == 8.0
+    config = _valid_config()
+    assert validate_directional_config(config)["regime"]["max_extension_atr"] == 0.0
+    for bad in (-1, float("inf"), True, "8"):
+        config = _valid_config()
+        config["regime"]["max_extension_atr"] = bad
+        with pytest.raises(ValueError, match="max_extension_atr"):
+            validate_directional_config(config)
+
+
 def test_shipped_config_keeps_entry_throttles_and_strict_signal_gates():
     config = load_directional_config("configs/directional_v1.yaml")
     limits = config["entry_limits"]
@@ -211,6 +224,7 @@ def test_shipped_config_keeps_entry_throttles_and_strict_signal_gates():
     assert config["entry"]["minimum_volume_ratio_15m"] == 1.0
     assert config["entry"]["structure_break_tolerance_pct"] == 0.0
     assert config["regime"]["allow_bias_without_alignment"] is False
+    assert config["regime"]["max_extension_atr"] == 8.0
 
 
 def test_config_loader_can_force_disable_without_thresholds(tmp_path):

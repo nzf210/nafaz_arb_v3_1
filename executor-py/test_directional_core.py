@@ -44,6 +44,21 @@ def test_regime_fails_closed_on_conflicting_or_invalid_metrics():
     assert classify_market_regime(invalid, THRESHOLDS) == MarketRegime.UNCERTAIN
 
 
+def test_extension_guard_limits_atr_distance():
+    from directional_regime import is_overextended
+    # close 110, ema50 100, atr 2% of close = 2.2 -> 4.5 ATR above.
+    metrics = RegimeMetrics(110, 108, 100, 32, 2, 0.5)
+    assert not is_overextended(metrics, DirectionalAction.SPOT_LONG, 0)   # disabled
+    assert not is_overextended(metrics, DirectionalAction.SPOT_LONG, 5)
+    assert is_overextended(metrics, DirectionalAction.SPOT_LONG, 4)
+    # The opposite side at a price above the EMA is not stretched downward.
+    assert not is_overextended(metrics, action_for_regime(MarketRegime.BEARISH_WEAK), 4)
+    # Fail closed on unusable metrics even at the smallest limit.
+    assert is_overextended(RegimeMetrics(110, 108, 100, 32, 0, 0.5),
+                           DirectionalAction.SPOT_LONG, 1)
+    assert not is_overextended(metrics, DirectionalAction.NO_ENTRY, 1)
+
+
 def test_confirmed_swing_structure_and_validation():
     candles = [
         Candle(10, 8, 9), Candle(11, 7, 9), Candle(15, 9, 12),

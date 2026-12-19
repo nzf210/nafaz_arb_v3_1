@@ -143,6 +143,33 @@ def validate_directional_config(config: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(allow_bias, bool):
         raise ValueError("regime.allow_bias_without_alignment must be a boolean")
     config["regime"]["allow_bias_without_alignment"] = allow_bias
+    candle_limit_1d = (config.get("indicators") or {}).get("candle_limit_1d", 0)
+    if isinstance(candle_limit_1d, bool) or not isinstance(candle_limit_1d, int) or candle_limit_1d < 0:
+        raise ValueError("indicators.candle_limit_1d must be an integer >= 0")
+    config["indicators"]["candle_limit_1d"] = candle_limit_1d
+    daily_ema_period = config["regime"].get("daily_ema_period", 0)
+    if (
+        isinstance(daily_ema_period, bool)
+        or not isinstance(daily_ema_period, int)
+        or daily_ema_period < 0
+    ):
+        raise ValueError("regime.daily_ema_period must be an integer >= 0")
+    config["regime"]["daily_ema_period"] = daily_ema_period
+    if daily_ema_period and candle_limit_1d <= daily_ema_period:
+        raise ValueError(
+            "indicators.candle_limit_1d must exceed regime.daily_ema_period"
+        )
+    if daily_ema_period and not 1 <= daily_ema_period <= 400:
+        raise ValueError("regime.daily_ema_period must be between 1 and 400")
+    max_extension = config["regime"].get("max_extension_atr", 0.0)
+    if (
+        isinstance(max_extension, bool)
+        or not isinstance(max_extension, (int, float))
+        or not math.isfinite(max_extension)
+        or max_extension < 0
+    ):
+        raise ValueError("regime.max_extension_atr must be a finite number >= 0")
+    config["regime"]["max_extension_atr"] = float(max_extension)
     execution_5m = config.get("execution_5m", {})
     liquidity_mode = execution_5m.get("entry_liquidity_mode", "passive")
     if liquidity_mode not in ("passive", "market"):

@@ -104,7 +104,7 @@ func (a *Adapter) ToRawSymbol(canon domain.CanonSymbol) string {
 func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error) {
 	if limit < 2 || limit > 300 { return nil, fmt.Errorf("okx: OHLCV limit must be in [2,300]") }
 	if _, err := symbol.MarketType(); err != nil { return nil, err }
-	bar := map[string]string{"4h":"4H","1h":"1H","15m":"15m","5m":"5m"}[timeframe]
+	bar := map[string]string{"1d":"1Dutc","4h":"4H","1h":"1H","15m":"15m","5m":"5m"}[timeframe]
 	if bar == "" { return nil, fmt.Errorf("okx: unsupported timeframe %q", timeframe) }
 	raw := a.ToRawSymbol(symbol)
 	url := strings.TrimRight(a.cfg.BaseURL, "/") + "/api/v5/market/candles?instId=" + raw + "&bar=" + bar + "&limit=" + strconv.Itoa(limit)

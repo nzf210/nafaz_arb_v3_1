@@ -79,7 +79,7 @@ func (a *Adapter) ToRawSymbol(canon domain.CanonSymbol) string {
 func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, timeframe string, limit int) ([]domain.OHLCVCandle, error) {
 	if limit < 2 || limit > 1000 { return nil, fmt.Errorf("bybit: OHLCV limit must be in [2,1000]") }
 	mt,err:=symbol.MarketType(); if err!=nil{return nil,err}
-	interval:=map[string]string{"4h":"240","1h":"60","15m":"15","5m":"5"}[timeframe]
+	interval:=map[string]string{"1d":"D","4h":"240","1h":"60","15m":"15","5m":"5"}[timeframe]
 	if interval=="" { return nil,fmt.Errorf("bybit: unsupported timeframe %q",timeframe) }
 	category:="spot"; if mt==domain.MarketTypeLinearPerp {category="linear"}
 	raw:=a.ToRawSymbol(symbol)
@@ -88,7 +88,7 @@ func (a *Adapter) FetchOHLCV(ctx context.Context, symbol domain.CanonSymbol, tim
 	var response struct { RetCode int `json:"retCode"`; RetMsg string `json:"retMsg"`; Result struct { List [][]string `json:"list"` } `json:"result"` }
 	if err:=json.Unmarshal(body,&response);err!=nil{return nil,fmt.Errorf("bybit: decode OHLCV: %w",err)}
 	if response.RetCode!=0{return nil,fmt.Errorf("bybit: OHLCV API error %d: %s",response.RetCode,response.RetMsg)}
-	duration:=map[string]time.Duration{"4h":4*time.Hour,"1h":time.Hour,"15m":15*time.Minute,"5m":5*time.Minute}[timeframe]
+	duration:=map[string]time.Duration{"1d":24*time.Hour,"4h":4*time.Hour,"1h":time.Hour,"15m":15*time.Minute,"5m":5*time.Minute}[timeframe]
 	now:=time.Now().UnixMilli()
 	out:=make([]domain.OHLCVCandle,0,len(response.Result.List))
 	for _,row:=range response.Result.List {

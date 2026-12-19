@@ -53,6 +53,8 @@ class DiagnosticSettings:
     funding_buffer_pct: float
     structure_break_tolerance_pct: float = 0.0
     allow_bias_without_alignment: bool = False
+    candle_limit_1d: int = 0
+    daily_ema_period: int = 0
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "DiagnosticSettings":
@@ -65,6 +67,7 @@ class DiagnosticSettings:
                 adx_weak_min=float(regime["adx_weak_min"]),
                 adx_strong_min=float(regime["adx_strong_min"]),
                 atr_pct_extreme_min=float(regime["atr_pct_extreme_min"]),
+                max_extension_atr=float(regime.get("max_extension_atr", 0.0)),
             ),
             ema_fast_period=int(indicators["ema_fast_period"]),
             ema_slow_period=int(indicators["ema_slow_period"]),
@@ -86,6 +89,8 @@ class DiagnosticSettings:
             candle_limit_4h=int(indicators["candle_limit_4h"]),
             candle_limit_1h=int(indicators["candle_limit_1h"]),
             candle_limit_15m=int(indicators["candle_limit_15m"]),
+            candle_limit_1d=int(indicators.get("candle_limit_1d", 0)),
+            daily_ema_period=int(regime.get("daily_ema_period", 0)),
             max_candle_staleness_intervals=float(
                 indicators["max_candle_staleness_intervals"]
             ),
@@ -168,7 +173,8 @@ def diagnose_candles(
     )
     regime = classify_market_regime(metrics_4h, settings.regime)
     action = resolve_entry_action(
-        regime, metrics_4h, settings.allow_bias_without_alignment
+        regime, metrics_4h, settings.allow_bias_without_alignment,
+        settings.regime.max_extension_atr,
     )
 
     structure_1h = build_structure_candles(candles_1h)

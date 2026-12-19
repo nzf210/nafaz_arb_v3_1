@@ -38,6 +38,10 @@ class RegimeThresholds:
     adx_weak_min: float
     adx_strong_min: float
     atr_pct_extreme_min: float
+    # Price this many 4H ATRs beyond the slow EMA is already a stretched
+    # move, not a fresh trend: it is the signature of entering a bounce off a
+    # crashed daily chart or shorting a washed-out low. 0 disables the guard.
+    max_extension_atr: float = 0.0
 
     def __post_init__(self):
         values = (
@@ -45,6 +49,7 @@ class RegimeThresholds:
             self.adx_weak_min,
             self.adx_strong_min,
             self.atr_pct_extreme_min,
+            self.max_extension_atr,
         )
         if not all(math.isfinite(v) and v >= 0 for v in values):
             raise ValueError("regime thresholds must be finite and non-negative")
@@ -52,6 +57,29 @@ class RegimeThresholds:
             raise ValueError("ADX thresholds must satisfy sideways < weak <= strong")
         if self.atr_pct_extreme_min <= 0:
             raise ValueError("extreme ATR percentage threshold must be > 0")
+
+
+def is_overextended(
+    metrics: RegimeMetrics, action: DirectionalAction, max_extension_atr: float
+) -> bool:
+    """True when price is too far from the slow EMA for a new entry.
+
+    Distance is measured in 4H ATRs (``atr_pct`` is ATR as a percent of close),
+    so the limit is volatility-relative and comparable across coins. A LONG is
+    stretched when price sits far *above* the EMA, a SHORT when far *below*.
+    """
+    if max_extension_atr <= 0 or action == DirectionalAction.NO_ENTRY:
+        return False
+    values = (metrics.close, metrics.ema_slow, metrics.atr_pct)
+    if not all(math.isfinite(v) and v > 0 for v in values):
+        return True
+    atr = metrics.close * metrics.atr_pct / 100.0
+    if atr <= 0:
+        return True
+    distance_atr = (metrics.close - metrics.ema_slow) / atr
+    if action == DirectionalAction.SPOT_LONG:
+        return distance_atr > max_extension_atr
+    return -distance_atr > max_extension_atr
 
 
 def classify_market_regime(metrics: RegimeMetrics, thresholds: RegimeThresholds) -> MarketRegime:
@@ -105,6 +133,7 @@ def resolve_entry_action(
     regime: MarketRegime,
     metrics: RegimeMetrics,
     allow_bias_without_alignment: bool = False,
+    max_extension_atr: float = 0.0,
 ) -> DirectionalAction:
     """Return the entry side, optionally falling back to the 4H EMA bias.
 
@@ -113,10 +142,27 @@ def resolve_entry_action(
     live scanner had already published. When explicitly enabled, the same EMA
     bias decides the side instead of blocking. EXTREME_VOLATILITY always
     blocks because it is a risk guard, not a direction call.
+
+    ``max_extension_atr`` > 0 additionally refuses an entry when price is
+    already that many 4H ATRs beyond the slow EMA: the signature of a crash
+    or blow-off move that the 4H EMA/ADX regime alone cannot see.
     """
     action = action_for_regime(regime)
-    if action != DirectionalAction.NO_ENTRY:
+    if action == DirectionalAction.NO_ENTRY:
+        action = _bias_fallback_action(regime, metrics, allow_bias_without_alignment)
+    if action == DirectionalAction.NO_ENTRY:
         return action
+    if is_overextended(metrics, action, max_extension_atr):
+        return DirectionalAction.NO_ENTRY
+    return action
+
+
+def _bias_fallback_action(
+    regime: MarketRegime,
+    metrics: RegimeMetrics,
+    allow_bias_without_alignment: bool,
+) -> DirectionalAction:
+    """EMA-bias side when the strict 4H classification is non-directional."""
     if not allow_bias_without_alignment:
         return DirectionalAction.NO_ENTRY
     if regime not in (MarketRegime.SIDEWAYS, MarketRegime.UNCERTAIN):
@@ -127,5 +173,5 @@ def resolve_entry_action(
     if metrics.ema_fast > metrics.ema_slow:
         return DirectionalAction.SPOT_LONG
     if metrics.ema_fast < metrics.ema_slow:
-        return DirectionalAction.FUTURES_SHORT
+        return action_for_regime(MarketRegime.BEARISH_WEAK)
     return DirectionalAction.NO_ENTRY

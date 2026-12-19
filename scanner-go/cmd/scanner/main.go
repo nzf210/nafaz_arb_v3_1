@@ -555,9 +555,9 @@ func (r *Runner) publishDirectionalOpportunityPool(ctx context.Context) {
 			}
 			defer func() { <-sem }()
 			provider := item.ad.(adapter.OHLCVProvider)
-			candles := make(map[string][]directional.Candle, 4)
+			candles := make(map[string][]directional.Candle, 5)
 			cacheNow := time.Now()
-			for tf, limit := range map[string]int{"4h": 80, "1h": 30, "15m": 30, "5m": 30} {
+			for tf, limit := range map[string]int{"1d": 60, "4h": 80, "1h": 30, "15m": 30, "5m": 30} {
 				rows, err := r.ohlcvCache.fetch(ctx, provider, item.desc.Exchange, item.desc.CanonSymbol, tf, limit, cacheNow)
 				if err != nil || len(rows) == 0 {
 					if err == nil {

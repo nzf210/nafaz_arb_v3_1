@@ -50,10 +50,17 @@ def evaluate_directional_signal(
     allow_bias_without_alignment: bool = False,
 ) -> SignalEvaluation:
     regime = classify_market_regime(regime_metrics_4h, regime_thresholds)
+    max_extension_atr = regime_thresholds.max_extension_atr
     action = resolve_entry_action(
-        regime, regime_metrics_4h, allow_bias_without_alignment
+        regime, regime_metrics_4h, allow_bias_without_alignment, max_extension_atr
     )
     if action == DirectionalAction.NO_ENTRY:
+        # Distinguish the extension veto from the regime's own block so the
+        # telegram verdict and counters explain the real reason.
+        if resolve_entry_action(
+            regime, regime_metrics_4h, allow_bias_without_alignment, 0.0
+        ) != DirectionalAction.NO_ENTRY:
+            return SignalEvaluation(None, "regime_blocks_entry:overextended")
         return SignalEvaluation(None, f"regime_blocks_entry:{regime.value}")
 
     # confirm_15m_entry derives the side from the regime label, so a bias

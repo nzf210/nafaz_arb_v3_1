@@ -25,6 +25,7 @@ type ohlcvCacheEntry struct {
 }
 
 var timeframeIntervals = map[string]time.Duration{
+	"1d":  24 * time.Hour,
 	"4h":  4 * time.Hour,
 	"1h":  time.Hour,
 	"15m": 15 * time.Minute,

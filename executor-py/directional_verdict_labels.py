@@ -12,6 +12,7 @@ VERDICT_LABELS: Dict[str, str] = {
     "regime_blocks_entry:SIDEWAYS": "4h sideways (ADX terlalu rendah)",
     "regime_blocks_entry:EXTREME_VOLATILITY": "Volatilitas 4h ekstrem (ATR terlalu tinggi)",
     "regime_blocks_entry:UNCERTAIN": "Regime 4h belum jelas (harga/EMA/slope/ADX tidak sepakat)",
+    "regime_blocks_entry:overextended": "Harga sudah terlalu jauh dari EMA50 4h (tren terkuras, rawan reversal)",
     "entry_not_confirmed:volume_confirmation_missing": "Volume 15m belum melonjak (butuh >= 1.2x rata-rata)",
     "entry_not_confirmed:downside_structure_break_not_confirmed": "Breakdown 15m belum menembus support",
     "entry_not_confirmed:upside_structure_break_not_confirmed": "Breakout 15m belum menembus resistance",

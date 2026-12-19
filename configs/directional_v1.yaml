@@ -35,6 +35,10 @@ indicators:
   candle_limit_1h: 120
   candle_limit_15m: 120
   candle_limit_5m: 30
+  # Daily candles feed the higher-timeframe trend veto (regime.daily_ema_period).
+  # 60 candles cover a 50-day EMA with warmup on the 1d series the Go scanner
+  # publishes.
+  candle_limit_1d: 60
   orderbook_limit: 20
   max_candle_staleness_intervals: 2.0
   max_ticker_staleness_ms: 30000
@@ -46,6 +50,18 @@ regime:
   adx_weak_min: 15
   adx_strong_min: 30
   atr_pct_extreme_min: 8
+  # Price this many 4H ATRs beyond the EMA50 is a stretched move, not a fresh
+  # trend. The 4H EMA/ADX regime cannot see a crashed daily chart: SOXS-style
+  # -90% daily histories still produced BULLISH_STRONG on a bounce and
+  # BEARISH_STRONG at a washed-out low. 0 disables. The crash repros sat at
+  # 15.4 ATR while a steady 0.3%-per-4h trend measures 6.7, so 8 blocks the
+  # exhaustion cases without touching ordinary trends.
+  max_extension_atr: 8.0
+  # Hard higher-timeframe veto: a LONG needs the daily close at or above the
+  # daily EMA50, a SHORT needs it at or below. The 4H regime alone cannot see
+  # a crashed daily chart (SOXS still passed as BULLISH on a bounce). 0
+  # disables; a missing or stale 1d snapshot fails closed while enabled.
+  daily_ema_period: 50
   # Live 2026-12-15 opened 112 positions in one day (84 emergency exits).
   # Allowing a bare EMA20/EMA50 bias to authorize entries while the 4H regime
   # itself was SIDEWAYS/UNCERTAIN was one of the loose lanes. Entries now need

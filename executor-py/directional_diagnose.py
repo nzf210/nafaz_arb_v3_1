@@ -266,6 +266,8 @@ def _market_data_config(settings: DiagnosticSettings) -> DirectionalMarketDataCo
         candle_limit_4h=settings.candle_limit_4h,
         candle_limit_1h=settings.candle_limit_1h,
         candle_limit_15m=settings.candle_limit_15m,
+        candle_limit_1d=settings.candle_limit_1d,
+        daily_ema_period=settings.daily_ema_period,
         swing_left_bars=settings.swing_left_bars,
         swing_right_bars=settings.swing_right_bars,
         max_candle_staleness_intervals=settings.max_candle_staleness_intervals,

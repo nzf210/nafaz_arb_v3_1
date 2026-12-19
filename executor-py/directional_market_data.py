@@ -8,7 +8,8 @@ from typing import Any, Optional, Sequence
 from directional_engine import SignalEvaluation, evaluate_directional_signal
 from directional_indicators import (
     adx_series, atr_series, build_regime_metrics, build_structure_candles,
-    confirmed_swing_levels, normalize_closed_ohlcv, validate_closed_candle_freshness, volume_ratio,
+    confirmed_swing_levels, ema, normalize_closed_ohlcv,
+    validate_closed_candle_freshness, volume_ratio,
 )
 from directional_regime import (
     DirectionalAction, RegimeThresholds, classify_market_regime, resolve_entry_action,
@@ -32,6 +33,8 @@ class DirectionalMarketDataConfig:
     candle_limit_4h: int = 120
     candle_limit_1h: int = 120
     candle_limit_15m: int = 120
+    candle_limit_1d: int = 0
+    daily_ema_period: int = 0
     swing_left_bars: int = 2
     swing_right_bars: int = 2
     max_candle_staleness_intervals: Optional[float] = None
@@ -59,6 +62,12 @@ class DirectionalMarketDataConfig:
             raise ValueError("allow_bias_without_alignment must be a boolean")
         if min(self.candle_limit_4h, self.candle_limit_1h, self.candle_limit_15m) < 10:
             raise ValueError("candle limits must be >= 10")
+        if self.candle_limit_1d < 0 or self.daily_ema_period < 0:
+            raise ValueError("daily candle limit and EMA period must be >= 0")
+        if (self.candle_limit_1d == 0) != (self.daily_ema_period == 0):
+            raise ValueError("daily timeframe requires both candle limit and EMA period")
+        if self.candle_limit_1d and self.candle_limit_1d < self.daily_ema_period + 1:
+            raise ValueError("daily candle limit must exceed the daily EMA period")
         if self.swing_left_bars < 1 or self.swing_right_bars < 1:
             raise ValueError("swing windows must be >= 1")
         if self.max_candle_staleness_intervals is not None and (
@@ -103,7 +112,9 @@ class CCXTDirectionalMarketDataProvider:
         drop_forming = not getattr(self.exchange, "returns_closed_candles", False)
         candles = normalize_closed_ohlcv(raw, drop_forming=drop_forming)
         if self.config.max_candle_staleness_intervals is not None:
-            timeframe_ms = {"4h": 14_400_000, "1h": 3_600_000, "15m": 900_000}.get(timeframe)
+            timeframe_ms = {
+                "1d": 86_400_000, "4h": 14_400_000, "1h": 3_600_000, "15m": 900_000,
+            }.get(timeframe)
             if timeframe_ms is None:
                 raise ValueError(f"unsupported freshness timeframe: {timeframe}")
             validate_closed_candle_freshness(
@@ -125,10 +136,19 @@ class CCXTDirectionalMarketDataProvider:
             )
             regime = classify_market_regime(metrics_4h, self.regime_thresholds)
             action = resolve_entry_action(
-                regime, metrics_4h, self.config.allow_bias_without_alignment
+                regime, metrics_4h, self.config.allow_bias_without_alignment,
+                self.regime_thresholds.max_extension_atr,
             )
             if action == DirectionalAction.NO_ENTRY:
+                if resolve_entry_action(
+                    regime, metrics_4h,
+                    self.config.allow_bias_without_alignment, 0.0,
+                ) != DirectionalAction.NO_ENTRY:
+                    return SignalEvaluation(None, "regime_blocks_entry:overextended")
                 return SignalEvaluation(None, f"regime_blocks_entry:{regime.value}")
+            daily_reason = self._daily_trend_veto(symbol, action)
+            if daily_reason:
+                return SignalEvaluation(None, daily_reason)
 
             candles_1h = self._fetch_closed(symbol, "1h", self.config.candle_limit_1h)
             structure_1h = build_structure_candles(candles_1h)
@@ -184,6 +204,31 @@ class CCXTDirectionalMarketDataProvider:
             )
         except Exception as exc:
             return SignalEvaluation(None, f"market_data_unavailable_or_invalid:{exc}")
+
+    def _daily_trend_veto(self, symbol: str, action: DirectionalAction) -> Optional[str]:
+        """Block entries fighting the daily trend.
+
+        The 4H regime cannot see a crashed daily chart: a bounce off a -90%
+        daily history still classifies BULLISH_STRONG and a washed-out low
+        still classifies BEARISH_STRONG. A daily EMA is the cheapest higher-
+        timeframe filter. Disabled when daily_ema_period is 0; a missing or
+        stale daily series fails closed because the filter would be blind.
+        """
+        if self.config.daily_ema_period == 0:
+            return None
+        try:
+            candles_1d = self._fetch_closed(symbol, "1d", self.config.candle_limit_1d)
+        except Exception as exc:
+            return f"daily_trend_unavailable:{exc}"
+        daily_ema = ema([c[4] for c in candles_1d], self.config.daily_ema_period)[-1]
+        if daily_ema is None or not math.isfinite(daily_ema) or daily_ema <= 0:
+            return "daily_trend_ema_warmup_incomplete"
+        close_1d = candles_1d[-1][4]
+        if action == DirectionalAction.SPOT_LONG and close_1d < daily_ema:
+            return "daily_trend_veto:long_against_downtrend"
+        if action != DirectionalAction.SPOT_LONG and close_1d > daily_ema:
+            return "daily_trend_veto:short_against_uptrend"
+        return None
 
     def monitor(self, symbol: str) -> DirectionalPositionMarketSnapshot:
         """Fetch fresh 4H regime, 1H structure/ATR, and current ticker for open positions."""

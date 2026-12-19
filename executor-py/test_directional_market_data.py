@@ -78,6 +78,68 @@ def test_market_data_provider_fails_closed_on_exchange_fetch_error():
 
 
 
+def _daily_config(daily_ema_period=5, candle_limit_1d=30):
+    return DirectionalMarketDataConfig(
+        ema_fast_period=5, ema_slow_period=10, adx_period=3, atr_period=3,
+        slope_lookback=2, volume_lookback=3, minimum_volume_ratio_15m=1,
+        stop_buffer_atr=0.5, cost_per_unit_usdt=0.1, minimum_net_reward_risk=0.1,
+        candle_limit_4h=100, candle_limit_1h=120, candle_limit_15m=120,
+        candle_limit_1d=candle_limit_1d, daily_ema_period=daily_ema_period,
+    )
+
+
+def _daily_exchange(daily_rows):
+    class DailyExchange(FakeExchange):
+        def fetch_ohlcv(self, symbol, timeframe, limit):
+            if timeframe == "1d":
+                return daily_rows[-limit:]
+            return super().fetch_ohlcv(symbol, timeframe, limit)
+    return DailyExchange()
+
+
+def test_daily_trend_veto_blocks_longing_a_crashed_daily_chart():
+    # Daily price collapses to 1.0 from 100: close is far below its daily EMA,
+    # while the 4H series still looks like a healthy bullish trend.
+    crashed = [[i, 100 - i, 101 - i, 99 - i, max(1.0, 100 - i), 1000]
+               for i in range(60)]
+    provider = CCXTDirectionalMarketDataProvider(
+        _daily_exchange(crashed), RegimeThresholds(10, 15, 25, 10),
+        _daily_config(),
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is None
+    assert result.reason == "daily_trend_veto:long_against_downtrend"
+
+
+def test_daily_trend_veto_fails_closed_when_daily_candles_missing():
+    provider = CCXTDirectionalMarketDataProvider(
+        FakeExchange(), RegimeThresholds(10, 15, 25, 10), _daily_config(),
+    )
+    result = provider.evaluate("BTC/USDT")
+    assert result.signal is None
+    assert result.reason.startswith("daily_trend_unavailable")
+
+
+def test_daily_trend_veto_is_disabled_by_default():
+    config = _daily_config(daily_ema_period=0, candle_limit_1d=0)
+    provider = CCXTDirectionalMarketDataProvider(
+        FakeExchange(), RegimeThresholds(10, 15, 25, 10), config,
+    )
+    result = provider.evaluate("BTC/USDT")
+    # No daily fetch happens: the verdict is the normal 15m gate.
+    assert result.reason.startswith("entry_not_confirmed:")
+
+
+def test_daily_config_needs_limit_above_ema_period():
+    with pytest.raises(ValueError, match="daily"):
+        DirectionalMarketDataConfig(
+            ema_fast_period=5, ema_slow_period=10, adx_period=3, atr_period=3,
+            slope_lookback=2, volume_lookback=3, minimum_volume_ratio_15m=1,
+            stop_buffer_atr=0.5, cost_per_unit_usdt=0.1, minimum_net_reward_risk=0.1,
+            candle_limit_4h=100, candle_limit_1h=120, candle_limit_15m=120,
+            candle_limit_1d=10, daily_ema_period=20,
+        )
+
 def test_market_data_provider_monitor_fetches_regime_structure_and_ticker():
     class MonitoringExchange(FakeExchange):
         def fetch_ticker(self, symbol):

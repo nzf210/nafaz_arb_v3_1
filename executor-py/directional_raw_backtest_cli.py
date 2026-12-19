@@ -88,6 +88,8 @@ def build_parser():
     parser.add_argument("--candle-limit-4h", type=int, default=120)
     parser.add_argument("--candle-limit-1h", type=int, default=120)
     parser.add_argument("--candle-limit-15m", type=int, default=120)
+    parser.add_argument("--candle-limit-1d", type=int, default=0)
+    parser.add_argument("--daily-ema-period", type=int, default=0)
     parser.add_argument("--swing-left-bars", type=int, default=2)
     parser.add_argument("--swing-right-bars", type=int, default=2)
 
@@ -95,6 +97,7 @@ def build_parser():
     parser.add_argument("--adx-weak-min", type=float, required=True)
     parser.add_argument("--adx-strong-min", type=float, required=True)
     parser.add_argument("--atr-pct-extreme-min", type=float, required=True)
+    parser.add_argument("--max-extension-atr", type=float, default=0.0)
 
     parser.add_argument("--initial-equity-usdt", type=float, required=True)
     parser.add_argument("--risk-pct", type=float, required=True)
@@ -134,6 +137,8 @@ def main(argv: Sequence[str] = None) -> int:
         candle_limit_4h=args.candle_limit_4h,
         candle_limit_1h=args.candle_limit_1h,
         candle_limit_15m=args.candle_limit_15m,
+        candle_limit_1d=args.candle_limit_1d,
+        daily_ema_period=args.daily_ema_period,
         swing_left_bars=args.swing_left_bars,
         swing_right_bars=args.swing_right_bars,
     )
@@ -142,6 +147,7 @@ def main(argv: Sequence[str] = None) -> int:
         adx_weak_min=args.adx_weak_min,
         adx_strong_min=args.adx_strong_min,
         atr_pct_extreme_min=args.atr_pct_extreme_min,
+        max_extension_atr=args.max_extension_atr,
     )
     backtest_config = BacktestConfig(
         initial_equity_usdt=args.initial_equity_usdt,
