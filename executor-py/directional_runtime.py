@@ -515,6 +515,12 @@ def build_directional_runtime(
         db_store, redis_client, exchange_state_provider,
         quantity_tolerance=1e-8, stop_price_tolerance=1e-8,
         active_routes=set(routes),
+        # Venue amount rounding leaves a relative, not absolute, gap: tracked
+        # 0.28563 vs exchange 0.28563408 was reported as exposure drift and
+        # flipped a healthy position to EMERGENCY_EXIT. 1e-4 absorbs rounding
+        # (observed worst 1.4e-5) while a real partial fill or vanished
+        # position differs by orders of magnitude more.
+        relative_quantity_tolerance=1e-4,
     )
     # SUBMISSION_UNKNOWN resolution is wired through a per-position adapter
     # lookup; the reconciler consults it before reporting unresolved entries.

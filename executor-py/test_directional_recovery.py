@@ -285,3 +285,24 @@ def test_recovery_does_not_clear_unrelated_position_monitor_halt():
     assert redis.get("core:kill_switch") == "true"
     assert redis.get("core:kill_switch_reason") == "auto:directional_monitor:position_monitor_scan_failed:boom"
     assert reconciler.kill_switch_reason() == "auto:directional_monitor:position_monitor_scan_failed:boom"
+
+def test_relative_tolerance_absorbs_venue_rounding_but_not_real_drift():
+    # Live 2026-12-18: tracked 0.28563 vs exchange 0.28563408 is amount
+    # rounding, not exposure drift, and used to force an emergency exit.
+    store = FakeStore(_position())
+    provider = FakeExchangeProvider(
+        [ExchangePosition("BTC/USDT", "LONG", 0.01000014)], _stop()
+    )
+    reconciler = DirectionalReconciler(
+        store, FakeRedis(), provider, relative_quantity_tolerance=1e-4,
+    )
+    assert reconciler.reconcile() == []
+
+    # A vanished or partially filled position is orders of magnitude bigger.
+    store = FakeStore(_position())
+    provider = FakeExchangeProvider([ExchangePosition("BTC/USDT", "LONG", 0.005)], _stop())
+    reconciler = DirectionalReconciler(
+        store, FakeRedis(), provider, relative_quantity_tolerance=1e-4,
+    )
+    issues = reconciler.reconcile()
+    assert issues[0].issue_type == "POSITION_QUANTITY_DRIFT"

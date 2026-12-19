@@ -82,6 +82,78 @@ def test_monitor_halts_entries_when_position_market_data_dependencies_are_missin
     assert store.events[0][1] == "POSITION_MONITOR_UNAVAILABLE"
 
 
+def test_monitor_retries_transient_market_data_errors_before_halting():
+    store = FakeStore([{
+        "position_id": "p7", "status": "PROTECTED",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+    }])
+    redis = FakeRedis()
+
+    class FlakyProvider(FakeProvider):
+        def __init__(self):
+            self.calls = 0
+
+        def monitor(self, symbol):
+            self.calls += 1
+            if self.calls < 3:
+                raise TimeoutError("okx GET /market/candles timed out")
+            return super().monitor(symbol)
+
+    provider = FlakyProvider()
+    exit_manager = FakeExitManager()
+    monitor = DirectionalPositionMonitor(
+        store, {("okx", "spot"): provider},
+        {("okx", "spot"): exit_manager}, redis,
+        sleeper=lambda _seconds: None,
+    )
+    monitor.scan_once()
+    assert provider.calls == 3
+    assert len(exit_manager.calls) == 1
+    assert redis.get("core:kill_switch") is None
+
+
+def test_monitor_clears_its_own_stale_halt_after_a_clean_cycle():
+    store = FakeStore([{
+        "position_id": "p8", "status": "PROTECTED",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+    }])
+    redis = FakeRedis()
+    redis.set("core:kill_switch", "true")
+    redis.set(
+        "core:kill_switch_reason",
+        "auto:directional_monitor:position_monitor_error:okx GET /market/candles",
+    )
+    monitor = DirectionalPositionMonitor(
+        store, {("okx", "spot"): FakeProvider()},
+        {("okx", "spot"): FakeExitManager()}, redis,
+    )
+    monitor.scan_once()
+    assert redis.get("core:kill_switch") == "false"
+    assert redis.get("core:kill_switch_reason") == ""
+
+
+def test_monitor_keeps_halt_when_every_retry_fails():
+    store = FakeStore([{
+        "position_id": "p9", "status": "PROTECTED",
+        "exchange": "okx", "market_type": "spot", "symbol": "BTC/USDT",
+    }])
+    redis = FakeRedis()
+
+    class DeadProvider(FakeProvider):
+        def monitor(self, symbol):
+            raise TimeoutError("okx unreachable")
+
+    monitor = DirectionalPositionMonitor(
+        store, {("okx", "spot"): DeadProvider()},
+        {("okx", "spot"): FakeExitManager()}, redis,
+        sleeper=lambda _seconds: None,
+    )
+    monitor.scan_once()
+    assert redis.get("core:kill_switch") == "true"
+    assert "position_monitor_error" in redis.get("core:kill_switch_reason")
+    assert store.events[0][1] == "POSITION_MONITOR_ERROR"
+
+
 def test_monitor_ignores_positions_not_yet_protected():
     store = FakeStore([{
         "position_id": "p3", "status": "ENTRY_PENDING",

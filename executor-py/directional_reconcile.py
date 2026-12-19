@@ -43,6 +43,7 @@ class DirectionalReconciler:
         quantity_tolerance: float = 1e-8,
         stop_price_tolerance: float = 0.0,
         active_routes: Any = None,
+        relative_quantity_tolerance: float = 0.0,
     ):
         if not math.isfinite(quantity_tolerance) or quantity_tolerance < 0:
             raise ValueError("quantity_tolerance must be finite and >= 0")
@@ -52,6 +53,12 @@ class DirectionalReconciler:
         self.redis = redis_client
         self.exchange_provider = exchange_provider
         self.quantity_tolerance = quantity_tolerance
+        if (
+            not math.isfinite(relative_quantity_tolerance)
+            or relative_quantity_tolerance < 0
+        ):
+            raise ValueError("relative_quantity_tolerance must be finite and >= 0")
+        self.relative_quantity_tolerance = relative_quantity_tolerance
         self.stop_price_tolerance = stop_price_tolerance
         self.active_routes = set(active_routes) if active_routes is not None else None
 
@@ -309,7 +316,10 @@ class DirectionalReconciler:
             # Venue rounding leaves fee-level dust on the account (OKX spot
             # balance 1.0292697 vs tracked 1.029269): a sub-micro difference is
             # rounding, not drift (live 2026-12-15).
-            dust_tolerance = max(self.quantity_tolerance, 1e-6)
+            dust_tolerance = max(
+                self.quantity_tolerance, 1e-6,
+                self.relative_quantity_tolerance * max(expected_qty, actual_qty),
+            )
             if abs(actual_qty - expected_qty) > dust_tolerance:
                 issues.append(ReconciliationIssue(
                     position_id, "POSITION_QUANTITY_DRIFT",

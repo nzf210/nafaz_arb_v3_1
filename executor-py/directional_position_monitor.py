@@ -21,6 +21,8 @@ class DirectionalPositionMonitor:
         sleeper=None,
         exit_manager_factory=None,
         active_routes=None,
+        market_data_retry_attempts: int = 3,
+        market_data_retry_backoff_seconds: float = 0.5,
     ):
         if interval_seconds <= 0:
             raise ValueError("position monitor interval must be > 0")
@@ -36,6 +38,10 @@ class DirectionalPositionMonitor:
         # Serializes exit work between the monitor thread and Telegram's manual
         # close so the same position can never be closed twice concurrently.
         self._exit_lock = threading.Lock()
+        self.market_data_retry_attempts = max(1, int(market_data_retry_attempts))
+        self.market_data_retry_backoff_seconds = max(
+            0.0, float(market_data_retry_backoff_seconds)
+        )
 
     def _halt(self, reason: str) -> None:
         try:
@@ -47,6 +53,48 @@ class DirectionalPositionMonitor:
             self.redis.set("core:kill_switch", "true")
         except Exception:
             # Monitoring and exchange-side protection checks must keep running offline.
+            return
+
+    def _monitor_snapshot(self, provider: Any, symbol: str) -> Any:
+        """Fetch the position snapshot, retrying transient venue errors.
+
+        One OKX candles timeout used to halt the kill switch and block every
+        new entry until someone cleared it by hand (live 2026-12-18: 465
+        monitor errors on two symbols). Retry on the same provider, then let
+        the caller record the failure only if every attempt failed.
+        """
+        last_error: Exception = RuntimeError("monitor snapshot not attempted")
+        for attempt in range(self.market_data_retry_attempts):
+            try:
+                return provider.monitor(symbol)
+            except Exception as exc:
+                last_error = exc
+                if attempt + 1 < self.market_data_retry_attempts:
+                    self.sleeper(
+                        self.market_data_retry_backoff_seconds * (attempt + 1)
+                    )
+        raise last_error
+
+    def _clear_stale_monitor_error_halt(self) -> None:
+        """Clear this monitor's own halt after a fully successful cycle.
+
+        The halt is set on a market-data read failure, but nothing ever cleared
+        it, so a transient timeout froze entries permanently. Reaching the end
+        of a cycle without any monitor error proves the cause is gone. Only the
+        exact position_monitor_error prefix is cleared; dependency and
+        emergency-recovery halts keep their state.
+        """
+        try:
+            current = self.redis.get("core:kill_switch_reason")
+            if isinstance(current, bytes):
+                current = current.decode("utf-8")
+            if not str(current or "").startswith(
+                "auto:directional_monitor:position_monitor_error:"
+            ):
+                return
+            self.redis.set("core:kill_switch_reason", "")
+            self.redis.set("core:kill_switch", "false")
+        except Exception:
             return
 
     def _record_unrealized(self, position: dict, current_price: float) -> None:
@@ -114,6 +162,7 @@ class DirectionalPositionMonitor:
 
     def scan_once(self) -> List[Any]:
         results = []
+        monitor_errors = False
         positions = self.db_store.load_open_directional_positions()
         monitorable = {
             PositionState.PROTECTED.value,
@@ -169,7 +218,7 @@ class DirectionalPositionMonitor:
                 )
                 continue
             try:
-                snapshot = provider.monitor(position["symbol"])
+                snapshot = self._monitor_snapshot(provider, position["symbol"])
                 self._record_unrealized(position, snapshot.current_price)
                 with self._exit_lock:
                     result = exit_manager.process_update(
@@ -182,6 +231,7 @@ class DirectionalPositionMonitor:
                     )
                 results.append(result)
             except Exception as exc:
+                monitor_errors = True
                 reason = f"position_monitor_error:{exc}"
                 self._halt(reason)
                 try:
@@ -191,6 +241,8 @@ class DirectionalPositionMonitor:
                     )
                 except Exception:
                     pass
+        if not monitor_errors:
+            self._clear_stale_monitor_error_halt()
         return results
 
     def run_forever(
