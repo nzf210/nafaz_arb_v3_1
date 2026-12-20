@@ -115,3 +115,43 @@ def test_overextension_guard_is_off_at_zero_and_allows_normal_trends():
     normal = RegimeMetrics(110, 108, 100, 32, 2, 0.5)
     result = _evaluate(normal, regime_thresholds=_overextended_thresholds(8))
     assert result.reason == "signal_validated"
+
+
+def test_stop_floor_widens_a_1h_stop_inside_the_4h_noise():
+    # 4H ATR is 5% of close 110 = 5.5. Swing low 109.2 + 0.5 * ATR1h 2 = 108.2,
+    # only 1.8 from entry: inside the 4H noise. A 1.0 ATR floor needs 5.5.
+    metrics = RegimeMetrics(110, 108, 100, 32, 5.0, 0.5)
+    tight_candles = [Candle(111, 109.5, 110), Candle(112, 109.8, 110),
+                     Candle(110.5, 109.2, 110), Candle(111, 109.6, 110),
+                     Candle(111.5, 109.9, 110), Candle(111, 110, 110)]
+    kwargs = dict(close_15m=110, trigger_level_15m=109.5,
+                  candles_1h=tight_candles, structural_targets_1h=[115, 120])
+    tight = _evaluate(metrics, **kwargs)
+    floored = _evaluate(metrics, **kwargs, stop_min_regime_atr=1.0)
+    assert tight.signal is not None and floored.signal is not None
+    assert tight.signal.initial_stop == 108.2
+    assert floored.signal.initial_stop == 104.5
+
+
+def test_stop_floor_leaves_a_stop_already_wider_than_the_floor_untouched():
+    # Swing low 102 + 0.5 * 2 = 101, 9 from entry, far beyond 1.0 * 4H ATR.
+    metrics = RegimeMetrics(110, 108, 100, 32, 5.0, 0.5)
+    result = _evaluate(
+        metrics, close_15m=110, trigger_level_15m=109.5,
+        candles_1h=[Candle(111, 105, 110), Candle(112, 106, 110),
+                    Candle(104, 102, 110), Candle(112, 107, 110),
+                    Candle(111.5, 108, 110), Candle(111, 109, 110)],
+        structural_targets_1h=[135, 140],
+        stop_min_regime_atr=1.0,
+    )
+    assert result.signal is not None
+    assert result.signal.initial_stop == 101
+
+
+def test_stop_floor_fails_closed_without_a_usable_regime_atr():
+    result = _evaluate(
+        RegimeMetrics(110, 108, 100, 32, 0.0, 0.5),
+        stop_min_regime_atr=1.0,
+    )
+    assert result.signal is None
+    assert result.reason == "regime_atr_unavailable_for_stop_floor"

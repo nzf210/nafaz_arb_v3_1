@@ -81,6 +81,12 @@ entry:
 
 stop:
   buffer_atr: 0.5
+  # SOXS entered SHORT twice at the bottom of its 4H range with stops only
+  # 0.19 x 4H ATR away (swing high 1H + 0.5 x 1H ATR) and lost both to ordinary
+  # 4H noise within 2-3 bars. The initial stop is now never tighter than this
+  # many 4H ATRs from entry, so a stop must survive the regime timeframe's own
+  # range. 0 disables and keeps the pure 1H structure stop.
+  min_regime_atr: 1.0
 
 take_profit:
   # 1.2 rejected most structural targets after fees. 1.0 still requires the

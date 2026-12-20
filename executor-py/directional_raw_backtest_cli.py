@@ -83,6 +83,7 @@ def build_parser():
     parser.add_argument("--volume-lookback", type=int, required=True)
     parser.add_argument("--minimum-volume-ratio-15m", type=float, required=True)
     parser.add_argument("--stop-buffer-atr", type=float, required=True)
+    parser.add_argument("--stop-min-regime-atr", type=float, default=0.0)
     parser.add_argument("--cost-per-unit-usdt", type=float, required=True)
     parser.add_argument("--minimum-net-reward-risk", type=float, required=True)
     parser.add_argument("--candle-limit-4h", type=int, default=120)
@@ -132,6 +133,7 @@ def main(argv: Sequence[str] = None) -> int:
         volume_lookback=args.volume_lookback,
         minimum_volume_ratio_15m=args.minimum_volume_ratio_15m,
         stop_buffer_atr=args.stop_buffer_atr,
+        stop_min_regime_atr=args.stop_min_regime_atr,
         cost_per_unit_usdt=args.cost_per_unit_usdt,
         minimum_net_reward_risk=args.minimum_net_reward_risk,
         candle_limit_4h=args.candle_limit_4h,

@@ -259,6 +259,7 @@ def _market_data_config(settings: DiagnosticSettings) -> DirectionalMarketDataCo
         volume_lookback=settings.volume_lookback,
         minimum_volume_ratio_15m=settings.minimum_volume_ratio_15m,
         stop_buffer_atr=settings.stop_buffer_atr,
+        stop_min_regime_atr=settings.stop_min_regime_atr,
         cost_per_unit_usdt=0.0,
         minimum_net_reward_risk=settings.minimum_net_reward_risk,
         structure_break_tolerance_pct=settings.structure_break_tolerance_pct,

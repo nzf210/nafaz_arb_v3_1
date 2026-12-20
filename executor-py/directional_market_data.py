@@ -37,6 +37,7 @@ class DirectionalMarketDataConfig:
     daily_ema_period: int = 0
     swing_left_bars: int = 2
     swing_right_bars: int = 2
+    stop_min_regime_atr: float = 0.0
     max_candle_staleness_intervals: Optional[float] = None
     max_ticker_staleness_ms: Optional[int] = None
 
@@ -70,6 +71,8 @@ class DirectionalMarketDataConfig:
             raise ValueError("daily candle limit must exceed the daily EMA period")
         if self.swing_left_bars < 1 or self.swing_right_bars < 1:
             raise ValueError("swing windows must be >= 1")
+        if not math.isfinite(self.stop_min_regime_atr) or self.stop_min_regime_atr < 0:
+            raise ValueError("stop minimum regime ATR must be finite and >= 0")
         if self.max_candle_staleness_intervals is not None and (
             not math.isfinite(self.max_candle_staleness_intervals)
             or self.max_candle_staleness_intervals <= 0
@@ -201,6 +204,7 @@ class CCXTDirectionalMarketDataProvider:
                 signal_timestamp_ms=int(candles_15m[-1][0]),
                 structure_break_tolerance_pct=self.config.structure_break_tolerance_pct,
                 allow_bias_without_alignment=self.config.allow_bias_without_alignment,
+                stop_min_regime_atr=self.config.stop_min_regime_atr,
             )
         except Exception as exc:
             return SignalEvaluation(None, f"market_data_unavailable_or_invalid:{exc}")

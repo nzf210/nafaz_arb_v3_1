@@ -165,6 +165,7 @@ def build_raw_candle_replay(
                 signal_timestamp_ms=int(c15[-1][0]),
                 structure_break_tolerance_pct=getattr(cfg, "structure_break_tolerance_pct", 0.0),
                 allow_bias_without_alignment=getattr(cfg, "allow_bias_without_alignment", False),
+                stop_min_regime_atr=getattr(cfg, "stop_min_regime_atr", 0.0),
             )
             draft = evaluation.signal
             if draft is None:

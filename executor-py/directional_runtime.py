@@ -236,6 +236,7 @@ def build_directional_runtime(
         volume_lookback=int(indicators["volume_lookback"]),
         minimum_volume_ratio_15m=float(cfg["entry"]["minimum_volume_ratio_15m"]),
         stop_buffer_atr=float(cfg["stop"]["buffer_atr"]),
+        stop_min_regime_atr=float(cfg["stop"].get("min_regime_atr", 0.0)),
         cost_per_unit_usdt=0.0,
         minimum_net_reward_risk=float(cfg["take_profit"]["minimum_net_reward_risk"]),
         structure_break_tolerance_pct=float(

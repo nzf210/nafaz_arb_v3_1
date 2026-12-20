@@ -11,22 +11,28 @@ def calculate_initial_stop(
     swing_high: Optional[float],
     atr_1h: float,
     buffer_atr: float,
+    min_distance: float = 0.0,
 ) -> float:
     values = (entry_price, atr_1h, buffer_atr)
     if not all(math.isfinite(v) and v > 0 for v in values):
         raise ValueError("entry, ATR, and ATR buffer must be finite and > 0")
+    if not math.isfinite(min_distance) or min_distance < 0:
+        raise ValueError("minimum stop distance must be finite and >= 0")
     direction = side.strip().upper()
     if direction == "LONG":
         if swing_low is None or not math.isfinite(swing_low) or swing_low <= 0:
             raise ValueError("valid 1H swing low required for LONG stop")
-        stop = swing_low - atr_1h * buffer_atr
+        # The 1H swing + ATR buffer can sit inside the regime timeframe's own
+        # noise (SOXS: 0.19 x 4H ATR), so the stop is widened to a minimum
+        # distance when the caller supplies one.
+        stop = min(swing_low - atr_1h * buffer_atr, entry_price - min_distance)
         if not 0 < stop < entry_price:
             raise ValueError("calculated LONG stop must be positive and below entry")
         return stop
     if direction == "SHORT":
         if swing_high is None or not math.isfinite(swing_high) or swing_high <= entry_price:
             raise ValueError("valid 1H swing high above entry required for SHORT stop")
-        stop = swing_high + atr_1h * buffer_atr
+        stop = max(swing_high + atr_1h * buffer_atr, entry_price + min_distance)
         if stop <= entry_price:
             raise ValueError("calculated SHORT stop must be above entry")
         return stop

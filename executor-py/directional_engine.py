@@ -1,6 +1,7 @@
 """Deterministic multi-timeframe Directional Trading v1 signal assembly."""
 
 from dataclasses import dataclass
+import math
 from typing import Optional, Sequence
 
 from directional_entry import confirm_15m_entry
@@ -48,6 +49,7 @@ def evaluate_directional_signal(
     signal_timestamp_ms: Optional[int] = None,
     structure_break_tolerance_pct: float = 0.0,
     allow_bias_without_alignment: bool = False,
+    stop_min_regime_atr: float = 0.0,
 ) -> SignalEvaluation:
     regime = classify_market_regime(regime_metrics_4h, regime_thresholds)
     max_extension_atr = regime_thresholds.max_extension_atr
@@ -87,9 +89,15 @@ def evaluate_directional_signal(
         # made calculate_initial_stop reject most otherwise valid signals.
         structure = find_confirmed_swings(candles_1h, reference_price=close_15m)
         side = "LONG" if entry.action == DirectionalAction.SPOT_LONG else "SHORT"
+        stop_min_distance = 0.0
+        if stop_min_regime_atr > 0:
+            atr_4h = regime_metrics_4h.close * regime_metrics_4h.atr_pct / 100.0
+            if not (math.isfinite(atr_4h) and atr_4h > 0):
+                return SignalEvaluation(None, "regime_atr_unavailable_for_stop_floor")
+            stop_min_distance = atr_4h * stop_min_regime_atr
         stop = calculate_initial_stop(
             side, close_15m, structure.swing_low, structure.swing_high,
-            atr_1h, stop_buffer_atr,
+            atr_1h, stop_buffer_atr, stop_min_distance,
         )
         targets = select_structure_targets(
             side, close_15m, stop, structural_targets_1h,

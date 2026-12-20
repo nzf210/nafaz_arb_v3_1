@@ -55,6 +55,7 @@ class DiagnosticSettings:
     allow_bias_without_alignment: bool = False
     candle_limit_1d: int = 0
     daily_ema_period: int = 0
+    stop_min_regime_atr: float = 0.0
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "DiagnosticSettings":
@@ -77,6 +78,7 @@ class DiagnosticSettings:
             volume_lookback=int(indicators["volume_lookback"]),
             minimum_volume_ratio_15m=float(config["entry"]["minimum_volume_ratio_15m"]),
             stop_buffer_atr=float(config["stop"]["buffer_atr"]),
+            stop_min_regime_atr=float(config["stop"].get("min_regime_atr", 0.0)),
             minimum_net_reward_risk=float(config["take_profit"]["minimum_net_reward_risk"]),
             structure_break_tolerance_pct=float(
                 config["entry"].get("structure_break_tolerance_pct", 0.0)
@@ -139,6 +141,7 @@ def _engine_verdict(
             minimum_volume_ratio_15m=settings.minimum_volume_ratio_15m,
             atr_1h=atr_1h,
             stop_buffer_atr=settings.stop_buffer_atr,
+            stop_min_regime_atr=settings.stop_min_regime_atr,
             structural_targets_1h=targets,
             cost_per_unit_usdt=cost_per_unit,
             minimum_net_reward_risk=settings.minimum_net_reward_risk,
@@ -218,6 +221,8 @@ def diagnose_candles(
             stop = calculate_initial_stop(
                 side, close_15m, structure.swing_low, structure.swing_high,
                 float(atr_1h), settings.stop_buffer_atr,
+                metrics_4h.close * metrics_4h.atr_pct / 100.0
+                * settings.stop_min_regime_atr,
             )
             plan = select_structure_targets(
                 side, close_15m, stop, targets,
